@@ -190,7 +190,9 @@ export function certificate(functions, { parts, extents }) {
 
   const written = parts.map((part, number) => writePart(part, number, parts, size, tails));
   // The bytes are in short pieces, each starting with an instruction, so that finding one doesn't take long.
-  const pieces = functions.flatMap(f => {
+  // A function can have more than one name, and its bytes go in once.
+  const bodies = [...new Map(functions.map(f => [f.address, f])).values()];
+  const pieces = bodies.flatMap(f => {
     const starts = [...lines.keys()].filter(a => a >= f.address && a < f.address + f.size).sort((a, b) => a - b);
     if (!starts.length) return [];
     const cuts = [f.address];
