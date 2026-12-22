@@ -6,12 +6,15 @@
 3. AnTT refuses each certificate when one thing in it is made false, three times over, so an acceptance means something.
 
 usage: scripts/verify.py
+       scripts/verify.py PROGRAM CERTIFICATE...    checks others, such as search/find.mjs writes: only 1 and 2, and it says
+                                                   what each claims
 """
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -34,6 +37,7 @@ FALSE_CLAIMS = [
     ("it writes 31 bytes, not 32", r"(\(fork 0 \[ record \{ register = 7; from = 0; to = )32", r"\g<1>31", "pointed"),
     ("the secret key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){6})public", r"\1secret", "accepted"),
 ]
+NOTHING = "        with no axioms, no gaps and nothing assumed"
 
 
 def antt(project: Path, *arguments: str) -> tuple[bool, str]:
@@ -57,21 +61,62 @@ def check(project: Path, module: str) -> tuple[bool, str]:
     return ok and counts is not None and int(counts[1]) == declared, said
 
 
-def scratch_project() -> Path:
-    """A project beside the proof that can use it, for certificates that have to be refused."""
-    project = ROOT / "deps/false-claims"
-    (project / "src").mkdir(parents=True, exist_ok=True)
+def assumes_nothing(project: Path, module: str) -> tuple[bool, str]:
+    """Whether AnTT reports that the module has no axioms and no gaps, and rests on none."""
+    _, report = antt(project, "report", *STEPS, f"src/{module}.antt")
+    if "{" not in report:
+        sys.exit(f"verify: AnTT gave no report on {module}\n{report[:2000]}")
+    found = json.loads(report[report.index("{") : report.rindex("}") + 1])
+    clean = found["verdict"] == "accepted" and not found["trust"]["assumed"] and not any(found["holes"].values())
+    return clean, report[:2000]
+
+
+def scratch_project(project: Path) -> Path:
+    """Makes a project that can use the proof, for certificates that aren't part of it."""
+    (project / "src").mkdir()
     settings = json.loads((PROOF / "antt-project.json").read_text())
     mounts = {name: os.path.relpath(PROOF / path, project) for name, path in settings["mounts"].items()}
-    settings.update(name="FalseClaims", mounts=mounts | {"Timing": os.path.relpath(PROOF, project)})
+    settings.update(name="Certificates", mounts=mounts | {"Timing": os.path.relpath(PROOF, project)})
     (project / "antt-project.json").write_text(json.dumps(settings, indent=2))
-    (project / "src/Lib.antt").write_text("pub mod FalseClaim\n")
+    (project / "src/Lib.antt").write_text("pub mod Certificate\n")
     return project
+
+
+def check_others(program: Path, certificates: list[Path], project: Path) -> None:
+    """Certificates that aren't part of the proof here, about any program."""
+    for path in (program, *certificates):
+        if not path.is_file():
+            sys.exit(f"verify: there is no file {path}")
+    for path in certificates:
+        # AnTT gets the text that was audited, whatever happens to the file meanwhile.
+        copy = project / "src/Certificate.antt"
+        copy.write_text(path.read_text())
+        audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py", program, copy], capture_output=True, text=True)
+        expect(audit.returncode == 0, f"{path.name}: can be read in full, and has the bytes of the program", audit.stderr)
+        accepted, said = check(project, "Certificate")
+        expect(accepted, "        proved", said[:2000])
+        clean, report = assumes_nothing(project, "Certificate")
+        expect(clean, NOTHING, report)
+        print(f"\n{audit.stdout}", flush=True)
+    print("The theorem is about what is said above. Whether that is enough, such as whether all that is taken to be the same")
+    print("really is public, is for you to judge.")
 
 
 def main() -> None:
     if not ANTT.exists():
         sys.exit("verify: AnTT isn't built yet. Run scripts/setup.sh first.")
+    if len(sys.argv) == 2:
+        sys.exit("usage: scripts/verify.py [PROGRAM CERTIFICATE...]")
+    with tempfile.TemporaryDirectory(dir=ROOT / "deps", prefix="certificates-") as folder:
+        project = scratch_project(Path(folder))
+        if len(sys.argv) > 2:
+            check_others(Path(sys.argv[1]), [Path(name) for name in sys.argv[2:]], project)
+        else:
+            check_ours(project)
+
+
+def check_ours(project: Path) -> None:
+    """The proofs of the README, and false claims."""
     start = time.time()
 
     audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py"], capture_output=True, text=True)
@@ -81,25 +126,20 @@ def main() -> None:
         source = (PROOF / f"src/{module}.antt").read_text()
         accepted, said = check(PROOF, module)
         expect(accepted and f"\npub {theorem} : " in source, f"proved: {what}", said)
-        _, report = antt(PROOF, "report", *STEPS, f"src/{module}.antt")
-        if "{" not in report:
-            sys.exit(f"verify: AnTT gave no report on {module}\n{report[:2000]}")
-        found = json.loads(report[report.index("{") : report.rindex("}") + 1])
-        clean = found["verdict"] == "accepted" and not found["trust"]["assumed"] and not any(found["holes"].values())
-        expect(clean, "        with no axioms, no gaps and nothing assumed", report[:2000])
+        clean, report = assumes_nothing(PROOF, module)
+        expect(clean, NOTHING, report)
 
-    project = scratch_project()
     for module, (first, name) in CERTIFICATES.items():
         certificate = (PROOF / f"src/{module}.antt").read_text()
-        (project / "src/FalseClaim.antt").write_text(certificate)
-        accepted, said = check(project, "FalseClaim")
+        (project / "src/Certificate.antt").write_text(certificate)
+        accepted, said = check(project, "Certificate")
         expect(accepted, f"{name}: a copy of the certificate is accepted", said[:2000])
         for what, pattern, change, refused in FALSE_CLAIMS:
             text, count = re.subn(pattern.replace("START", str(first)), change, certificate, count=1, flags=re.M)
             if count != 1 or text == certificate:
                 sys.exit(f"verify: couldn't make the false claim that {what}")
-            (project / "src/FalseClaim.antt").write_text(text)
-            accepted, said = check(project, "FalseClaim")
+            (project / "src/Certificate.antt").write_text(text)
+            accepted, said = check(project, "Certificate")
             right = not accepted and re.search(rf"TypeMismatch: in `{refused}`", said) is not None
             expect(right, f"{name}: refused if {what}", said[:2000])
 

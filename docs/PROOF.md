@@ -33,6 +33,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
     → HasText image base text
     → base + certificate.main.layout.size < 2 ^ 47
     → low + certificate.main.layout.span < 2 ^ 64
+    → (certificate.main.layout.aligned ≡ true → low % 64 ≡ 0)
     → ((a : ℕ) → Shared a →
       Elsewhere base low Shared certificate.main.layout a
       × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
@@ -59,6 +60,8 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 | `base + size < 2 ^ 47` | the program lies where user programs do |
 | `OffStack` | the 32 bytes at `rdi` are off the function's part of the stack, which goes from 1,464 bytes (1,432 for `secret_to_public`) below the stack pointer on entry to the end of the return address |
 | `HasText`, `IsVersion3` | for the processor only: the bytes are in memory, and the processor has the features |
+
+`aligned` is false in both certificates, so the premise about it always holds. It is there for functions that round their stack pointer.
 
 `Shared` stands for addresses that hold public constants. These certificates rely on none, so it can be taken as empty.
 
@@ -93,10 +96,10 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 - **AnTT**, with its built-in arithmetic. It reports that nothing is assumed.
 - **Rattle's model of the processor**, and that a real one shows no more than the watcher sees.
 - **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. This code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names.
-- **`scripts/audit.py`**, which compares the bytes in both certificates with the library, and checks the parts of each that belong to the statement. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), which both files share. AnTT never sees the library.
+- **`scripts/audit.py`**, which compares the bytes in both certificates with the library, and checks the parts of each that belong to the statement. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), which both files share, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the library.
 - **The statement itself.** A proof is only as good as what it says, so please read it.
 
-The analysis in the certificates doesn't have to be trusted, nor the tool that wrote them, nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, and where the result goes. `scripts/audit.py` checks that they are what this page says.
+The analysis in the certificates doesn't have to be trusted, nor the [tool](../search/README.md) that wrote them, nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, and where the result goes. `scripts/audit.py` checks that they are what this page says.
 
 ## The library
 
