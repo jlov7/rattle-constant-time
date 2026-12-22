@@ -13,7 +13,8 @@ Rattle
 
 rattle-x25519
   https://github.com/mikekelly/rattle-x25519, commit aa7dc37391d087467352f258f82ad1fdb52818e5
-  x25519/library.elf is compiled from it, and proof/src/X25519.antt has some of the same code as numbers.
+  x25519/library.elf is compiled from it, and proof/src/X25519.antt and
+  proof/src/PublicKey.antt have some of the same code as numbers.
 
     MIT License
 

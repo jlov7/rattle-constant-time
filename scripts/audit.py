@@ -1,28 +1,40 @@
 #!/usr/bin/env python3
-"""Compares the certificate with the compiled library, byte by byte.
+"""Compares the certificates with the compiled library, byte by byte.
 
-AnTT proves the theorem about the bytes that are written in proof/src/X25519.antt. It never sees the library itself. This
-script closes that gap: it reads the functions out of x25519/library.elf and checks that they are the ones in the certificate.
-It also checks the parts of the certificate that belong to the statement: where it starts, what is public, where the watch may
+AnTT proves the theorems about the bytes that are written in proof/src/X25519.antt and proof/src/PublicKey.antt. It never sees
+the library itself. This script closes that gap: it reads the functions out of x25519/library.elf and checks that they are the
+ones in each certificate. It also checks the parts of a certificate that belong to the statement: where it starts, what is public, where the watch may
 end, how much stack counts as the function's own, and where the result goes. And the two theorems have to read as they do in
 docs/PROOF.md. What it can't read in full, it refuses.
 
-usage: scripts/audit.py [CERTIFICATE [LIBRARY]]
+usage: scripts/audit.py
 """
 import re
 import struct
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
-ENTRY = "x25519::curve25519_51::ecdh"
-# Registers that the theorem takes to be the same in both calls: the three pointers, and Rattle's own r14 and r15.
-PUBLIC = {2: "rdx", 6: "rsi", 7: "rdi", 14: "r14", 15: "r15"}
+
+
+class Claim(NamedTuple):
+    entry: str
+    # Registers that the theorem takes to be the same in both calls: the pointers, and Rattle's own r14 and r15.
+    public: dict[int, str]
+    # How far the function's own part of the stack goes down from the stack pointer on entry.
+    depth: int
+
+
+CLAIMS = {
+    "X25519": Claim("x25519::curve25519_51::ecdh", {2: "rdx", 6: "rsi", 7: "rdi", 14: "r14", 15: "r15"}, 1464),
+    "PublicKey": Claim("x25519::curve25519_51::secret_to_public", {6: "rsi", 7: "rdi", 14: "r14", 15: "r15"}, 1432),
+}
 # Where the watch may end, other than by returning: Rattle's own report that the stack is used up.
 EXIT = "_overflow"
-# The part that the theorem is about, in full. Its start is the address of ENTRY, its parameters are PUBLIC.
+# The part that the theorem is about, in full. The words in capitals come from the claim. The span has the return address too.
 PART = """\
-  layout = record { depth = 1464; span = 1472; size = 82612; frozen = true; aligned = false };
+  layout = record { depth = DEPTH; span = SPAN; size = 82612; frozen = true; aligned = false };
   start = START;
   parameters = [ PARAMETERS ];
   arguments = [];
@@ -63,9 +75,8 @@ def one(pattern: str, text: str) -> str:
     return matches[0]
 
 
-def main() -> None:
-    certificate = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "proof/src/X25519.antt").read_text()
-    library = functions(Path(sys.argv[2] if len(sys.argv) > 2 else ROOT / "x25519/library.elf").read_bytes())
+def audit(certificate: str, claim: Claim, library: dict[int, tuple[str, bytes]]) -> dict[int, int]:
+    """Stops at the first thing that isn't as claimed. Gives the functions in the certificate: address to length."""
 
     # A comment is a line of its own here. Without them, what is read below is what AnTT reads.
     certificate = re.sub(r"^--.*\n", "", certificate, flags=re.M)
@@ -91,10 +102,12 @@ def main() -> None:
         sys.exit("audit: a piece of the code is there twice")
 
     named = {name: address for address, (name, _) in library.items()}
-    if named[ENTRY] not in covered:
-        sys.exit(f"audit: {ENTRY} is not in the certificate")
-    labels = ", ".join("public" if register in PUBLIC else "secret" for register in range(16))
-    if one(r"^part = record \{\n(.*?)^\}", certificate) != PART.replace("START", str(named[ENTRY])).replace("PARAMETERS", labels):
+    if named[claim.entry] not in covered:
+        sys.exit(f"audit: {claim.entry} is not in the certificate")
+    labels = ", ".join("public" if register in claim.public else "secret" for register in range(16))
+    words = {"DEPTH": claim.depth, "SPAN": claim.depth + 8, "START": named[claim.entry], "PARAMETERS": labels}
+    expected = re.sub("|".join(words), lambda m: str(words[m[0]]), PART)
+    if one(r"^part = record \{\n(.*?)^\}", certificate) != expected:
         sys.exit("audit: the start, the stack, or what is public is not as expected")
     whole = one(r"^certificate = record \{\n(.*?)^\}", certificate)
     if one(r"^  main = (.*?);$", whole) != "part":
@@ -109,10 +122,21 @@ def main() -> None:
         if one(rf"^(pub {theorem} : .*?)\n{theorem}\b", certificate) not in page:
             sys.exit(f"audit: `{theorem}` doesn't read as it does in docs/PROOF.md")
 
-    print(f"{len(covered)} functions, {sum(covered.values())} bytes, the same in the certificate and the library:")
-    for start in sorted(covered):
-        print(f"  {library[start][0]}  {covered[start]} bytes")
-    print(f"It starts at {ENTRY}. Public: {', '.join(PUBLIC.values())}. The watch ends on return, or at {EXIT}.")
+    return covered
+
+
+def main() -> None:
+    library = functions((ROOT / "x25519/library.elf").read_bytes())
+    everything: set[int] = set()
+    for name, claim in CLAIMS.items():
+        covered = audit((ROOT / f"proof/src/{name}.antt").read_text(), claim, library)
+        everything |= covered.keys()
+        print(f"{name}: {len(covered)} functions, {sum(covered.values())} bytes, the same as in the library.")
+        print(f"  It starts at {claim.entry}. Public: {', '.join(claim.public.values())}.")
+        print(f"  The watch ends on return, or at {EXIT}.")
+    print(f"Together {len(everything)} functions, {sum(len(library[a][1]) for a in everything)} bytes:")
+    for start in sorted(everything):
+        print(f"  {library[start][0]}  {len(library[start][1])} bytes")
 
 
 if __name__ == "__main__":

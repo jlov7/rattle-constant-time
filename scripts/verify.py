@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the checks that the README shows. Run scripts/setup.sh first.
 
-1. The bytes in the certificate are those of the compiled library.
+1. The bytes in the certificates are those of the compiled library.
 2. AnTT accepts the proofs, and they assume nothing.
 3. AnTT refuses the certificate when one thing in it is made false, three times over, so an acceptance means something.
 
@@ -23,9 +23,10 @@ STEPS = ("--step-limit", "1000000000")
 # What is checked, and the theorem in it that matters.
 MODULES = {
     "X25519": ("on_the_processor", "X25519 key agreement is constant-time"),
+    "PublicKey": ("on_the_processor", "making a public key is constant-time"),
     "Example": ("is_needed", "a small example, and why the condition on the result is needed"),
 }
-# A change to the certificate, and the declaration that AnTT then has to refuse.
+# A change to the certificate for key agreement, and the declaration that AnTT then has to refuse.
 FALSE_CLAIMS = [
     ("the code has another first byte", r"(\(fork 45568 \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled"),
     ("it writes 31 bytes, not 32", r"(\(fork 0 \[ record \{ register = 7; from = 0; to = )32", r"\g<1>31", "pointed"),
@@ -72,7 +73,7 @@ def main() -> None:
     start = time.time()
 
     audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py"], capture_output=True, text=True)
-    expect(audit.returncode == 0, "the certificate has the bytes of the compiled library", audit.stderr)
+    expect(audit.returncode == 0, "the certificates have the bytes of the compiled library", audit.stderr)
 
     for module, (theorem, what) in MODULES.items():
         source = (PROOF / f"src/{module}.antt").read_text()

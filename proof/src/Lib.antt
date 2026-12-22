@@ -16,6 +16,7 @@ pub mod Ordinary
 pub mod Outcomes
 pub mod Pointed
 pub mod Processor
+pub mod PublicKey
 pub mod Reading
 pub mod Ready
 pub mod Relation

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 572" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title id="t">From source code to a checked claim</title>
-<desc id="d">The source is compiled to 28,244 bytes. A certificate says for each instruction what must be the same whatever the key is. A script compares the bytes with the compiled code, and the proof checker AnTT goes over every step. Together they give the claim that two calls with different keys look the same.</desc>
+<desc id="d">The source is compiled to 28,295 bytes. A certificate says for each instruction what must be the same whatever the key is. A script compares the bytes with the compiled code, and the proof checker AnTT goes over every step. Together they give the claim that two calls with different keys look the same.</desc>
 <rect x="1" y="1" width="898" height="570" rx="20" fill="#ffffff" stroke="#d5dbe1" stroke-width="1.5"/>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#5b6875"/></marker></defs>
 <text x="40" y="54" font-size="25" font-weight="650" fill="#1d2733" text-anchor="start">From source code to a checked claim</text>
@@ -11,7 +11,7 @@
 <text x="60" y="191" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">answer, by Mike Kelly</text>
 <rect x="325" y="84" width="250" height="122" rx="14" fill="#f3f5f7" stroke="#d5dbe1" stroke-width="1.5" stroke-dasharray="6 5"/>
 <text x="345" y="118" font-size="19" font-weight="650" fill="#1d2733" text-anchor="start">Compiled code</text>
-<text x="345" y="145" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">28,244 bytes, 15 functions,</text>
+<text x="345" y="145" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">28,295 bytes, 16 functions,</text>
 <text x="345" y="168" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">as Rattle’s compiler</text>
 <text x="345" y="191" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">wrote them</text>
 <rect x="610" y="84" width="250" height="122" rx="14" fill="#f3f5f7" stroke="#d5dbe1" stroke-width="1.5" stroke-dasharray="6 5"/>

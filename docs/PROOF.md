@@ -4,9 +4,9 @@ For readers who know some formal verification. The [README](../README.md) has th
 
 ## The theorem
 
-The last definition of [`X25519.antt`](../proof/src/X25519.antt), `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
+There are two certificates: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, and [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`. Each file ends with the same two theorems about its own certificate. The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
 
-**`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
+**`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. For `secret_to_public` there are two pointers, `rdi` and `rsi`, and `rdx` may differ. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
 
 What the watcher sees is in [`Watched.antt`](../proof/src/Watched.antt): the address of each instruction, the address and size of each access to memory, and the operands of each instruction that isn't listed as steady.
 
@@ -57,10 +57,10 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 | `Comparable` | the two states agree in what is listed above, and the return address isn't inside these functions |
 | `Placed` | the function's part of the stack fits in the address space |
 | `base + size < 2 ^ 47` | the program lies where user programs do |
-| `OffStack` | the 32 bytes at `rdi` are off the function's part of the stack, which goes from 1,464 bytes below the stack pointer on entry to the end of the return address |
+| `OffStack` | the 32 bytes at `rdi` are off the function's part of the stack, which goes from 1,464 bytes (1,432 for `secret_to_public`) below the stack pointer on entry to the end of the return address |
 | `HasText`, `IsVersion3` | for the processor only: the bytes are in memory, and the processor has the features |
 
-`Shared` stands for addresses that hold public constants. This certificate relies on none, so it can be taken as empty.
+`Shared` stands for addresses that hold public constants. These certificates rely on none, so it can be taken as empty.
 
 `OffStack` is needed. [`Example.antt`](../proof/src/Example.antt) has a small function that stores a secret through a pointer. With the pointer elsewhere, the theorem applies to it for any two secrets (`theorem_applies`). With the pointer to its own stack, two runs look different (`is_needed`).
 
@@ -68,7 +68,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 
 - Neither theorem says that a run gets to the end. Both runs could fault, at the same step.
 - The watch ends when the function returns, or goes to `_overflow`, which is where Rattle's own check of the stack leads. That check compares the stack pointer with `r15`.
-- `all_pointed`, `check` and the other tests in the file are computed by AnTT on this certificate. They say nothing about other code.
+- `all_pointed`, `check` and the other tests in the file are computed by AnTT on each certificate. They say nothing about other code.
 
 ## How the proof goes
 
@@ -86,7 +86,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 | `Calls`, `Sound`, `Discharge`, `Pointed`, `Unmarked` | whole runs, calls, and stores through pointers |
 | `Seen`, `Settled`, `Ready`, `LabelCheck`, `LabelsHold`, `Level`, `Alongside`, `Together` | flags, faults, and the theorem on `exec` |
 | `LinesCheck`, `There`, `Ordinary`, `Lines`, `Addresses`, `Processor` | from `exec` to the processor |
-| `X25519`; `ExampleCode`, `Example` | the result; the example |
+| `X25519`, `PublicKey`; `ExampleCode`, `Example` | the results; the example |
 
 ## What has to be trusted
 

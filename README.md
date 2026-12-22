@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**A machine-checked proof that a compiled X25519 key agreement goes through the same instructions and memory addresses, whatever the secret key is.**
+**A machine-checked proof that compiled X25519, making a public key and agreeing on a shared one, goes through the same instructions and memory addresses whatever the secret key is.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -26,11 +26,13 @@ It is hard to be sure of, because the compiler has the last word. Careful source
 
 ## The result
 
-X25519 is the step by which two computers agree on a shared key, and it is widely used in secure web connections. The code is `ecdh` from Mike Kelly's [rattle-x25519](https://github.com/mikekelly/rattle-x25519), whose own proofs say that it computes the right answer. Its README says of constant time: "Not claimed".
+X25519 is a way for two computers to agree on a shared key, and it is widely used in secure web connections. Each side does two things with its secret key: it makes a public key to send, and it combines the secret key with the other side's public key.
 
-For the 28,244 bytes that Rattle's compiler made of that function and the 14 that it calls, AnTT, Rattle's proof checker, accepts this theorem:
+The code for both is from Mike Kelly's [rattle-x25519](https://github.com/mikekelly/rattle-x25519), whose own proofs say that it computes the right answers. Its README says of constant time: "Not claimed". The functions are `secret_to_public` and `ecdh`. With all that they call, Rattle's compiler made 16 functions of them, 28,295 bytes.
 
-> Call the function twice, from the same place and with the same three pointers (where the keys and the result are in memory), but with **different secret keys**. The other side's public key may differ too. An observer who sees the address of every instruction, the address and size of every memory access, and the operands (the values worked on) of every instruction whose speed may depend on them, **sees exactly the same both times.**
+For each of the two, AnTT, Rattle's proof checker, accepts this theorem:
+
+> Call the function twice, from the same place and with the same pointers (where the keys and the result are in memory), but with **different secret keys**. For `ecdh`, the other side's public key may differ too. An observer who sees the address of every instruction, the address and size of every memory access, and the operands (the values worked on) of every instruction whose speed may depend on them, **sees exactly the same both times.**
 
 Two conditions matter to a caller. The 32 bytes of the result must not land on the function's own working memory (its part of the stack), and the program must be laid out in memory in the usual way. The rest are in [docs/PROOF.md](docs/PROOF.md#what-it-assumes).
 
@@ -47,12 +49,14 @@ Setup downloads Rattle's repository and compiles its proof checker, inside this 
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
-scripts/verify.py    # runs the checks shown below, in one to five minutes
+scripts/verify.py    # runs the checks shown below, in one to six minutes
 ```
 
 ```
-ok      the certificate has the bytes of the compiled library
+ok      the certificates have the bytes of the compiled library
 ok      proved: X25519 key agreement is constant-time
+ok              with no axioms, no gaps and nothing assumed
+ok      proved: making a public key is constant-time
 ok              with no axioms, no gaps and nothing assumed
 ok      proved: a small example, and why the condition on the result is needed
 ok              with no axioms, no gaps and nothing assumed
@@ -60,7 +64,7 @@ ok      the certificate is accepted there too, before it is changed
 ok      refused: the code has another first byte
 ok      refused: it writes 31 bytes, not 32
 ok      refused: the secret key's address may differ too
-All as claimed, in 62 seconds.
+All as claimed, in 81 seconds.
 ```
 
 "Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each is the certificate with one thing made false.
@@ -70,8 +74,8 @@ All as claimed, in 62 seconds.
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step that the description of the processor leaves open, so does the other, at the same step. The claim ends there.
-- **Only key agreement is covered.** Making a public key from a secret one (`secret_to_public`) isn't.
-- **It stops where the function returns.** The function also says whether the result is all zeros. What a caller does with that isn't covered.
+- **Only these two functions are covered.** The library's third one, `scalarmult`, is covered where they call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the library.
+- **It stops where the function returns.** `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own build of the library, with the proofs of its correctness switched off, and with small extra functions that keep every function in the file. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
 
@@ -86,7 +90,8 @@ A **certificate** lists, for every instruction, what two calls with different ke
 
 | | |
 | --- | --- |
-| [`proof/src/X25519.antt`](proof/src/X25519.antt) | the certificate for X25519, and at the end the theorem about it (generated, 22,000 lines) |
+| [`proof/src/X25519.antt`](proof/src/X25519.antt) | the certificate for key agreement, and at the end the theorem about it (generated, 22,000 lines) |
+| [`proof/src/PublicKey.antt`](proof/src/PublicKey.antt) | the same for making a public key |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
 | [`x25519/library.elf`](x25519/library.elf) | the compiled library |
 | [`scripts/`](scripts) | setup, verification, and the comparison of the certificate with the library |

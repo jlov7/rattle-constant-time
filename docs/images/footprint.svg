@@ -20,6 +20,6 @@
 <text x="484" y="224" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">key B</text>
 <rect x="536" y="207" width="34" height="26" rx="6" fill="#1f7a5c"/><rect x="576" y="207" width="52" height="26" rx="6" fill="#1f7a5c"/><rect x="634" y="207" width="28" height="26" rx="6" fill="#1f7a5c"/><rect x="668" y="207" width="60" height="26" rx="6" fill="#1f7a5c"/><rect x="734" y="207" width="40" height="26" rx="6" fill="#1f7a5c"/><rect x="780" y="207" width="30" height="26" rx="6" fill="#1f7a5c"/>
 <text x="484" y="274" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">The same footprint for every key. That</text>
-<text x="484" y="298" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">sameness is what is proved here, for one</text>
-<text x="484" y="322" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">compiled function.</text>
+<text x="484" y="298" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">sameness is what is proved here, for two</text>
+<text x="484" y="322" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">compiled functions.</text>
 </svg>
