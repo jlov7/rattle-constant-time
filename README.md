@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**A machine-checked proof that one complete X25519 key agreement, as compiled machine code, runs the same way whatever the secret key is.**
+**A machine-checked proof that a compiled X25519 key agreement goes through the same instructions and memory addresses, whatever the secret key is.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -30,11 +30,11 @@ X25519 is the step by which two computers agree on a shared key, and it is widel
 
 For the 28,244 bytes that Rattle's compiler made of that function and the 14 that it calls, AnTT, Rattle's proof checker, accepts this theorem:
 
-> Call the function twice, from the same place and with the same three pointers, but with **different secret keys**. An observer who sees the address of every instruction, the address and size of every memory access, and the operands of every instruction whose speed may depend on them, **sees exactly the same both times.**
+> Call the function twice, from the same place and with the same three pointers (where the keys and the result are in memory), but with **different secret keys**. The other side's public key may differ too. An observer who sees the address of every instruction, the address and size of every memory access, and the operands (the values worked on) of every instruction whose speed may depend on them, **sees exactly the same both times.**
 
 Two conditions matter to a caller. The 32 bytes of the result must not land on the function's own working memory (its part of the stack), and the program must be laid out in memory in the usual way. The rest are in [docs/PROOF.md](docs/PROOF.md#what-it-assumes).
 
-The theorem holds on the description of instructions that Rattle's own compiler proof uses. For the addresses of instructions, it is also carried to Rattle's more detailed model of the processor.
+Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorem is about the simple one. For the detailed one, what is proved is that both calls go through the same instruction addresses.
 
 ## Check it yourself
 
@@ -43,11 +43,11 @@ You need Python 3.10 or later, and:
 - on Ubuntu 24.04, `sudo apt install git build-essential gawk rustup`
 - on macOS, [rustup](https://rustup.rs) and `brew install bash coreutils findutils gnu-sed grep gawk`
 
-Setup downloads Rattle's repository and compiles its proof checker, all inside this folder. That needs about 8 GB of memory and 2 GB of disk, and took 3 minutes here on 16 cores.
+Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk, and took 3 minutes here on 16 cores.
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
-scripts/verify.py    # checks everything below, in about a minute
+scripts/verify.py    # runs the checks shown below, in about a minute
 ```
 
 ```
@@ -63,14 +63,14 @@ ok      refused: the secret key's address may differ too
 All as claimed, in 62 seconds.
 ```
 
-The last lines are there to show that the checker can say no: each is a false claim about the same code.
+"Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each is the certificate with one thing made false.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
-- **It isn't proved that a call finishes without a fault.** What is proved is that if the description of instructions has no answer for a step of one call, because it faults or leaves something open, it has none for that step of the other. The claim ends there.
-- **It is about key agreement only.** Making a public key from a secret one (`secret_to_public`) isn't covered here.
+- **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step that the description of the processor leaves open, so does the other, at the same step. The claim ends there.
+- **Only key agreement is covered.** Making a public key from a secret one (`secret_to_public`) isn't.
 - **It stops where the function returns.** The function also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own build of the library, with the proofs of its correctness switched off, and with small extra functions that keep every function in the file. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -82,7 +82,7 @@ The last lines are there to show that the checker can say no: each is a false cl
   <img src="docs/images/how-it-works.svg" alt="The X25519 source is compiled. A certificate says, for each instruction, what must be the same whatever the key is. A script compares the bytes in the certificate with the compiled code, and the proof checker AnTT goes over every step. Together they give the claim." width="100%">
 </picture>
 
-A **certificate** lists, for every instruction, what two calls with different keys must have in common at that point. A small set of **checks** goes over that list. They are proved sound once, for all code: if they pass, the theorem holds under its conditions. So nobody has to trust the analysis in the certificate, or whatever wrote it. What does belong to the claim, such as what is public, is compared by [`scripts/audit.py`](scripts/audit.py).
+A **certificate** lists, for every instruction, what two calls with different keys must have in common at that point. A small set of **checks** goes over that list. They are proved sound once, for all code: if they pass, the theorem holds under its conditions. So nobody has to trust the analysis in the certificate, or whatever wrote it. The parts of it that belong to the claim, such as what is public, are checked by [`scripts/audit.py`](scripts/audit.py). What the observer sees, and which instructions count as steady, are definitions for you to read: [`Watched.antt`](proof/src/Watched.antt) and [`Steady.antt`](proof/src/Steady.antt).
 
 | | |
 | --- | --- |
@@ -102,7 +102,7 @@ The proof checker can tell whether the proof holds. It can't tell whether I chos
 
 ## Credits
 
-It stands on [Rattle and AnTT](https://github.com/anthropics/rattle) by Anthropic, [rattle-x25519](https://github.com/mikekelly/rattle-x25519) by Mike Kelly, and [HACL*](https://github.com/hacl-star/hacl-star), from which that library was ported. Proofs of constant time have been done for other languages and compilers for years, and [`docs/PROOF.md`](docs/PROOF.md#related-work) names the closest.
+This builds on [Rattle and AnTT](https://github.com/anthropics/rattle) by Anthropic, [rattle-x25519](https://github.com/mikekelly/rattle-x25519) by Mike Kelly, and [HACL*](https://github.com/hacl-star/hacl-star), from which that library was ported. Proofs of constant time have been done for other languages and compilers for years, and [`docs/PROOF.md`](docs/PROOF.md#related-work) names the closest.
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 

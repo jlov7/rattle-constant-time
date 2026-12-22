@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 386" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title id="t">What an observer sees while the code runs</title>
-<desc id="d">Two panels. In code that leaks, one step is longer for key B than for key A. In constant-time code the steps are the same for both keys.</desc>
+<desc id="d">Two panels. In code that leaks, one step differs between key A and key B. In constant-time code the steps are the same for both keys.</desc>
 <rect x="1" y="1" width="898" height="384" rx="20" fill="#ffffff" stroke="#d5dbe1" stroke-width="1.5"/>
 <text x="40" y="54" font-size="25" font-weight="650" fill="#1d2733" text-anchor="start">What an observer sees while the code runs</text>
-<text x="40" y="84" font-size="17" font-weight="400" fill="#5b6875" text-anchor="start">Each block stands for a step: which instruction, and which memory it touches.</text>
+<text x="40" y="84" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">Each block is a step: which instruction, and which memory it touches. Widths tell steps apart; they aren’t times.</text>
 <rect x="40" y="112" width="400" height="246" rx="14" fill="#fbeee9" stroke="#e9c9be" stroke-width="1.5"/>
 <text x="64" y="148" font-size="20" font-weight="650" fill="#b4482f" text-anchor="start">Code that leaks</text>
 <text x="64" y="184" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">key A</text>
@@ -19,7 +19,7 @@
 <rect x="536" y="167" width="34" height="26" rx="6" fill="#1f7a5c"/><rect x="576" y="167" width="52" height="26" rx="6" fill="#1f7a5c"/><rect x="634" y="167" width="28" height="26" rx="6" fill="#1f7a5c"/><rect x="668" y="167" width="60" height="26" rx="6" fill="#1f7a5c"/><rect x="734" y="167" width="40" height="26" rx="6" fill="#1f7a5c"/><rect x="780" y="167" width="30" height="26" rx="6" fill="#1f7a5c"/>
 <text x="484" y="224" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">key B</text>
 <rect x="536" y="207" width="34" height="26" rx="6" fill="#1f7a5c"/><rect x="576" y="207" width="52" height="26" rx="6" fill="#1f7a5c"/><rect x="634" y="207" width="28" height="26" rx="6" fill="#1f7a5c"/><rect x="668" y="207" width="60" height="26" rx="6" fill="#1f7a5c"/><rect x="734" y="207" width="40" height="26" rx="6" fill="#1f7a5c"/><rect x="780" y="207" width="30" height="26" rx="6" fill="#1f7a5c"/>
-<text x="484" y="274" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">The same footprint for every key, so there is</text>
-<text x="484" y="298" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">nothing to work back from. This is what is</text>
-<text x="484" y="322" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">proved here, for one compiled function.</text>
+<text x="484" y="274" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">The same footprint for every key. That</text>
+<text x="484" y="298" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">sameness is what is proved here, for one</text>
+<text x="484" y="322" font-size="17" font-weight="400" fill="#1d2733" text-anchor="start">compiled function.</text>
 </svg>

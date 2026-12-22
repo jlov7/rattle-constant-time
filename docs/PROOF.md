@@ -108,4 +108,4 @@ The analysis in the certificate doesn't have to be trusted, nor the tool that wr
 - [Barthe and others (CCS 2014)](https://inria.hal.science/hal-01101950/document) verify a type system for constant time in Coq, on a language of the CompCert compiler just above assembly.
 - [Barthe and others (POPL 2020)](https://eprint.iacr.org/2019/926) prove that a version of CompCert preserves constant time.
 
-Here one verified checker runs on the bytes that an ordinary optimizing compiler wrote, with no proof script for the function, and on the processor model where that compiler's own proof ends. A search found no earlier work on constant time for Rattle. That isn't proof that there is none.
+Here one verified checker runs on the bytes that an ordinary optimizing compiler wrote, with no proof script for the function, and on the processor model where that compiler's own proof ends (there, for the addresses of instructions only). A search found no earlier work on constant time for Rattle. That isn't proof that there is none.

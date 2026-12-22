@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Checks everything that the README claims. Run scripts/setup.sh first.
+"""Runs the checks that the README shows. Run scripts/setup.sh first.
 
 1. The bytes in the certificate are those of the compiled library.
 2. AnTT accepts the proofs, and they assume nothing.
-3. AnTT refuses three false claims about the same code, so an acceptance means something.
+3. AnTT refuses the certificate when one thing in it is made false, three times over, so an acceptance means something.
 
 usage: scripts/verify.py
 """
