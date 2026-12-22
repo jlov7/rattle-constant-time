@@ -5,7 +5,7 @@
 
 **A machine-checked proof that compiled X25519, making a public key and agreeing on a shared one, goes through the same instructions and memory addresses whatever the secret key is.**
 
-[In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
+[In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
 </div>
 
@@ -73,12 +73,23 @@ All as claimed, in 96 seconds.
 
 "Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each "refused" is a certificate with one thing made false.
 
+## Try your own code
+
+The tool that found these two certificates is here too. It needs [Node.js](https://nodejs.org) 20.11 or later. Give it a program that Rattle compiled, and the name of a function:
+
+```sh
+node search/find.mjs program my::function my.antt    # looks for a certificate
+scripts/verify.py program my.antt                    # checks it, and says what it claims
+```
+
+It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. If it finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
+
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these two functions are covered.** The library's third one, `scalarmult`, is covered where they call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the library.
+- **Only these two functions are covered here.** The library's third one, `scalarmult`, is covered where they call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the library.
 - **It stops where the function returns.** `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own build of the library, with the proofs of its correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -98,10 +109,9 @@ A **certificate** lists, for every instruction, what two calls with different ke
 | [`proof/src/PublicKey.antt`](proof/src/PublicKey.antt) | the same for making a public key |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
 | [`x25519/library.elf`](x25519/library.elf) | the compiled library |
-| [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the library |
+| [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the library, with a test of that |
+| [`search/`](search) | the tool that looks for certificates, with a [guide](search/README.md) |
 | [`docs/PROOF.md`](docs/PROOF.md) | the theorem as AnTT reads it, a map of the proof, and what has to be trusted |
-
-The tool that searched for the certificates isn't here. The proofs don't depend on it.
 
 ## About this project
 

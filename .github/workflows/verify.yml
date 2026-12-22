@@ -14,6 +14,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The search tool finds the published certificates again
+        run: |
+          node search/find.mjs x25519/library.elf x25519::curve25519_51::ecdh proof/src/X25519.antt
+          node search/find.mjs x25519/library.elf x25519::curve25519_51::secret_to_public proof/src/PublicKey.antt
+          git diff --exit-code --stat
+      - run: scripts/test_audit.py
       - run: sudo apt-get install -y --no-install-recommends gawk
       - run: scripts/setup.sh
       - run: scripts/verify.py
+      - name: A certificate for another function, found and checked
+        run: |
+          node search/find.mjs x25519/library.elf x25519::curve25519_51::scalarmult scalarmult.antt
+          scripts/verify.py x25519/library.elf scalarmult.antt

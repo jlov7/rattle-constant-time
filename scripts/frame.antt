@@ -1,6 +1,7 @@
--- What each certificate file in proof/src says apart from its data: where its names come from, shorthands, what AnTT computes
--- on the certificate, and the two theorems. scripts/audit.py compares. The data are the instructions (`lines`), the bytes
--- (`text`), the analysis (`certificate` with its parts and nodes, `labels`) and where each function writes (`reach`).
+-- What each certificate file says apart from its data: where its names come from, shorthands, what AnTT computes on the
+-- certificate, and the two theorems. search/certificate.mjs fills in the data, and scripts/audit.py compares the rest with
+-- this file. The data are the instructions (`lines`), the bytes (`text`), the analysis (`certificate` with its parts and
+-- nodes, `labels`) and where each function writes (`reach`).
 
 from Prim.Native.Nat use ℕ
 from Timing.Checker use Certificate, Left, Node, Part, check
@@ -23,7 +24,7 @@ from RattleIntegers.Integer use negsuc, pos
 from Timing.Together use are_inside, listed-is-careful
 from Timing.Pointed use Extent, OffStack, Reach, all_pointed, reached_by, same-with-pointers
 from Timing.Statement use Comparable, Placed
-from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Timing.Watched use watched
 from Rattle.x64.specs.State use State
 from Timing.LabelCheck use Labels, flags_settled
@@ -72,12 +73,14 @@ abbrev plain : Marks
 plain = marks none false false
 abbrev off : Marks
 off = marks (some (stretch 0 0)) false false
+-- No run comes to such a line in the state that is given.
 abbrev unreached : Marks
 unreached = record { stray = none; guarded = false; constant = false; released = false; never = true; jumps = none }
 abbrev goes : List ℕ → Marks
 goes places = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = some places }
 abbrev node : ℕ → Known → Marks → List ℕ → Node
 node at known marks ahead = record { at = at; known = known; marks = marks; ahead = ahead; calls = none }
+-- A call of the function with this number.
 abbrev call : ℕ → ℕ → Known → List ℕ → Node
 call name at known ahead = record { at = at; known = known; marks = plain; ahead = ahead; calls = some name }
 
@@ -108,6 +111,8 @@ pub pointed : all_pointed listed certificate reach lines ≡ true
 unfolding meaning longer
 pointed = refl
 
+-- Whatever the secrets are, two calls that can be compared look the same, for any number of steps, if the bytes in `reach` are
+-- off the function's own part of the stack.
 pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
     → base + certificate.main.layout.size < 2 ^ 47
     → Placed base low Shared certificate.main.layout s
@@ -118,12 +123,15 @@ pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
     → watched listed lines base steps s ≡ watched listed lines base steps t
 same_for_all = same-with-pointers listed lines certificate labels reach listed-is-careful accepted no_open_flag inside pointed
 
+-- On a processor with the features that Rattle asks for, and a program that has these bytes, with any fixed rights to memory:
+-- two calls go through the same instructions, whatever the secrets are, for as long as `exec` has a result.
 pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ → Bool)
     → IsVersion3 machine
     → (base low : ℕ) (Shared : ℕ → Type 0)
     → HasText image base text
     → base + certificate.main.layout.size < 2 ^ 47
     → low + certificate.main.layout.span < 2 ^ 64
+    → (certificate.main.layout.aligned ≡ true → low % 64 ≡ 0)
     → ((a : ℕ) → Shared a →
       Elsewhere base low Shared certificate.main.layout a
       × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
@@ -137,7 +145,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
       (seen ≡ watched listed lines base count (state_of machine image readable writable other))
       × Begins (addresses seen.events) (went machine image readable writable goes_one)
       × Begins (addresses seen.events) (went machine image readable writable goes_other)
-on_the_processor machine image readable writable version base low Shared loaded room fits shared one other same off count goes_one goes_other =
+on_the_processor machine image readable writable version base low Shared loaded room fits aligned shared one other same off count goes_one goes_other =
     real-calls-with-pointers machine image readable writable listed lines certificate labels text reach listed-is-careful accepted no_open_flag
-      inside real_lines as_compiled pointed version base low Shared loaded room fits (λ never. grind_qf only never) shared one other same off
+      inside real_lines as_compiled pointed version base low Shared loaded room fits aligned shared one other same off
       count goes_one goes_other
