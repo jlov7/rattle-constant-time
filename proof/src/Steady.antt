@@ -1,0 +1,63 @@
+-- Which operations take a time that doesn't depend on what they compute on.
+--
+-- `listed` refuses what isn't on Intel's list of instructions with data operand independent timing, by name, among those that
+-- Rattle's model has. It names what it refuses, and takes the rest. An
+-- operation here doesn't say whether it is encoded with VEX, and the list has `movups` and `xorps` but, when it was read
+-- on 2026-12-21, neither `vmovups` nor `vxorps`. Those two are accepted on the strength of the shorter names.
+-- `usual` refuses division, square roots, floating-point arithmetic, `pdep` and `pext` only. The
+-- difference is mostly `andps`, `andnps`, `orps`, for which Intel makes no promise although the
+-- integer instructions that compute the same bits, `pand`, `pandn` and `por`, are on the list.
+
+from Rattle.machine.types use Width
+from Rattle.x64.types use
+    Op-Type as Op, ThreeOp, WideOp, vector-LaneOp as LaneOp, vector-Long as Long,
+    vector-PackedOp as PackedOp, vector-Whole as Whole
+from std.Bool use Bool, false, true
+
+abbrev pub usual_whole : Whole → Bool
+usual_whole (Whole.Floats _ _) = false
+usual_whole (Whole.Packed PackedOp.Cvtdq2ps) = false
+usual_whole (Whole.Packed PackedOp.Cvttps2dq) = false
+usual_whole (Whole.Packed PackedOp.Cvtps2pd) = false
+usual_whole (Whole.Packed PackedOp.Cvtpd2ps) = false
+usual_whole (Whole.Packed PackedOp.Cvtdq2pd) = false
+usual_whole (Whole.Packed PackedOp.Cvttpd2dq) = false
+usual_whole _ = true
+
+abbrev pub usual : Op → Bool
+usual (Op.Wide WideOp.Div _ _) = false
+usual (Op.Wide WideOp.Idiv _ _) = false
+usual (Op.FloatArith _ _ _ _ _) = false
+usual (Op.Fma _ _ _ _) = false
+-- Slow in software on AMD's processors before Zen 3, in a time that depends on the mask.
+usual (Op.Three ThreeOp.Pdep _ _ _ _) = false
+usual (Op.Three ThreeOp.Pext _ _ _ _) = false
+usual (Op.Ucomis _ _ _) = false
+usual (Op.IntToFloat _ _ _ _ _) = false
+usual (Op.FloatToInt _ _ _ _) = false
+usual (Op.FloatToFloat _ _ _ _) = false
+usual (Op.Vector by _ _ _) = usual_whole by
+usual (Op.Long (Long.Vector by _ _ _)) = usual_whole by
+usual (Op.Long (Long.WidenFloats _ _ _)) = false
+usual _ = true
+
+abbrev pub listed_whole : Whole → Bool
+listed_whole (Whole.Packed PackedOp.Andps) = false
+listed_whole (Whole.Packed PackedOp.Andnps) = false
+listed_whole (Whole.Packed PackedOp.Orps) = false
+listed_whole (Whole.Lanes LaneOp.MinSigned Width.W32) = false
+listed_whole (Whole.Lanes LaneOp.MaxSigned Width.W32) = false
+listed_whole by = usual_whole by
+
+abbrev pub listed : Op → Bool
+listed (Op.Bits _ _ _ _) = false
+listed (Op.Three ThreeOp.Sarx _ _ _ _) = false
+listed (Op.MixLanes _ _ _ _) = false
+listed (Op.Signs Width.W32 _ _) = false
+listed (Op.Signs Width.W64 _ _) = false
+listed (Op.Vector by _ _ _) = listed_whole by
+listed (Op.Long (Long.Vector by _ _ _)) = listed_whole by
+listed (Op.Long (Long.Mix _ _ _ _)) = false
+listed (Op.Long (Long.Signs Width.W32 _ _)) = false
+listed (Op.Long (Long.Signs Width.W64 _ _)) = false
+listed op = usual op

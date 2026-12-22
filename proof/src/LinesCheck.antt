@@ -1,0 +1,203 @@
+-- A check that a certificate's lines are instructions that Rattle's encoder speaks of: registers that there are, and
+-- constants that fit. `Lines` proves what follows for an image that has the file's bytes.
+
+from Prim.Native.Nat use ℕ, ◌^◌
+from Timing.Watched use Code, Line, fork, leaf, look_up
+from Rattle.parts.specs.Spells use Encodable, Real
+from Rattle.parts.specs.Table use Fit, FitLong, FitOp, FitRel, FitWide, parts_of
+from Rattle.parts.types use Operands
+from Rattle.x64.specs.Valid use FitImm, FitWhole, RealMem, RealRm
+from Rattle.x64.types use
+    Coding, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rel, Rm, vector-Long as Long, vector-Whole as Whole
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLemmas.Widths use FitsSigned, w32, w8
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Option use some, some-injective
+from std.Path use refl, subst, ◌≡◌
+
+abbrev pub fits_in : (limit : ℕ) → ℤ → Bool
+fits_in limit (pos n) = ltb n limit
+fits_in limit (negsuc n) = ltb n limit
+
+abbrev pub is_mem : Mem → Bool
+is_mem (Mem.Base b d) = ltb b.n 16 && fits_in (2 ^ 31) d
+is_mem (Mem.Indexed b i _ d) = ltb b.n 16 && (ltb i.n 16 && (not (eqb i.n 4) && fits_in (2 ^ 31) d))
+is_mem (Mem.Scaled i _ d) = ltb i.n 16 && (not (eqb i.n 4) && fits_in (2 ^ 31) d)
+
+abbrev pub is_rm : Rm → Bool
+is_rm (Rm.Reg r) = ltb r.n 16
+is_rm (Rm.Mem m) = is_mem m
+
+abbrev pub are_operands : Operands → Bool
+are_operands Operands.None = true
+are_operands (Operands.InOpcode r) = ltb r 16
+are_operands (Operands.ModRm r p) = ltb r 16 && is_rm p
+are_operands (Operands.Rip r) = ltb r 16
+are_operands Operands.Missing = false
+are_operands Operands.VexAlone = true
+are_operands (Operands.Vex r s _ p) = ltb r 16 && (ltb s 16 && is_rm p)
+
+abbrev pub fits_imm : Imm → Bool
+fits_imm (Imm.I8 n) = ltb n (2 ^ 8)
+fits_imm (Imm.I16 n) = ltb n (2 ^ 16)
+fits_imm (Imm.I32 n) = ltb n (2 ^ 32)
+fits_imm (Imm.I64 z) = fits_in (2 ^ 31) z
+
+abbrev pub fits_whole : Whole → Bool
+fits_whole (Whole.Align n) = ltb n 256
+fits_whole _ = true
+
+abbrev pub fits_long : Long → Bool
+fits_long (Long.Vector by _ _ _) = fits_whole by
+fits_long (Long.Shift _ _ _ _ n) = ltb n 256
+fits_long (Long.Pshufd _ _ n) = ltb n 256
+fits_long (Long.Vpermq _ _ n) = ltb n 256
+fits_long _ = true
+
+abbrev pub fits_op : Op → Bool
+fits_op (Op.Const _ v) = ltb v (2 ^ 64)
+fits_op (Op.StoreImm _ i) = fits_imm i
+fits_op (Op.AluImm _ _ i) = fits_imm i
+fits_op (Op.TestImm _ i) = fits_imm i
+fits_op (Op.ImulImm _ _ _ z) = fits_in (2 ^ 31) z
+fits_op (Op.Shift _ _ _ n) = ltb n 256
+fits_op (Op.Rorx _ _ _ n) = ltb n 256
+fits_op (Op.Vector by _ _ _) = fits_whole by
+fits_op (Op.ShiftLanes _ _ _ _ n) = ltb n 256
+fits_op (Op.Pshufd _ _ n) = ltb n 256
+fits_op (Op.Long op) = fits_long op
+fits_op _ = true
+
+abbrev pub fits_rel : Rel → Bool
+fits_rel (Rel.Short z) = fits_in (2 ^ 7) z
+fits_rel (Rel.Near z) = fits_in (2 ^ 31) z
+
+abbrev pub fits_inst : Inst → Bool
+fits_inst (Inst.Op _ op) = fits_op op
+fits_inst (Inst.Jmp r) = fits_rel r
+fits_inst (Inst.Jcc _ r) = fits_rel r
+fits_inst (Inst.Call z) = fits_in (2 ^ 31) z
+fits_inst (Inst.LeaRip _ z) = fits_in (2 ^ 31) z
+fits_inst _ = true
+
+-- The next line is below `limit`, so that all of it has an address that a program can use.
+abbrev pub is_real_line : (limit : ℕ) → Line → Bool
+is_real_line limit line = fits_inst line.inst && (are_operands (parts_of line.inst).operands && leb line.next limit)
+
+abbrev pub are_real : (limit : ℕ) → Code → Bool
+are_real _ leaf = true
+are_real limit (fork _ line less more) = is_real_line limit line && (are_real limit less && are_real limit more)
+
+-- ## What it means
+
+pub split : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+split true _ is = (refl, is)
+split false _ never = grind_qf
+
+small : (z : ℤ) → fits_in (2 ^ 31) z ≡ true → FitsSigned w32 z
+small (pos _) is = grind_qf
+small (negsuc _) is = grind_qf
+
+tiny : (z : ℤ) → fits_in (2 ^ 7) z ≡ true → FitsSigned w8 z
+tiny (pos _) is = grind_qf
+tiny (negsuc _) is = grind_qf
+
+mem-real : (m : Mem) → is_mem m ≡ true → RealMem m
+mem-real (Mem.Base b d) is = let (p, q) = split (ltb b.n 16) _ is in (grind_qf, small d q)
+mem-real (Mem.Indexed b i _ d) is =
+    let (p, is) = split (ltb b.n 16) _ is in
+    let (q, is) = split (ltb i.n 16) _ is in
+    let (r, is) = split (not (eqb i.n 4)) _ is in
+    (grind_qf, grind_qf, grind_qf, small d is)
+mem-real (Mem.Scaled i _ d) is =
+    let (q, is) = split (ltb i.n 16) _ is in
+    let (r, is) = split (not (eqb i.n 4)) _ is in
+    (grind_qf, grind_qf, small d is)
+
+rm-real : (p : Rm) → is_rm p ≡ true → RealRm p
+rm-real (Rm.Reg _) is = grind_qf
+rm-real (Rm.Mem m) is = mem-real m is
+
+pub encodable : (i : Inst) → are_operands (parts_of i).operands ≡ true → Encodable i
+encodable i = by_operands (parts_of i).operands
+  where
+    by_operands : (o : Operands) → are_operands o ≡ true → Real o
+    by_operands Operands.None _ = tt
+    by_operands (Operands.InOpcode _) is = grind_qf
+    by_operands (Operands.ModRm r p) is = let (q, is) = split (ltb r 16) _ is in (grind_qf, rm-real p is)
+    by_operands (Operands.Rip _) is = grind_qf
+    by_operands Operands.Missing never = grind_qf
+    by_operands Operands.VexAlone _ = tt
+    by_operands (Operands.Vex r s _ p) is =
+        let (q, is) = split (ltb r 16) _ is in
+        let (t, is) = split (ltb s 16) _ is in
+        (grind_qf, grind_qf, rm-real p is)
+
+imm-fits : (i : Imm) → fits_imm i ≡ true → FitImm i
+imm-fits (Imm.I8 _) is = grind_qf
+imm-fits (Imm.I16 _) is = grind_qf
+imm-fits (Imm.I32 _) is = grind_qf
+imm-fits (Imm.I64 z) is = small z is
+
+whole-fits : (by : Whole) → fits_whole by ≡ true → FitWhole by
+whole-fits (Whole.Align _) is = grind_qf
+whole-fits _ _ = tt
+
+long-fits : (op : Long) → fits_long op ≡ true → FitLong op
+long-fits (Long.Vector by _ _ _) is = whole-fits by is
+long-fits (Long.Shift _ _ _ _ _) is = grind_qf
+long-fits (Long.Pshufd _ _ _) is = grind_qf
+long-fits (Long.Vpermq _ _ _) is = grind_qf
+long-fits _ _ = tt
+
+op-fits : (op : Op) → fits_op op ≡ true → FitOp op
+op-fits (Op.Const _ _) is = grind_qf
+op-fits (Op.StoreImm _ i) is = imm-fits i is
+op-fits (Op.AluImm _ _ i) is = imm-fits i is
+op-fits (Op.TestImm _ i) is = imm-fits i is
+op-fits (Op.ImulImm _ _ _ z) is = small z is
+op-fits (Op.Shift _ _ _ _) is = grind_qf
+op-fits (Op.Rorx _ _ _ _) is = grind_qf
+op-fits (Op.Vector by _ _ _) is = whole-fits by is
+op-fits (Op.ShiftLanes _ _ _ _ _) is = grind_qf
+op-fits (Op.Pshufd _ _ _) is = grind_qf
+op-fits _ _ = tt
+
+wide-fits : (op : Op) → fits_op op ≡ true → FitWide op
+wide-fits (Op.Long op) is = long-fits op is
+wide-fits op is = op-fits op is
+
+rel-fits : (r : Rel) → fits_rel r ≡ true → FitRel r
+rel-fits (Rel.Short z) is = tiny z is
+rel-fits (Rel.Near z) is = small z is
+
+pub inst-fits : (i : Inst) → fits_inst i ≡ true → Fit i
+inst-fits (Inst.Op Coding.Plain op) is = op-fits op is
+inst-fits (Inst.Op Coding.Vex op) is = wide-fits op is
+inst-fits (Inst.Jmp r) is = rel-fits r is
+inst-fits (Inst.Jcc _ r) is = rel-fits r is
+inst-fits (Inst.Call z) is = small z is
+inst-fits (Inst.LeaRip _ z) is = small z is
+inst-fits _ _ = tt
+
+-- Every line that is found has passed.
+pub each-real : (limit : ℕ) (code : Code) (at : ℕ) (line : Line)
+    → are_real limit code ≡ true
+    → look_up code at ≡ some line
+    → is_real_line limit line ≡ true
+each-real _ leaf _ _ _ never = grind_qf
+each-real limit (fork key here less more) at line is found =
+    let (this, is) = split (is_real_line limit here) _ is in
+    let (left, right) = split (are_real limit less) _ is in
+    by_key (eqb at key) (ltb at key) this (each-real limit less at line left) (each-real limit more at line right) found
+  where
+    by_key : (at_key below : Bool)
+        → is_real_line limit here ≡ true
+        → (look_up less at ≡ some line → is_real_line limit line ≡ true)
+        → (look_up more at ≡ some line → is_real_line limit line ≡ true)
+        → cond at_key (some here) (cond below (look_up less at) (look_up more at)) ≡ some line
+        → is_real_line limit line ≡ true
+    by_key true _ this _ _ found = subst (λ l. is_real_line limit l ≡ true) (some-injective _ _ found) this
+    by_key false true _ left _ found = left found
+    by_key false false _ _ right found = right found

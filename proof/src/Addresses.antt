@@ -1,0 +1,107 @@
+-- The addresses of instructions among what a watcher sees.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Timing.Watched use
+    Event, depends_on, hidden, hints, operands, prefetches, reading, reads, reads_flags, row_shows, runs, shows,
+    writes, writing
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use Micro, meaning, synced
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec,
+    to_whole, vec, whole
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub addresses : List Event → List ℕ
+addresses [] = []
+addresses (runs a ∷ rest) = a ∷ addresses rest
+addresses (reads _ _ ∷ rest) = addresses rest
+addresses (writes _ _ ∷ rest) = addresses rest
+addresses (prefetches _ ∷ rest) = addresses rest
+addresses (depends_on _ _ ∷ rest) = addresses rest
+addresses (hidden ∷ rest) = addresses rest
+
+-- No instruction's address is among these.
+abbrev pub Quiet : List Event → Type 0
+Quiet [] = Unit {0}
+Quiet (runs _ ∷ _) = ⊥
+Quiet (reads _ _ ∷ rest) = Quiet rest
+Quiet (writes _ _ ∷ rest) = Quiet rest
+Quiet (prefetches _ ∷ rest) = Quiet rest
+Quiet (depends_on _ _ ∷ rest) = Quiet rest
+Quiet (hidden ∷ rest) = Quiet rest
+
+both-quiet : (one other : List Event) → Quiet one → Quiet other → Quiet (one ++ other)
+both-quiet [] _ _ also = also
+both-quiet (runs _ ∷ _) _ never _ = absurd never
+both-quiet (reads _ _ ∷ rest) other is also = both-quiet rest other is also
+both-quiet (writes _ _ ∷ rest) other is also = both-quiet rest other is also
+both-quiet (prefetches _ ∷ rest) other is also = both-quiet rest other is also
+both-quiet (depends_on _ _ ∷ rest) other is also = both-quiet rest other is also
+both-quiet (hidden ∷ rest) other is also = both-quiet rest other is also
+
+pub skips : (quiet rest : List Event) → Quiet quiet → addresses (quiet ++ rest) ≡ addresses rest
+skips [] _ _ = refl
+skips (runs _ ∷ _) _ never = absurd never
+skips (reads _ _ ∷ more) rest is = skips more rest is
+skips (writes _ _ ∷ more) rest is = skips more rest is
+skips (prefetches _ ∷ more) rest is = skips more rest is
+skips (depends_on _ _ ∷ more) rest is = skips more rest is
+skips (hidden ∷ more) rest is = skips more rest is
+
+mod _ (c : Core) where
+  quiet-reading : (rows : List Src) → Quiet (reading c rows)
+  quiet-reading [] = tt
+  quiet-reading (mem _ _ ∷ rest) = quiet-reading rest
+  quiet-reading (counted _ _ ∷ rest) = quiet-reading rest
+  quiet-reading (spread _ ∷ rest) = quiet-reading rest
+  quiet-reading (gpr _ ∷ rest) = quiet-reading rest
+  quiet-reading (vec _ ∷ rest) = quiet-reading rest
+  quiet-reading (mask _ ∷ rest) = quiet-reading rest
+  quiet-reading (literal _ ∷ rest) = quiet-reading rest
+  quiet-reading (whole _ _ ∷ rest) = quiet-reading rest
+  quiet-reading (address_of _ ∷ rest) = quiet-reading rest
+
+  quiet-writing : (rows : List Dst) → Quiet (writing c rows)
+  quiet-writing [] = tt
+  quiet-writing (to_mem _ _ ∷ rest) = quiet-writing rest
+  quiet-writing (to_counted _ _ ∷ rest) = quiet-writing rest
+  quiet-writing (to_spread _ ∷ rest) = quiet-writing rest
+  quiet-writing (to_gpr _ ∷ rest) = quiet-writing rest
+  quiet-writing (to_vec _ ∷ rest) = quiet-writing rest
+  quiet-writing (to_whole _ ∷ rest) = quiet-writing rest
+  quiet-writing (to_mask _ ∷ rest) = quiet-writing rest
+
+  quiet-row : (is_steady with_flags : Bool) (row : Micro) → Quiet (row_shows c is_steady with_flags row)
+  quiet-row is_steady with_flags row =
+      both-quiet (reading c row.reads) _ (quiet-reading row.reads)
+        (both-quiet (writing c row.writes) _ (quiet-writing row.writes) (quiet-operands is_steady))
+    where
+      quiet-operands : (is_steady : Bool) → Quiet (operands c is_steady with_flags row)
+      quiet-operands true = tt
+      quiet-operands false = tt
+
+  quiet-hints : (op : Op) → Quiet (hints c op)
+  quiet-hints (Op.Prefetch _) = tt
+  quiet-hints _ = tt
+
+  pub quiet-shows : (steady : Op → Bool) (i : Inst) → Quiet (shows c steady i)
+  quiet-shows steady (Inst.Op _ op) =
+      both-quiet (hints c op) _ (quiet-hints op) (quiet-row (steady op) (reads_flags op) (meaning op))
+  quiet-shows _ (Inst.Sync op w m r) = quiet-row false false (synced op (width w) m r)
+  quiet-shows _ (Inst.Call _) = tt
+  quiet-shows _ (Inst.CallTo _) = tt
+  quiet-shows _ (Inst.Push _) = tt
+  quiet-shows _ (Inst.Pop _) = tt
+  quiet-shows _ Inst.Ret = tt
+  quiet-shows _ (Inst.Jmp _) = tt
+  quiet-shows _ (Inst.Jcc _ _) = tt
+  quiet-shows _ (Inst.JmpTo _) = tt
+  quiet-shows _ (Inst.LeaRip _ _) = tt
+  quiet-shows _ Inst.Ud2 = tt
+  quiet-shows _ Inst.Vzeroupper = tt
+  quiet-shows _ Inst.Pause = tt

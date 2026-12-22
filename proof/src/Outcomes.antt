@@ -1,0 +1,266 @@
+-- How far an operation's results follow from what it reads. This is what `reads_flags`, `leaves` and `clears` claim,
+-- shown of each of Rattle's rows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
+from Timing.Known use Leaves, clears, counts, keeps, leaves, mixes, number, sets, zero_for
+from Timing.Watched use reads_flags
+from Rattle.machine.specs.Sizes use size
+from Rattle.machine.types use Width
+unfoldable from Rattle.x64.specs.Bitwise use shift_flags, three_flags
+from Rattle.x64.specs.Flags use Flags, without
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+unfoldable from Rattle.x64.specs.Packed use packed_val
+from Rattle.x64.specs.State use Core
+from Rattle.x64.specs.Values use alu_flags, holds, logic_flags
+from Rattle.x64.specs.Wide use divided
+from Rattle.x64.types use
+    AluOp, Op-Type as Op, Rm, ShiftOp, ThreeOp, UnaryOp, WideOp, Xm, vector-Long as Long, vector-PackedOp as PackedOp,
+    vector-Whole as Whole
+from Rattle.x64_theory.specs.Lemmas.Alu use xor_flags, xor_same
+from RattleLanguage.Options use only_if, ◌>>=◌
+from RattleLemmas.Instructions use read_all
+from RattleLemmas.Lanes use lanewise
+unfoldable from RattleLemmas.Lanes use join_lanes, lanes
+from RattleLemmas.Options use IfSome
+from RattleLemmas.Processor use get_whole
+from RattleLemmas.Widths use Width as Wide, bits, w128, w32, w64
+from RattleLemmas.Words use low_part
+from RattleX86Arithmetic.Proofs.Packed use zipLanes-pxor
+from RattleX86Words.Proofs.Words use toNat-xor
+from X86.Base.Bits use ofNat
+from X86.State.Control use Flag
+from native.Bits use bit_xor_self
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Two outcomes
+
+-- If both give something, these are related.
+abbrev pub Both : {A : Type 0} → (A → A → Type 0) → (one other : Option A) → Type 0
+Both Related (some a) (some b) = Related a b
+Both _ _ _ = Unit {0}
+
+both-bind : {A B : Type 0} (Related : B → B → Type 0) (it : Option A) (one other : A → Option B)
+    → ((a : A) → Both Related (one a) (other a))
+    → Both Related (it >>= one) (it >>= other)
+both-bind _ none _ _ _ = tt
+both-bind _ (some a) _ _ each = each a
+
+some-bind : {A B : Type 0} (Fact : B → Type 0) (it : Option A) (next : A → Option B)
+    → ((a : A) → IfSome (next a) Fact)
+    → IfSome (it >>= next) Fact
+some-bind _ none _ _ = tt
+some-bind _ (some a) _ each = each a
+
+-- The same values, and the same flags if the operation sets them.
+abbrev pub Matches : Leaves → (o p : List ℕ × Flags) → Type 0
+Matches kind o p = (o.0 ≡ p.0) × (kind ≡ sets → o.1 ≡ p.1)
+
+-- ## Without the flags
+
+kept : (kind : Leaves) (values : List ℕ) (f g : Flags)
+    → (kind ≡ sets → ⊥)
+    → Matches kind (values, f) (values, g)
+kept _ _ _ _ never = (refl, λ is. absurd (never is))
+
+moving : (test : Bool) (a : ℕ) (f g : Flags)
+    → Both (Matches keeps) (only_if test a >>= λ v. some ([ v ], f))
+      (only_if test a >>= λ v. some ([ v ], g))
+moving false _ _ _ = tt
+moving true a f g = kept keeps [ a ] f g λ never. grind_qf
+
+long_free : (op : Long) (xs : List ℕ) (f g : Flags)
+    → Both (Matches keeps) ((longer op).run xs f) ((longer op).run xs g)
+unfolding longer
+long_free (Long.Load _ _) xs f g = moving (ltb (get_or xs 0 0 + 32) (2 ^ 64)) _ f g
+long_free (Long.Store _ _) xs f g = moving (ltb (get_or xs 0 0 + 32) (2 ^ 64)) _ f g
+long_free _ xs f g = kept keeps _ f g λ never. grind_qf
+
+divides : (it : Option (ℕ × ℕ)) (f : Flags)
+    → Both (Matches sets) (it >>= λ r. some ([ r.0, r.1 ], f)) (it >>= λ r. some ([ r.0, r.1 ], f))
+divides none _ = tt
+divides (some _) _ = (refl, λ _. refl)
+
+abbrev turns : ShiftOp → Bool
+turns ShiftOp.Rol = true
+turns _ = false
+
+shifts : (op : ShiftOp) (w : Wide) (a count : ℕ) (f g : Flags)
+    → turns op ≡ false
+    → eqb count 0 ≡ false
+    → shift_flags op w a count f ≡ shift_flags op w a count g
+unfolding shift_flags
+shifts _ _ _ zero _ _ _ never = grind_qf
+shifts ShiftOp.Rol _ _ (suc _) _ _ never _ = grind_qf
+shifts _ _ _ (suc _) _ _ _ _ = refl
+
+is-moving : (still : Bool) → cond still mixes sets ≡ sets → still ≡ false
+is-moving false _ = refl
+is-moving true never = grind_qf
+
+shift-changes : (still : Bool) → cond still mixes sets ≡ keeps → ⊥
+shift-changes false never = grind_qf
+shift-changes true never = grind_qf
+
+pub free : (op : Op) (xs : List ℕ) (f g : Flags)
+    → reads_flags op ≡ false
+    → Both (Matches (leaves op)) ((meaning op).run xs f) ((meaning op).run xs g)
+unfolding meaning three_flags
+free (Op.Alu AluOp.Adc _ _ _) _ _ _ never = grind_qf
+free (Op.Alu AluOp.Sbb _ _ _) _ _ _ never = grind_qf
+free (Op.Alu _ _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.AluTo AluOp.Adc _ _ _) _ _ _ never = grind_qf
+free (Op.AluTo AluOp.Sbb _ _ _) _ _ _ never = grind_qf
+free (Op.AluTo _ _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.AluImm AluOp.Adc _ _) _ _ _ never = grind_qf
+free (Op.AluImm AluOp.Sbb _ _) _ _ _ never = grind_qf
+free (Op.AluImm _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Test _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.TestImm _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Unary UnaryOp.Neg _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Unary _ _ _) _ _ _ _ = (refl, λ never. grind_qf)
+free (Op.Shift ShiftOp.Rol _ _ _) _ _ _ _ = (refl, λ never. grind_qf)
+free (Op.Shift op s _ n) xs f g _ =
+    (refl, λ is. shifts op (size s) (low_part (size s) (get_or xs 0 0)) (n % bits (size s)) f g refl (is-moving _ is))
+free (Op.ShiftCl _ _ _) _ _ _ _ = (refl, λ never. grind_qf)
+free (Op.Imul _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.ImulImm _ _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Wide WideOp.Mul _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Wide WideOp.Imul _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Wide _ _ _) _ _ _ _ = divides (divided _ _ _ _ _) _
+free (Op.Bits _ _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Three ThreeOp.Andn _ _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Three _ _ _ _ _) _ _ _ _ = (refl, λ never. grind_qf)
+free (Op.Bit _ _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Ucomis _ _ _) _ _ _ _ = (refl, λ _. refl)
+free (Op.Set _ _) _ _ _ never = grind_qf
+free (Op.Cmov _ _ _ _) _ _ _ never = grind_qf
+free (Op.VecLoad _ _) xs f g _ = moving (ltb (get_or xs 0 0 + 16) (2 ^ 64)) _ f g
+free (Op.VecStore _ _) xs f g _ = moving (ltb (get_or xs 0 0 + 16) (2 ^ 64)) _ f g
+free (Op.Long op) xs f g _ = long_free op xs f g
+free _ _ _ _ _ = (refl, λ never. grind_qf)
+
+-- ## The flags
+
+-- Counting up or down settles every flag but the carry.
+abbrev pub SameUncarried : (o p : List ℕ × Flags) → Type 0
+SameUncarried o p = without Flag.cf o.1 ≡ without Flag.cf p.1
+
+pub counting : (op : Op) (xs : List ℕ) (f g : Flags)
+    → counts op ≡ true
+    → Both SameUncarried ((meaning op).run xs f) ((meaning op).run xs g)
+unfolding meaning
+counting (Op.Unary UnaryOp.Inc _ _) _ _ _ _ = refl
+counting (Op.Unary UnaryOp.Dec _ _) _ _ _ _ = refl
+counting (Op.Unary UnaryOp.Not _ _) _ _ _ never = grind_qf
+counting (Op.Unary UnaryOp.Neg _ _) _ _ _ never = grind_qf
+counting (Op.Unary UnaryOp.Swap _ _) _ _ _ never = grind_qf
+counting _ _ _ _ never = grind_qf
+
+passing : (test : Bool) (a : ℕ) (f : Flags)
+    → IfSome (only_if test a >>= λ v. some ([ v ], f)) λ (o : List ℕ × Flags). o.1 ≡ f
+passing false _ _ = tt
+passing true _ _ = refl
+
+long_keeps : (op : Long) (xs : List ℕ) (f : Flags)
+    → IfSome ((longer op).run xs f) λ (o : List ℕ × Flags). o.1 ≡ f
+unfolding longer
+long_keeps (Long.Load _ _) xs f = passing (ltb (get_or xs 0 0 + 32) (2 ^ 64)) _ f
+long_keeps (Long.Store _ _) xs f = passing (ltb (get_or xs 0 0 + 32) (2 ^ 64)) _ f
+long_keeps _ _ _ = refl
+
+pub keeping : (op : Op) (xs : List ℕ) (f : Flags)
+    → leaves op ≡ keeps
+    → IfSome ((meaning op).run xs f) λ (o : List ℕ × Flags). o.1 ≡ f
+unfolding meaning three_flags
+keeping (Op.Alu _ _ _ _) _ _ never = grind_qf
+keeping (Op.AluTo _ _ _ _) _ _ never = grind_qf
+keeping (Op.AluImm _ _ _) _ _ never = grind_qf
+keeping (Op.Test _ _ _) _ _ never = grind_qf
+keeping (Op.TestImm _ _) _ _ never = grind_qf
+keeping (Op.Unary UnaryOp.Not _ _) _ _ _ = refl
+keeping (Op.Unary UnaryOp.Swap _ _) _ _ _ = refl
+keeping (Op.Unary _ _ _) _ _ never = grind_qf
+keeping (Op.Shift ShiftOp.Rol _ _ _) _ _ never = grind_qf
+keeping (Op.Shift _ s _ n) _ _ never = absurd (shift-changes (eqb (n % bits (size s)) 0) never)
+keeping (Op.ShiftCl _ _ _) _ _ never = grind_qf
+keeping (Op.Imul _ _ _) _ _ never = grind_qf
+keeping (Op.ImulImm _ _ _ _) _ _ never = grind_qf
+keeping (Op.Wide _ _ _) _ _ never = grind_qf
+keeping (Op.Bits _ _ _ _) _ _ never = grind_qf
+keeping (Op.Three ThreeOp.Andn _ _ _ _) _ _ never = grind_qf
+keeping (Op.Three _ _ _ _ _) _ _ _ = refl
+keeping (Op.Bit _ _ _ _) _ _ never = grind_qf
+keeping (Op.Ucomis _ _ _) _ _ never = grind_qf
+keeping (Op.Set c _) xs f _ = some-bind _ (holds c f) _ λ _. refl
+keeping (Op.Cmov c _ _ _) xs f _ = some-bind _ (holds c f) _ λ _. refl
+keeping (Op.VecLoad _ _) xs f _ = passing (ltb (get_or xs 0 0 + 16) (2 ^ 64)) _ f
+keeping (Op.VecStore _ _) xs f _ = passing (ltb (get_or xs 0 0 + 16) (2 ^ 64)) _ f
+keeping (Op.Long op) xs f _ = long_keeps op xs f
+keeping _ _ _ _ = refl
+
+-- ## Zero
+
+xor_clears : (w : Wide) (a b : ℕ) → alu_flags AluOp.Xor 0 w a a ≡ alu_flags AluOp.Xor 0 w b b
+xor_clears w a b =
+    xor_flags 0 w a a
+    ∙ ap (logic_flags w) (xor_same w a ∙ sym (xor_same w b))
+    ∙ sym (xor_flags 0 w b b)
+
+xorps_clears : (a : ℕ) → packed_val PackedOp.Xorps a a ≡ 0
+unfolding packed_val
+xorps_clears a = rw (zipLanes-pxor 32 refl (ofNat 128 a), toNat-xor) (bit_xor_self _)
+
+-- Both halves of a long register.
+long_xorps_clears : (a : ℕ) → lanewise 32 w128 (packed_val PackedOp.Xorps) a a ≡ 0
+unfolding lanes join_lanes
+long_xorps_clears a = rw (xorps_clears (a % 2 ^ 128), xorps_clears (a / 2 ^ 128 % 2 ^ 128)) refl
+
+-- An operation given the same number twice.
+twice : (r s : ℕ) (it : ℕ → ℕ) (xs : List ℕ)
+    → r ≡ s
+    → some [ it r, it s ] ≡ some xs
+    → [ it s, it s ] ≡ xs
+twice r s it xs same p = ap (λ x. [ it x, it s ]) (sym same) ∙ some-injective _ _ p
+
+pub gives-zero : (op : Op) (c : Core) (xs : List ℕ) (f : Flags)
+    → clears op ≡ true
+    → zero_for op ≡ number 0
+    → read_all c (meaning op).reads ≡ some xs
+    → IfSome ((meaning op).run xs f) λ (o : List ℕ × Flags). o.0 ≡ [ 0 ]
+unfolding meaning longer
+gives-zero (Op.Alu AluOp.Xor Width.W32 a (Rm.Reg b)) c xs f same _ p =
+    let e : a.n ≡ b.n = grind_qf in rw (← twice a.n b.n c.gpr xs e p) (rw (xor_same w32 _) refl)
+gives-zero (Op.Alu AluOp.Xor Width.W64 a (Rm.Reg b)) c xs f same _ p =
+    let e : a.n ≡ b.n = grind_qf in rw (← twice a.n b.n c.gpr xs e p) (rw (xor_same w64 _) refl)
+gives-zero (Op.Vector (Whole.Packed PackedOp.Xorps) _ _ (Xm.Xmm _)) _ _ _ _ never _ = grind_qf
+gives-zero (Op.Long (Long.Vector (Whole.Packed PackedOp.Xorps) _ _ (Xm.Xmm _))) _ _ _ _ never _ = grind_qf
+gives-zero _ _ _ _ never _ _ = grind_qf
+
+pub clearing : (op : Op) (c d : Core) (xs ys : List ℕ) (f g : Flags)
+    → clears op ≡ true
+    → read_all c (meaning op).reads ≡ some xs
+    → read_all d (meaning op).reads ≡ some ys
+    → Both (Matches (leaves op)) ((meaning op).run xs f) ((meaning op).run ys g)
+unfolding meaning longer
+clearing (Op.Alu AluOp.Xor Width.W32 a (Rm.Reg b)) c d xs ys f g same p q =
+    let e : a.n ≡ b.n = grind_qf in
+    rw (← twice a.n b.n c.gpr xs e p, ← twice a.n b.n d.gpr ys e q)
+      (rw (xor_same w32 _, xor_same w32 _) refl, λ _. xor_clears w32 _ _)
+clearing (Op.Alu AluOp.Xor Width.W64 a (Rm.Reg b)) c d xs ys f g same p q =
+    let e : a.n ≡ b.n = grind_qf in
+    rw (← twice a.n b.n c.gpr xs e p, ← twice a.n b.n d.gpr ys e q)
+      (rw (xor_same w64 _, xor_same w64 _) refl, λ _. xor_clears w64 _ _)
+clearing (Op.Vector (Whole.Packed PackedOp.Xorps) _ a (Xm.Xmm b)) c d xs ys f g same p q =
+    let e : a.n ≡ b.n = grind_qf in
+    rw (← twice a.n b.n c.vec xs e p, ← twice a.n b.n d.vec ys e q)
+      (rw (xorps_clears _, xorps_clears _) refl, λ never. grind_qf)
+clearing (Op.Long (Long.Vector (Whole.Packed PackedOp.Xorps) _ a (Xm.Xmm b))) c d xs ys f g same p q =
+    let e : a.n ≡ b.n = grind_qf in
+    rw (← twice a.n b.n (λ r. get_whole c r 32) xs e p, ← twice a.n b.n (λ r. get_whole d r 32) ys e q)
+      (rw (long_xorps_clears _, long_xorps_clears _) refl, λ never. grind_qf)
+clearing _ _ _ _ _ _ _ never _ _ = grind_qf

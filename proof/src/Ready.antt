@@ -1,0 +1,21 @@
+-- What the instruction reads of the flags is known.
+
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.specs.Values use holds
+from Rattle.x64.types use AluOp, Inst, Op-Type as Op
+from RattleLanguage.Options use is_some
+from std.Bool use Bool, true
+
+abbrev pub carries : AluOp → Flags → Bool
+carries AluOp.Adc f = is_some f.cf
+carries AluOp.Sbb f = is_some f.cf
+carries _ _ = true
+
+abbrev pub is_ready : Inst → Flags → Bool
+is_ready (Inst.Op _ (Op.Alu op _ _ _)) f = carries op f
+is_ready (Inst.Op _ (Op.AluTo op _ _ _)) f = carries op f
+is_ready (Inst.Op _ (Op.AluImm op _ _)) f = carries op f
+is_ready (Inst.Op _ (Op.Set k _)) f = is_some (holds k f)
+is_ready (Inst.Op _ (Op.Cmov k _ _ _)) f = is_some (holds k f)
+is_ready (Inst.Jcc k _) f = is_some (holds k f)
+is_ready _ _ = true

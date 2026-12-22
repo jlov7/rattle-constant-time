@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Two rows of blocks that are the same">
+<rect width="96" height="96" rx="22" fill="#1f7a5c"/>
+<rect x="18" y="32" width="12" height="12" rx="3" fill="#fff"/><rect x="34" y="32" width="20" height="12" rx="3" fill="#fff"/><rect x="58" y="32" width="8" height="12" rx="3" fill="#fff"/><rect x="70" y="32" width="8" height="12" rx="3" fill="#fff"/>
+<rect x="18" y="52" width="12" height="12" rx="3" fill="#fff"/><rect x="34" y="52" width="20" height="12" rx="3" fill="#fff"/><rect x="58" y="52" width="8" height="12" rx="3" fill="#fff"/><rect x="70" y="52" width="8" height="12" rx="3" fill="#fff"/>
+</svg>

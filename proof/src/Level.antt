@@ -1,0 +1,506 @@
+-- If `exec` has a result for an instruction on one core, it has one on another that has the same permissions and gives the
+-- same addresses, as long as what the instruction reads of the flags is known there. The values may differ, but for those
+-- that a division takes.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Ready use carries, is_ready
+from Rattle.machine.specs.Sizes use size, width
+from Rattle.machine.types use Reg
+from Rattle.x64.specs.Exec use goto, pop, push, synced
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use Flags
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.Places use Dst, Src, distance
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.specs.Values use carry, holds
+from Rattle.x64.types use
+    AluOp, Coding, Inst, Mem-Type as Mem, Op-Type as Op, SyncOp, UnaryOp, WideOp, vector-Long as Long
+from RattleLanguage.Options use is_some, only_if, ◌>>=◌
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, read, read_all, spread, to_counted, to_gpr, to_mask, to_mem,
+    to_spread, to_vec, to_whole, vec, whole, write, write_all
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_read, can_write, load_bytes, store_bytes
+from RattleLemmas.Processor use at, load, set_flags, set_gpr, set_high, store
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Widths use Width, bytes, of_bool
+from RattleLemmas.Words use displace
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Operations
+
+-- Whether an operation has a result for any values. Only a division hasn't.
+abbrev pub is_total : Op → Bool
+is_total (Op.Wide WideOp.Div _ _) = false
+is_total (Op.Wide WideOp.Idiv _ _) = false
+is_total _ = true
+
+abbrev Outcome : Type 0
+Outcome = Option (List ℕ × Flags)
+
+abbrev Has : Outcome → Type 0
+Has one = (o : List ℕ × Flags) × (one ≡ some o)
+
+carry-there : (op : AluOp) (f : Flags) → carries op f ≡ true → (n : ℕ) × (carry op f ≡ some n)
+carry-there AluOp.Adc f is = by f.cf is
+  where
+    by : (c : Option Bool) → is_some c ≡ true → (n : ℕ) × ((c >>= λ b. some (of_bool b)) ≡ some n)
+    by (some _) _ = (_, refl)
+    by none never = grind_qf
+carry-there AluOp.Sbb f is = by f.cf is
+  where
+    by : (c : Option Bool) → is_some c ≡ true → (n : ℕ) × ((c >>= λ b. some (of_bool b)) ≡ some n)
+    by (some _) _ = (_, refl)
+    by none never = grind_qf
+carry-there AluOp.Add _ _ = (_, refl)
+carry-there AluOp.Or _ _ = (_, refl)
+carry-there AluOp.And _ _ = (_, refl)
+carry-there AluOp.Sub _ _ = (_, refl)
+carry-there AluOp.Xor _ _ = (_, refl)
+carry-there AluOp.Cmp _ _ = (_, refl)
+
+there : {W : Type 0} (it : Option W) → is_some it ≡ true → (w : W) × (it ≡ some w)
+there (some w) _ = (w, refl)
+there none never = grind_qf
+
+-- These ask that what they move doesn't reach the end of the address space.
+abbrev by_address : Op → Bool
+by_address (Op.VecLoad _ _) = true
+by_address (Op.VecStore _ _) = true
+by_address (Op.Long (Long.Load _ _)) = true
+by_address (Op.Long (Long.Store _ _)) = true
+by_address _ = false
+
+long-total : (op : Long) (xs : List ℕ) (f : Flags) → by_address (Op.Long op) ≡ false → Has ((longer op).run xs f)
+unfolding longer
+long-total (Long.Load _ _) _ _ never = grind_qf
+long-total (Long.Store _ _) _ _ never = grind_qf
+long-total _ _ _ _ = (_, refl)
+
+one-total : (op : UnaryOp) (w p : _) (xs : List ℕ) (f : Flags) → Has ((meaning (Op.Unary op w p)).run xs f)
+unfolding meaning
+one-total UnaryOp.Not _ _ _ _ = (_, refl)
+one-total UnaryOp.Neg _ _ _ _ = (_, refl)
+one-total UnaryOp.Swap _ _ _ _ = (_, refl)
+one-total UnaryOp.Inc _ _ _ _ = (_, refl)
+one-total UnaryOp.Dec _ _ _ _ = (_, refl)
+
+total : (op : Op) (xs : List ℕ) (f : Flags)
+    → is_total op ≡ true
+    → by_address op ≡ false
+    → is_ready (Inst.Op Coding.Plain op) f ≡ true
+    → Has ((meaning op).run xs f)
+unfolding meaning
+total (Op.Alu op w d p) xs f _ _ ready = let (c, is) = carry-there op f ready in rw is (_, refl)
+total (Op.AluTo op w p r) xs f _ _ ready = let (c, is) = carry-there op f ready in rw is (_, refl)
+total (Op.AluImm op p i) xs f _ _ ready = let (c, is) = carry-there op f ready in rw is (_, refl)
+total (Op.Set k p) xs f _ _ ready = let (t, is) = there (holds k f) ready in rw is (_, refl)
+total (Op.Cmov k s d p) xs f _ _ ready = let (t, is) = there (holds k f) ready in rw is (_, refl)
+total (Op.Unary op w p) xs f _ _ _ = one-total op w p xs f
+total (Op.Long op) xs f _ is _ = long-total op xs f is
+total (Op.Wide WideOp.Mul _ _) _ _ _ _ _ = (_, refl)
+total (Op.Wide WideOp.Imul _ _) _ _ _ _ _ = (_, refl)
+total (Op.Wide WideOp.Div _ _) _ _ never _ _ = grind_qf
+total (Op.Wide WideOp.Idiv _ _) _ _ never _ _ = grind_qf
+total (Op.VecLoad _ _) _ _ _ never _ = grind_qf
+total (Op.VecStore _ _) _ _ _ never _ = grind_qf
+total _ _ _ _ _ _ = (_, refl)
+
+-- ## Two cores
+
+mod _ (c d : Core) where
+  abbrev pub SameRead : Src → Type 0
+  SameRead (mem m _) = address c.gpr m ≡ address d.gpr m
+  SameRead (counted _ _) = ⊥
+  SameRead (spread _) = ⊥
+  SameRead _ = Unit {0}
+
+  abbrev pub SameReads : List Src → Type 0
+  SameReads [] = Unit {0}
+  SameReads (first ∷ rest) = SameRead first × SameReads rest
+
+  abbrev pub SameWrite : Dst → Type 0
+  SameWrite (to_mem m _) = address c.gpr m ≡ address d.gpr m
+  SameWrite (to_counted _ _) = ⊥
+  SameWrite (to_spread _) = ⊥
+  SameWrite _ = Unit {0}
+
+  abbrev pub SameWrites : List Dst → Type 0
+  SameWrites [] = Unit {0}
+  SameWrites (first ∷ rest) = SameWrite first × SameWrites rest
+
+  first-same : (op : Op) (xs ys : List ℕ)
+      → by_address op ≡ true
+      → SameReads (meaning op).reads
+      → SameWrites (meaning op).writes
+      → read_all c (meaning op).reads ≡ some xs
+      → read_all d (meaning op).reads ≡ some ys
+      → get_or xs 0 0 ≡ get_or ys 0 0
+  unfolding meaning longer
+  first-same (Op.VecLoad _ m) xs ys _ (_, (same, _)) _ left right = grind_qf only (same, left, right)
+  first-same (Op.VecStore m _) xs ys _ _ (same, _) left right = grind_qf only (same, left, right)
+  first-same (Op.Long (Long.Load _ m)) xs ys _ (_, (same, _)) _ left right = grind_qf only (same, left, right)
+  first-same (Op.Long (Long.Store m _)) xs ys _ _ (same, _) left right = grind_qf only (same, left, right)
+  first-same _ _ _ never _ _ _ _ = grind_qf
+
+fits-too : (n p q a b : ℕ) (f g : Flags) (o : List ℕ × Flags)
+    → p ≡ q
+    → (only_if (ltb (p + n) (2 ^ 64)) a >>= λ v. some ([ v ], f)) ≡ some o
+    → Has (only_if (ltb (q + n) (2 ^ 64)) b >>= λ v. some ([ v ], g))
+fits-too n p q a b f g o same is = by (ltb (p + n) (2 ^ 64)) refl is
+  where
+    by : (fits : Bool) → ltb (p + n) (2 ^ 64) ≡ fits → (only_if fits a >>= λ v. some ([ v ], f)) ≡ some o
+        → Has (only_if (ltb (q + n) (2 ^ 64)) b >>= λ v. some ([ v ], g))
+    by true fits _ = let too : ltb (q + n) (2 ^ 64) ≡ true = ap (λ x. ltb (x + n) (2 ^ 64)) (sym same) ∙ fits in rw too (_, refl)
+    by false _ never = grind_qf
+
+-- The run of such an operation goes by its first value.
+by-first : (op : Op) (xs ys : List ℕ) (f g : Flags) (o : List ℕ × Flags)
+    → by_address op ≡ true
+    → get_or xs 0 0 ≡ get_or ys 0 0
+    → (meaning op).run xs f ≡ some o
+    → Has ((meaning op).run ys g)
+unfolding meaning longer
+by-first (Op.VecLoad _ _) xs ys _ _ _ _ same is = fits-too _ _ _ _ _ _ _ _ same is
+by-first (Op.VecStore _ _) xs ys _ _ _ _ same is = fits-too _ _ _ _ _ _ _ _ same is
+by-first (Op.Long (Long.Load _ _)) xs ys _ _ _ _ same is = fits-too _ _ _ _ _ _ _ _ same is
+by-first (Op.Long (Long.Store _ _)) xs ys _ _ _ _ same is = fits-too _ _ _ _ _ _ _ _ same is
+by-first _ _ _ _ _ _ never _ _ = grind_qf
+
+-- There is a value for each place that is written to.
+enough : (op : Op) (xs : List ℕ) (f : Flags) (o : List ℕ × Flags)
+    → (meaning op).run xs f ≡ some o
+    → length (meaning op).writes ≤ length o.0
+unfolding meaning longer
+enough op xs f o is = grind
+
+-- A division doesn't ask for flags.
+divides-too : (op : Op) (xs : List ℕ) (g f : Flags) (o : List ℕ × Flags) {ys : List ℕ}
+    → is_total op ≡ false
+    → (meaning op).run xs f ≡ some o
+    → xs ≡ ys
+    → Has ((meaning op).run ys g)
+unfolding meaning
+divides-too (Op.Wide WideOp.Div s p) xs g f o _ is same =
+    (o, sym (ap (λ l. (meaning (Op.Wide WideOp.Div s p)).run l f) same) ∙ is)
+divides-too (Op.Wide WideOp.Idiv s p) xs g f o _ is same =
+    (o, sym (ap (λ l. (meaning (Op.Wide WideOp.Idiv s p)).run l f) same) ∙ is)
+divides-too _ _ _ _ _ never _ _ = grind_qf
+
+mod _ (c d : Core) (perms : c.perm ≡ d.perm) where
+  load-too : (size a b x : ℕ) → a ≡ b → load c size a ≡ some x → (y : ℕ) × (load d size b ≡ some y)
+  load-too size a b x same is = by (allowed can_read c.perm size a) refl is
+    where
+      by : (may : Bool) → allowed can_read c.perm size a ≡ may → only_if may (load_bytes c.mem size a) ≡ some x
+          → (y : ℕ) × (load d size b ≡ some y)
+      by true may _ =
+          let too : allowed can_read d.perm size b ≡ true = sym (λ i. allowed can_read (perms i) size (same i)) ∙ may in
+          (load_bytes d.mem size b, rw too refl)
+      by false _ never = grind_qf
+
+  read-too : (from : Src) (x : ℕ) → SameRead c d from → read c from ≡ some x → (y : ℕ) × (read d from ≡ some y)
+  read-too (mem _ size) x same is = load-too size _ _ x same is
+  read-too (gpr _) _ _ _ = (_, refl)
+  read-too (vec _) _ _ _ = (_, refl)
+  read-too (mask _) _ _ _ = (_, refl)
+  read-too (whole _ _) _ _ _ = (_, refl)
+  read-too (literal _) _ _ _ = (_, refl)
+  read-too (address_of _) _ _ _ = (_, refl)
+  read-too (counted _ _) _ never _ = absurd never
+  read-too (spread _) _ never _ = absurd never
+
+  pub reads-too : (from : List Src) (xs : List ℕ) → SameReads c d from → read_all c from ≡ some xs
+      → (ys : List ℕ) × (read_all d from ≡ some ys)
+  reads-too [] _ _ _ = ([], refl)
+  reads-too (first ∷ rest) xs (same, others) is =
+      by_bind (read c first) _ is λ x at_x is.
+        by_bind (read_all c rest) _ is λ xs' at_xs _.
+          let (y, at_y) = read-too first x same at_x in
+          let (ys, at_ys) = reads-too rest xs' others at_xs in
+          (y ∷ ys, rw (at_y, at_ys) refl)
+
+  -- What is stored may differ, but both may store there or neither.
+  store-too : (x y : Core) (size a b v w : ℕ) (after : Core)
+      → x.perm ≡ y.perm
+      → a ≡ b
+      → store x size a v ≡ some after
+      → (e : Core) × (store y size b w ≡ some e) × (after.perm ≡ e.perm)
+  store-too x y size a b v w after same_perm same is = by (allowed can_write x.perm size a) refl is
+    where
+      by : (may : Bool) → allowed can_write x.perm size a ≡ may
+          → only_if may (record x { mem = store_bytes x.mem size a v }) ≡ some after
+          → (e : Core) × (store y size b w ≡ some e) × (after.perm ≡ e.perm)
+      by true may is =
+          let too : allowed can_write y.perm size b ≡ true =
+            sym (λ i. allowed can_write (same_perm i) size (same i)) ∙ may in
+          (record y { mem = store_bytes y.mem size b w }, rw too refl,
+            sym (ap (λ (e : Core). e.perm) (some-injective _ _ is)) ∙ same_perm)
+      by false _ never = grind_qf
+
+  write-too : (to : Dst) (x y : Core) (v w : ℕ) (after : Core)
+      → x.perm ≡ y.perm
+      → SameWrite c d to
+      → write c.gpr x to v ≡ some after
+      → (e : Core) × (write d.gpr y to w ≡ some e) × (after.perm ≡ e.perm)
+  write-too (to_mem _ size) x y v w after same_perm same is = store-too x y size _ _ v w after same_perm same is
+  write-too (to_gpr _) _ _ _ _ _ same_perm _ is =
+      (_, refl, sym (ap (λ (e : Core). e.perm) (some-injective _ _ is)) ∙ same_perm)
+  write-too (to_vec _) _ _ _ _ _ same_perm _ is =
+      (_, refl, sym (ap (λ (e : Core). e.perm) (some-injective _ _ is)) ∙ same_perm)
+  write-too (to_whole _) _ _ _ _ _ same_perm _ is =
+      (_, refl, sym (ap (λ (e : Core). e.perm) (some-injective _ _ is)) ∙ same_perm)
+  write-too (to_mask _) _ _ _ _ _ same_perm _ is =
+      (_, refl, sym (ap (λ (e : Core). e.perm) (some-injective _ _ is)) ∙ same_perm)
+  write-too (to_counted _ _) _ _ _ _ _ _ never _ = absurd never
+  write-too (to_spread _) _ _ _ _ _ _ never _ = absurd never
+
+  writes-too : (to : List Dst) (vs ws : List ℕ) (x y after : Core)
+      → x.perm ≡ y.perm
+      → SameWrites c d to
+      → length to ≤ length ws
+      → write_all c.gpr to vs x ≡ some after
+      → (e : Core) × (write_all d.gpr to ws y ≡ some e)
+  writes-too [] _ _ _ _ _ _ _ _ _ = (_, refl)
+  writes-too (_ ∷ _) _ [] _ _ _ _ _ never _ = absurd (omega never)
+  writes-too (_ ∷ _) [] (_ ∷ _) _ _ _ _ _ _ never = grind_qf
+  writes-too (first ∷ rest) (v ∷ vs) (w ∷ ws) x y after same_perm (same, others) long is =
+      by_bind (write c.gpr x first v) _ is λ x' at_x is.
+        let (y', at_y, same_perm) = write-too first x y v w x' same_perm same at_x in
+        let (e, too) = writes-too rest vs ws x' y' after same_perm others (omega long) is in
+        (e, rw at_y too)
+
+  -- An operation whose addresses are the same. A division takes the same values.
+  pub operates-too : (op : Op) (after : Core)
+      → SameReads c d (meaning op).reads
+      → SameWrites c d (meaning op).writes
+      → (is_total op ≡ false → (xs ys : List ℕ) → read_all c (meaning op).reads ≡ some xs → read_all d (meaning op).reads ≡ some ys → xs ≡ ys)
+      → is_ready (Inst.Op Coding.Plain op) d.flags ≡ true
+      → perform (meaning op) c ≡ some after
+      → (e : Core) × (perform (meaning op) d ≡ some e)
+  unfolding perform
+  operates-too op after reads writes same_values ready is =
+      by_bind (read_all c (meaning op).reads) _ is λ xs at_xs is.
+        by_bind ((meaning op).run xs c.flags) _ is λ o runs is.
+          let (ys, at_ys) = reads-too (meaning op).reads xs reads at_xs in
+          let (p, runs_too) = by_kind xs ys o at_xs at_ys runs (is_total op) refl (by_address op) refl in
+          let (e, wrote) =
+            writes-too (meaning op).writes o.0 p.0 (set_flags c o.1) (set_flags d p.1) after perms writes
+              (enough op ys d.flags p runs_too) is in
+          (e, rw (at_ys, runs_too) wrote)
+    where
+      by_kind : (xs ys : List ℕ) (o : List ℕ × Flags)
+          → read_all c (meaning op).reads ≡ some xs
+          → read_all d (meaning op).reads ≡ some ys
+          → (meaning op).run xs c.flags ≡ some o
+          → (always : Bool) → is_total op ≡ always
+          → (placed : Bool) → by_address op ≡ placed
+          → Has ((meaning op).run ys d.flags)
+      by_kind xs ys o at_xs at_ys runs false partial _ _ =
+          divides-too op xs d.flags c.flags o partial runs (same_values partial xs ys at_xs at_ys)
+      by_kind xs ys o at_xs at_ys runs true _ true placed =
+          by-first op xs ys c.flags d.flags o placed (first-same c d op xs ys placed reads writes at_xs at_ys) runs
+      by_kind xs ys o _ _ _ true always false unplaced = total op ys d.flags always unplaced ready
+
+  -- ## Instructions
+
+  -- What has to be the same of the two cores for each instruction, apart from their permissions.
+  abbrev pub Level : (next : ℕ) → Inst → Type 0
+  Level _ (Inst.Op _ op) =
+      SameReads c d (meaning op).reads
+      × SameWrites c d (meaning op).writes
+      × (is_total op ≡ false → (xs ys : List ℕ) → read_all c (meaning op).reads ≡ some xs → read_all d (meaning op).reads ≡ some ys → xs ≡ ys)
+  Level _ (Inst.Jmp _) = Unit {0}
+  -- Whichever way it goes, there is a place there.
+  Level next (Inst.Jcc _ to) = displace next (distance to) < 2 ^ 47
+  Level _ (Inst.JmpTo r) = c.gpr r.n ≡ d.gpr r.n
+  Level _ (Inst.Call _) = c.gpr rsp ≡ d.gpr rsp
+  Level _ (Inst.CallTo r) = (c.gpr rsp ≡ d.gpr rsp) × (c.gpr r.n ≡ d.gpr r.n)
+  Level _ Inst.Ret =
+      (c.gpr rsp ≡ d.gpr rsp) × (load_bytes c.mem 8 (c.gpr rsp) ≡ load_bytes d.mem 8 (d.gpr rsp))
+  Level _ (Inst.Push _) = c.gpr rsp ≡ d.gpr rsp
+  Level _ (Inst.Pop _) = c.gpr rsp ≡ d.gpr rsp
+  Level _ (Inst.Sync _ _ m _) = address c.gpr m ≡ address d.gpr m
+  Level _ _ = Unit {0}
+
+  goes-too : (one other : ℕ) (x y : Core) (after : State) → one ≡ other → goto one x ≡ some after
+      → (t : State) × (goto other y ≡ some t)
+  goes-too one other x y after same is = by (ltb one (2 ^ 47)) refl is
+    where
+      by : (low : Bool) → ltb one (2 ^ 47) ≡ low → only_if low (at one x) ≡ some after → (t : State) × (goto other y ≡ some t)
+      by true low _ = let too : ltb other (2 ^ 47) ≡ true = ap (λ a. ltb a (2 ^ 47)) (sym same) ∙ low in (at other y, rw too refl)
+      by false _ never = grind_qf
+
+  pushes-too : (v w : ℕ) (after : Core) → c.gpr rsp ≡ d.gpr rsp → push c v ≡ some after → (e : Core) × (push d w ≡ some e)
+  pushes-too v w after same is =
+      let top = ap (λ sp. (sp + (2 ^ 64 - 8)) % 2 ^ 64) same in
+      let (e, too, _) =
+        store-too (set_gpr c rsp ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64)) (set_gpr d rsp ((d.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64)) 8 _ _
+          v w after perms top is in
+      (e, too)
+
+  pops-too : (one : ℕ × Core) → c.gpr rsp ≡ d.gpr rsp → pop c ≡ some one
+      → (other : ℕ × Core) × (pop d ≡ some other)
+        × (one.0 ≡ load_bytes c.mem 8 (c.gpr rsp)) × (other.0 ≡ load_bytes d.mem 8 (d.gpr rsp))
+  pops-too one same is =
+      by_bind (load c 8 (c.gpr rsp)) _ is λ x at_x is.
+        let (y, at_y) = load-too 8 _ _ x same at_x in
+        ((y, set_gpr d rsp ((d.gpr rsp + 8) % 2 ^ 64)), rw at_y refl,
+          sym (ap (λ (o : ℕ × Core). o.0) (some-injective _ _ is)) ∙ sym (found _ _ _ at_x), sym (found _ _ _ at_y))
+    where
+      found : (may : Bool) (v w : ℕ) → only_if may v ≡ some w → v ≡ w
+      found true _ _ is = some-injective _ _ is
+      found false _ _ never = grind_qf
+
+  syncs-too : (o : SyncOp) (w : Width) (m : Mem) (r : Reg) (after : Core)
+      → address c.gpr m ≡ address d.gpr m
+      → perform (synced o w m r) c ≡ some after
+      → (e : Core) × (perform (synced o w m r) d ≡ some e)
+  unfolding perform
+  syncs-too o w m r after same is =
+      by_bind (read_all c (synced o w m r).reads) _ is λ xs at_xs is.
+        by_bind ((synced o w m r).run xs c.flags) _ is λ out _ is.
+          let (ys, at_ys) = reads-too (synced o w m r).reads xs (reads o) at_xs in
+          let (p, runs, long) = ran o ys in
+          let (e, wrote) =
+            writes-too (synced o w m r).writes out.0 p.0 (set_flags c out.1) (set_flags d p.1) after perms (writes o) long is in
+          (e, rw (at_ys, runs) wrote)
+    where
+      reads : (o : SyncOp) → SameReads c d (synced o w m r).reads
+      reads SyncOp.Load = (same, tt)
+      reads SyncOp.Swap = (same, (tt, tt))
+      reads SyncOp.Add = (same, (tt, tt))
+      reads SyncOp.CompareSwap = (tt, (same, (tt, tt)))
+      writes : (o : SyncOp) → SameWrites c d (synced o w m r).writes
+      writes SyncOp.Load = (tt, tt)
+      writes SyncOp.Swap = (tt, (same, tt))
+      writes SyncOp.Add = (tt, (same, tt))
+      writes SyncOp.CompareSwap = (tt, (same, tt))
+      ran : (o : SyncOp) (ys : List ℕ)
+          → (p : List ℕ × Flags) × ((synced o w m r).run ys d.flags ≡ some p) × (length (synced o w m r).writes ≤ length p.0)
+      ran SyncOp.Load _ = (_, refl, omega)
+      ran SyncOp.Swap _ = (_, refl, omega)
+      ran SyncOp.Add _ = (_, refl, omega)
+      ran SyncOp.CompareSwap _ = (_, refl, omega)
+
+  pub level : (inst : Inst) (next : ℕ) (after : State)
+      → Level next inst
+      → is_ready inst d.flags ≡ true
+      → exec inst next c ≡ some after
+      → (t : State) × (exec inst next d ≡ some t)
+  unfolding exec
+  level (Inst.Op Coding.Plain op) next _ (reads, writes, values) ready is =
+      by_bind (perform (meaning op) c) _ is λ x at_x _.
+        let (y, at_y) = operates-too op x reads writes values ready at_x in (at next (set_high y d.high), rw at_y refl)
+  level (Inst.Op Coding.Vex op) next _ (reads, writes, values) ready is =
+      by_bind (perform (meaning op) c) _ is λ x at_x _.
+        let (y, at_y) = operates-too op x reads writes values ready at_x in (at next y, rw at_y refl)
+  level (Inst.Jmp _) _ after _ _ is = goes-too _ _ c d after refl is
+  level (Inst.Jcc k to) next _ low ready _ =
+      let (taken, is) = there (holds k d.flags) ready in
+      let (t, goes) = by taken in (t, rw is goes)
+    where
+      by : (taken : Bool) → (t : State) × (cond taken (goto (displace next (distance to)) d) (some (at next d)) ≡ some t)
+      by true = let is : ltb (displace next (distance to)) (2 ^ 47) ≡ true = grind_qf only low in (at (displace next (distance to)) d, rw is refl)
+      by false = (_, refl)
+  level (Inst.JmpTo r) _ after same _ is = goes-too _ _ c d after same is
+  level (Inst.Call _) next after same _ is =
+      by_bind (push c next) _ is λ x at_x is.
+        let (y, at_y) = pushes-too next next x same at_x in
+        let (t, goes) = goes-too _ _ x y after refl is in (t, rw at_y goes)
+  level (Inst.CallTo r) next after (same, to) _ is =
+      by_bind (push c next) _ is λ x at_x is.
+        let (y, at_y) = pushes-too next next x same at_x in
+        let (t, goes) = goes-too _ _ x y after to is in (t, rw at_y goes)
+  level Inst.Ret _ after (same, home) _ is =
+      by_bind (pop c) _ is λ x at_x is.
+        let (y, at_y, one, other) = pops-too x same at_x in
+        let (t, goes) = goes-too x.0 y.0 x.1 y.1 after (one ∙ home ∙ sym other) is in (t, rw at_y goes)
+  level (Inst.LeaRip _ _) _ _ _ _ _ = (_, refl)
+  level Inst.Ud2 _ _ _ _ never = grind_qf
+  level Inst.Vzeroupper _ _ _ _ _ = (_, refl)
+  level Inst.Pause _ _ _ _ _ = (_, refl)
+  level (Inst.Sync o w m r) next _ same _ is =
+      by_bind (only_if (eqb (address c.gpr m % bytes (width w)) 0) c) _ is λ x at_x is.
+        by_bind (perform (synced o (width w) m r) x) _ is λ x' at_x' _.
+          let (y, at_y) =
+            syncs-too o (width w) m r x' same (ap (perform (synced o (width w) m r)) (held _ _ _ at_x) ∙ at_x') in
+          let aligned : eqb (address d.gpr m % bytes (width w)) 0 ≡ true =
+            ap (λ a. eqb (a % bytes (width w)) 0) (sym same) ∙ holds_so _ _ _ at_x in
+          (at next y, rw (aligned, at_y) refl)
+    where
+      held : (may : Bool) (x y : Core) → only_if may x ≡ some y → x ≡ y
+      held true _ _ is = some-injective _ _ is
+      held false _ _ never = grind_qf
+      holds_so : (may : Bool) (x y : Core) → only_if may x ≡ some y → may ≡ true
+      holds_so true _ _ _ = refl
+      holds_so false _ _ never = grind_qf
+  level (Inst.Push r) next _ same _ is =
+      by_bind (push c (c.gpr r.n)) _ is λ x at_x _.
+        let (y, at_y) = pushes-too (c.gpr r.n) (d.gpr r.n) x same at_x in (at next y, rw at_y refl)
+  level (Inst.Pop r) next _ same _ is =
+      by_bind (pop c) _ is λ x at_x _.
+        let (y, at_y, _, _) = pops-too x same at_x in (at next (set_gpr y.1 r.n y.0), rw at_y refl)
+
+-- ## The other way round
+
+flip-reads : (c d : Core) (from : List Src) → SameReads c d from → SameReads d c from
+flip-reads _ _ [] _ = tt
+flip-reads c d (mem _ _ ∷ rest) (same, others) = (sym same, flip-reads c d rest others)
+flip-reads c d (gpr _ ∷ rest) (_, others) = (tt, flip-reads c d rest others)
+flip-reads c d (vec _ ∷ rest) (_, others) = (tt, flip-reads c d rest others)
+flip-reads c d (mask _ ∷ rest) (_, others) = (tt, flip-reads c d rest others)
+flip-reads c d (whole _ _ ∷ rest) (_, others) = (tt, flip-reads c d rest others)
+flip-reads c d (literal _ ∷ rest) (_, others) = (tt, flip-reads c d rest others)
+flip-reads c d (address_of _ ∷ rest) (_, others) = (tt, flip-reads c d rest others)
+flip-reads _ _ (counted _ _ ∷ _) (never, _) = absurd never
+flip-reads _ _ (spread _ ∷ _) (never, _) = absurd never
+
+flip-writes : (c d : Core) (to : List Dst) → SameWrites c d to → SameWrites d c to
+flip-writes _ _ [] _ = tt
+flip-writes c d (to_mem _ _ ∷ rest) (same, others) = (sym same, flip-writes c d rest others)
+flip-writes c d (to_gpr _ ∷ rest) (_, others) = (tt, flip-writes c d rest others)
+flip-writes c d (to_vec _ ∷ rest) (_, others) = (tt, flip-writes c d rest others)
+flip-writes c d (to_whole _ ∷ rest) (_, others) = (tt, flip-writes c d rest others)
+flip-writes c d (to_mask _ ∷ rest) (_, others) = (tt, flip-writes c d rest others)
+flip-writes _ _ (to_counted _ _ ∷ _) (never, _) = absurd never
+flip-writes _ _ (to_spread _ ∷ _) (never, _) = absurd never
+
+pub flip : (c d : Core) (perms : c.perm ≡ d.perm) (next : ℕ) (inst : Inst)
+    → Level c d perms next inst
+    → Level d c (sym perms) next inst
+flip c d _ _ (Inst.Op _ op) (reads, writes, values) =
+    (flip-reads c d (meaning op).reads reads, flip-writes c d (meaning op).writes writes,
+      λ partial xs ys p q. sym (values partial ys xs q p))
+flip _ _ _ _ (Inst.Jmp _) _ = tt
+flip _ _ _ _ (Inst.Jcc _ _) low = low
+flip _ _ _ _ (Inst.JmpTo _) same = sym same
+flip _ _ _ _ (Inst.Call _) same = sym same
+flip _ _ _ _ (Inst.CallTo _) (same, to) = (sym same, sym to)
+flip _ _ _ _ Inst.Ret (same, home) = (sym same, sym home)
+flip _ _ _ _ (Inst.Push _) same = sym same
+flip _ _ _ _ (Inst.Pop _) same = sym same
+flip _ _ _ _ (Inst.Sync _ _ _ _) same = sym same
+flip _ _ _ _ (Inst.LeaRip _ _) _ = tt
+flip _ _ _ _ Inst.Ud2 _ = tt
+flip _ _ _ _ Inst.Vzeroupper _ = tt
+flip _ _ _ _ Inst.Pause _ = tt
+
+-- What both read is the same, faults and all, if it is the same wherever there is any.
+pub same-reading : (c d : Core) (perms : c.perm ≡ d.perm) (from : List Src)
+    → SameReads c d from
+    → ((xs ys : List ℕ) → read_all c from ≡ some xs → read_all d from ≡ some ys → xs ≡ ys)
+    → read_all c from ≡ read_all d from
+same-reading c d perms from same values = by (read_all c from) (read_all d from) refl refl
+  where
+    by : (one other : Option (List ℕ)) → read_all c from ≡ one → read_all d from ≡ other → one ≡ other
+    by none none _ _ = refl
+    by (some xs) (some ys) p q = ap some (values xs ys p q)
+    by (some xs) none p q =
+        let (_, there) = reads-too c d perms from xs same p in absurd (grind_qf only (there, q))
+    by none (some ys) p q =
+        let (_, there) = reads-too d c (sym perms) from ys (flip-reads c d from same) q in absurd (grind_qf only (there, p))

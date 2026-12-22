@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 612" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">What an observer sees while the code runs</title>
+<desc id="d">Two panels. In code that leaks, one step differs between key A and key B. In constant-time code the steps are the same for both keys.</desc>
+<rect x="1" y="1" width="398" height="610" rx="20" fill="#ffffff" stroke="#d5dbe1" stroke-width="1.5"/>
+<text x="24" y="48" font-size="22" font-weight="650" fill="#1d2733" text-anchor="start">What an observer sees</text>
+<text x="24" y="76" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">Each block is a step: which instruction,</text>
+<text x="24" y="98" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">and which memory it touches.</text>
+<rect x="24" y="120" width="352" height="226" rx="14" fill="#fbeee9" stroke="#e9c9be" stroke-width="1.5"/>
+<text x="44" y="156" font-size="20" font-weight="650" fill="#b4482f" text-anchor="start">Code that leaks</text>
+<text x="44" y="192" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">key A</text>
+<text x="44" y="232" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">key B</text>
+<rect x="96" y="175" width="28" height="26" rx="6" fill="#d9a391"/>
+<rect x="130" y="175" width="44" height="26" rx="6" fill="#d9a391"/>
+<rect x="180" y="175" width="24" height="26" rx="6" fill="#d9a391"/>
+<rect x="210" y="175" width="48" height="26" rx="6" fill="#d9a391"/>
+<rect x="264" y="175" width="34" height="26" rx="6" fill="#d9a391"/>
+<rect x="304" y="175" width="24" height="26" rx="6" fill="#d9a391"/>
+<rect x="96" y="215" width="28" height="26" rx="6" fill="#d9a391"/>
+<rect x="130" y="215" width="44" height="26" rx="6" fill="#d9a391"/>
+<rect x="180" y="215" width="24" height="26" rx="6" fill="#d9a391"/>
+<rect x="210" y="215" width="76" height="26" rx="6" fill="#b4482f"/>
+<rect x="292" y="215" width="34" height="26" rx="6" fill="#d9a391"/>
+<rect x="332" y="215" width="24" height="26" rx="6" fill="#d9a391"/>
+<text x="44" y="276" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">One step depends on the key. Someone</text>
+<text x="44" y="300" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">patient can work back from the</text>
+<text x="44" y="324" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">difference to the key.</text>
+<rect x="24" y="362" width="352" height="226" rx="14" fill="#e7f3ee" stroke="#bcdccf" stroke-width="1.5"/>
+<text x="44" y="398" font-size="20" font-weight="650" fill="#1f7a5c" text-anchor="start">Constant-time code</text>
+<text x="44" y="434" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">key A</text>
+<text x="44" y="474" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">key B</text>
+<rect x="96" y="417" width="28" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="130" y="417" width="44" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="180" y="417" width="24" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="210" y="417" width="48" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="264" y="417" width="34" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="304" y="417" width="24" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="96" y="457" width="28" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="130" y="457" width="44" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="180" y="457" width="24" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="210" y="457" width="48" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="264" y="457" width="34" height="26" rx="6" fill="#1f7a5c"/>
+<rect x="304" y="457" width="24" height="26" rx="6" fill="#1f7a5c"/>
+<text x="44" y="518" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">The same for every key, so there is</text>
+<text x="44" y="542" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">nothing to work back from. That is proved</text>
+<text x="44" y="566" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">here, for one compiled function.</text>
+</svg>

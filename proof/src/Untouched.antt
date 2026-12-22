@@ -1,0 +1,183 @@
+-- One instruction leaves every byte as it was that its stores miss.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Known use
+    Ahead, Known, Layout, Marks, Value, after_op, after_sync, code, follow, goes_to, aim, keep_highs, locate, may_hint, may_read,
+    pushed, stored, value_of, written
+from Timing.Relation use both, found_value
+from Timing.Watched use
+    Event, depends_on, hidden, hints, operands, prefetches, reading, reads, reads_flags, row_shows, runs, shows, writes,
+    writing
+from Rattle.machine.specs.Sizes use width
+from Rattle.machine.types use Reg
+from Rattle.x64.specs.Exec use goto, pop, push, synced
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, distance
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.specs.Values use holds
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op, SyncOp
+from RattleLanguage.Options use only_if, ◌>>=◌
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Instructions use
+    read_all, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, write_all
+from RattleLemmas.Memory use store_bytes
+from RattleLemmas.Processor use at, load, set_flags, set_gpr, store
+from RattleLemmas.Proofs.Memory use store_bytes_outside
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Widths use Width as Bits, bytes
+from RattleLemmas.Words use displace
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (place : ℕ) where
+  abbrev pub Misses : List Event → Type 0
+  Misses [] = Unit {0}
+  Misses (writes a size ∷ rest) = ((place < a) ⊎ (a + size ≤ place)) × Misses rest
+  Misses (runs _ ∷ rest) = Misses rest
+  Misses (reads _ _ ∷ rest) = Misses rest
+  Misses (prefetches _ ∷ rest) = Misses rest
+  Misses (depends_on _ _ ∷ rest) = Misses rest
+  Misses (hidden ∷ rest) = Misses rest
+
+  first-part : (one other : List Event) → Misses (one ++ other) → Misses one
+  first-part [] _ _ = tt
+  first-part (writes _ _ ∷ rest) other (this, more) = (this, first-part rest other more)
+  first-part (runs _ ∷ rest) other more = first-part rest other more
+  first-part (reads _ _ ∷ rest) other more = first-part rest other more
+  first-part (prefetches _ ∷ rest) other more = first-part rest other more
+  first-part (depends_on _ _ ∷ rest) other more = first-part rest other more
+  first-part (hidden ∷ rest) other more = first-part rest other more
+
+  last-part : (one other : List Event) → Misses (one ++ other) → Misses other
+  last-part [] _ more = more
+  last-part (writes _ _ ∷ rest) other (_, more) = last-part rest other more
+  last-part (runs _ ∷ rest) other more = last-part rest other more
+  last-part (reads _ _ ∷ rest) other more = last-part rest other more
+  last-part (prefetches _ ∷ rest) other more = last-part rest other more
+  last-part (depends_on _ _ ∷ rest) other more = last-part rest other more
+  last-part (hidden ∷ rest) other more = last-part rest other more
+
+  store-misses : (c c' : Core) (size a x : ℕ)
+      → store c size a x ≡ some c'
+      → (place < a) ⊎ (a + size ≤ place)
+      → c'.mem place ≡ c.mem place
+  store-misses c c' size a x is apart =
+      rw (← found_value _ _ _ is) (store_bytes_outside c.mem size a x place apart)
+
+  mod _ (layout : Layout) (marks : Marks) (before : Known) (v : Value) (c0 : Core) where
+    writes-miss : (to : List Dst) (k k' : Known) (xs : List ℕ) (c c' : Core)
+        → written layout before k marks to v ≡ some k'
+        → write_all c0.gpr to xs c ≡ some c'
+        → Misses (writing c0 to)
+        → c'.mem place ≡ c.mem place
+    writes-miss [] _ _ _ c c' _ is _ = ap (λ (d : Core). d.mem place) (sym (some-injective _ _ is))
+    writes-miss (_ ∷ _) _ _ [] _ _ _ never _ = grind_qf
+    writes-miss (to_gpr _ ∷ rest) _ k' (_ ∷ xs) _ c' known is more = writes-miss rest _ k' xs _ c' known is more
+    writes-miss (to_vec _ ∷ rest) _ k' (_ ∷ xs) _ c' known is more = writes-miss rest _ k' xs _ c' known is more
+    writes-miss (to_whole _ ∷ rest) _ k' (_ ∷ xs) _ c' known is more = writes-miss rest _ k' xs _ c' known is more
+    writes-miss (to_mem m size ∷ rest) k k' (x ∷ xs) c c' known is (apart, more) =
+        by_bind (stored layout k marks (locate layout before m) size v) _ known λ k1 _ known.
+          by_bind (store c size (address c0.gpr m) x) _ is λ c1 to_c is.
+            writes-miss rest k1 k' xs c1 c' known is more ∙ store-misses c c1 size _ x to_c apart
+    writes-miss (to_mask _ ∷ _) _ _ (_ ∷ _) _ _ never _ _ = grind_qf
+    writes-miss (to_counted _ _ ∷ _) _ _ (_ ∷ _) _ _ never _ _ = grind_qf
+    writes-miss (to_spread _ ∷ _) _ _ (_ ∷ _) _ _ never _ _ = grind_qf
+
+  mod _ (layout : Layout) (steady : Op → Bool) (marks : Marks) (k : Known) (c : Core) where
+    op-misses : (op : Op) (k' : Known) (c' : Core)
+        → after_op layout (steady op) marks op k ≡ some k'
+        → perform (meaning op) c ≡ some c'
+        → Misses (hints c op ++ row_shows c (steady op) (reads_flags op) (meaning op))
+        → c'.mem place ≡ c.mem place
+    unfolding perform
+    op-misses op k' c' known is more =
+        by_bind (read_all c (meaning op).reads) _ is λ xs _ is.
+          by_bind ((meaning op).run xs c.flags) _ is λ out _ is.
+            writes-miss layout marks k _ c (meaning op).writes _ k' out.0 (set_flags c out.1) c' (guarded _ _ known) is
+              (first-part (writing c (meaning op).writes) _
+                (last-part (reading c (meaning op).reads) _ (last-part (hints c op) _ more)))
+      where
+        guarded : (test : Bool) (one : Option Known) → cond test one none ≡ some k' → one ≡ some k'
+        guarded true _ is = is
+        guarded false _ never = grind_qf
+
+    sync-misses : (o : SyncOp) (w : Bits) (m : Mem) (r : Reg) (k' : Known) (c' : Core)
+        → after_sync layout marks o (synced o w m r) k ≡ some k'
+        → perform (synced o w m r) c ≡ some c'
+        → Misses (row_shows c false false (synced o w m r))
+        → c'.mem place ≡ c.mem place
+    unfolding perform
+    sync-misses o w m r k' c' known is more =
+        by_bind (read_all c (synced o w m r).reads) _ is λ xs _ is.
+          by_bind ((synced o w m r).run xs c.flags) _ is λ out _ is.
+            writes-miss layout marks k _ c (synced o w m r).writes _ k' out.0 (set_flags c out.1) c' (guarded _ _ known) is
+              (first-part (writing c (synced o w m r).writes) _
+                (last-part (reading c (synced o w m r).reads) _ more))
+      where
+        guarded : (test : Bool) (one : Option Known) → cond test one none ≡ some k' → one ≡ some k'
+        guarded true _ is = is
+        guarded false _ never = grind_qf
+
+    push-misses : (x : ℕ) (c' : Core)
+        → push c x ≡ some c'
+        → Misses [ writes ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) 8 ]
+        → c'.mem place ≡ c.mem place
+    push-misses x c' is (apart, _) = store-misses (set_gpr c rsp _) c' 8 _ x is apart
+
+    pop-misses : (one : ℕ × Core) → pop c ≡ some one → one.1.mem place ≡ c.mem place
+    pop-misses one is =
+        by_bind (load c 8 (c.gpr rsp)) _ is λ x _ is. ap (λ (o : ℕ × Core). o.1.mem place) (sym (some-injective _ _ is))
+
+    gone-misses : (to : ℕ) (d : Core) (s : State) → goto to d ≡ some s → s.core.mem place ≡ d.mem place
+    gone-misses to d s is = ap (λ (u : State). u.core.mem place) (sym (found_value (ltb to (2 ^ 47)) _ s is))
+
+    there-misses : (d : Core) (to : ℕ) (s : State) → some (at to d) ≡ some s → s.core.mem place ≡ d.mem place
+    there-misses _ _ _ is = ap (λ (u : State). u.core.mem place) (sym (some-injective _ _ is))
+
+    pub untouched : (inst : Inst) (next onto : ℕ) (there : List Ahead) (s : State)
+        → follow layout steady marks inst next k ≡ some there
+        → exec inst onto c ≡ some s
+        → Misses (shows c steady inst)
+        → s.core.mem place ≡ c.mem place
+    unfolding exec
+    untouched (Inst.Op Coding.Plain op) next onto there s known is more =
+        by_bind (after_op layout (steady op) marks op k) _ known λ k' at_k _.
+          by_bind (perform (meaning op) c) _ is λ c' at_c is.
+            there-misses _ onto s is ∙ op-misses op k' c' at_k at_c more
+    untouched (Inst.Op Coding.Vex op) next onto there s known is more =
+        by_bind (after_op layout (steady op) marks op k) _ known λ k' at_k _.
+          by_bind (perform (meaning op) c) _ is λ c' at_c is.
+            there-misses _ onto s is ∙ op-misses op k' c' at_k at_c more
+    untouched (Inst.Jmp _) _ _ _ s _ is _ = gone-misses _ c s is
+    untouched (Inst.Jcc cc rel) _ onto _ s _ is _ = by_bind (holds cc c.flags) _ is λ taken _ is. by_taken taken is
+      where
+        by_taken : (taken : Bool)
+            → cond taken (goto (displace onto (distance rel)) c) (some (at onto c)) ≡ some s
+            → s.core.mem place ≡ c.mem place
+        by_taken true is = gone-misses _ c s is
+        by_taken false is = there-misses c onto s is
+    untouched (Inst.JmpTo r) _ _ _ s _ is _ = gone-misses _ c s is
+    untouched (Inst.Call z) _ onto _ s _ is more =
+        by_bind (push c onto) _ is λ c' at_c is. gone-misses _ c' s is ∙ push-misses onto c' at_c more
+    untouched (Inst.CallTo _) _ _ _ _ never _ _ = grind_qf
+    untouched Inst.Ret _ _ _ s _ is _ =
+        by_bind (pop c) _ is λ one at_one is. gone-misses one.0 one.1 s is ∙ pop-misses one at_one
+    untouched (Inst.LeaRip _ _) _ onto _ s _ is _ = there-misses _ onto s is
+    untouched Inst.Ud2 _ _ _ _ _ never _ = grind_qf
+    untouched Inst.Vzeroupper _ onto _ s _ is _ = there-misses _ onto s is
+    untouched Inst.Pause _ onto _ s _ is _ = there-misses _ onto s is
+    untouched (Inst.Sync o w m r) next onto there s known is more =
+        by_bind (after_sync layout marks o (synced o (width w) m r) k) _ known λ k' at_k _.
+          by_bind (only_if (eqb (address c.gpr m % bytes (width w)) 0) c) _ is λ e at_e is.
+            by_bind (perform (synced o (width w) m r) e) _ is λ c' at_c is.
+              there-misses _ onto s is
+              ∙ sync-misses o (width w) m r k' c' at_k (ap (perform (synced o (width w) m r)) (found_value _ _ _ at_e) ∙ at_c) more
+    untouched (Inst.Push r) _ onto _ s _ is more =
+        by_bind (push c (c.gpr r.n)) _ is λ c' at_c is. there-misses c' onto s is ∙ push-misses _ c' at_c more
+    untouched (Inst.Pop _) _ onto _ s _ is _ =
+        by_bind (pop c) _ is λ one at_one is. there-misses _ onto s is ∙ pop-misses one at_one

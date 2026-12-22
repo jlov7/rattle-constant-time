@@ -1,0 +1,68 @@
+-- That the instructions of `Code` are the ones in the compiled file, byte for byte.
+--
+-- `bytes_of` is the backend's own encoder. Rattle proves that the x86 model's decoder reads those bytes as the
+-- instruction (`encodes` in `compiler/backend/x86/encode/parts/lemmas/Rows.antt`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Timing.Relation use both
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
+from Rattle.parts.specs.Spells use bytes_of
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some, some-injective
+from std.Path use refl, subst, ◌≡◌
+
+-- The file's code in pieces: at an address, the bytes from there on, as numbers below 256.
+abbrev pub Text : Type 0
+Text = Tree (List ℕ)
+
+abbrev pub begins : (long short : List ℕ) → Bool
+begins _ [] = true
+begins [] (_ ∷ _) = false
+begins (a ∷ long) (b ∷ short) = eqb a b && begins long short
+
+abbrev pub skip : ℕ → List ℕ → List ℕ
+skip zero list = list
+skip (suc _) [] = []
+skip (suc n) (_ ∷ rest) = skip n rest
+
+-- These bytes are in the file at that address: in the last piece that starts no later. `start` and `piece` are the last
+-- one so far.
+abbrev pub is_in : Text → (start : ℕ) (piece : List ℕ) → (at : ℕ) → List ℕ → Bool
+is_in leaf start piece at bytes = leb start at && begins (skip (at - start) piece) bytes
+is_in (fork here bytes_here less more) start piece at bytes =
+    cond (ltb at here) (is_in less start piece at bytes) (is_in more here bytes_here at bytes)
+
+abbrev pub is_spelled : Text → (at : ℕ) → Line → Bool
+is_spelled text at line =
+    is_in text 0 [] at (bytes_of line.inst) && eqb line.next (at + length (bytes_of line.inst))
+
+abbrev pub spelled : Text → Code → Bool
+spelled _ leaf = true
+spelled text (fork at line less more) = is_spelled text at line && (spelled text less && spelled text more)
+
+pub every_line : (text : Text) (lines : Code)
+    → spelled text lines ≡ true
+    → (at : ℕ) (line : Line) → look_up lines at ≡ some line
+    → is_spelled text at line ≡ true
+every_line _ leaf _ _ _ never = grind_qf
+every_line text (fork key here less more) is at line found =
+    let (this, is) = both (is_spelled text key here) _ is in
+    let (left, right) = both (spelled text less) _ is in
+    by_key (eqb at key) refl (ltb at key) this (every_line text less left at line) (every_line text more right at line)
+      found
+  where
+    by_key : (at_key : Bool) → eqb at key ≡ at_key → (below : Bool)
+        → is_spelled text key here ≡ true
+        → (look_up less at ≡ some line → is_spelled text at line ≡ true)
+        → (look_up more at ≡ some line → is_spelled text at line ≡ true)
+        → cond at_key (some here) (cond below (look_up less at) (look_up more at)) ≡ some line
+        → is_spelled text at line ≡ true
+    by_key true same _ this _ _ found =
+        let e : key ≡ at = grind_qf in
+        subst (λ a. is_spelled text a line ≡ true) e
+          (subst (λ l. is_spelled text key l ≡ true) (some-injective _ _ found) this)
+    by_key false _ true _ left _ found = left found
+    by_key false _ false _ _ right found = right found

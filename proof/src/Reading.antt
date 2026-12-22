@@ -1,0 +1,216 @@
+-- What two runs that agree read, and what a watcher sees of it.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Known use
+    Known, Layout, Marks, Slot, Value, all_public, code, frame, freed, home, in_slots, is_public, loaded, locate,
+    may_read, beyond, kept, number, public, saved, secret, source
+from Timing.Relation use
+    Agrees, Alike, Entered, SlotsAgree, both, by_test, found_value, locate-agrees, numbered_agrees, public_agrees,
+    same_address, same_of
+from Timing.Statement use ReadAsMarked, ReadsAsMarked
+from Timing.Watched use reading, reads
+from Rattle.x64.specs.Places use Src
+from Rattle.x64.specs.State use Core, address
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, read, read_all, spread, vec, whole
+from RattleLemmas.Memory use Permission, load_bytes
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from RattleLemmas.Proofs.Options use by_bind
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, ap₂, refl, ◌∙◌, ◌≡◌
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
+  -- ## Loads
+
+  pub in_slots-agrees : (m n : ℕ → ℕ) (slots : List Slot) (at size : ℕ)
+      → SlotsAgree base low outer layout m n slots
+      → Agrees base low outer layout (in_slots layout slots at size) (load_bytes m size (low + at))
+        (load_bytes n size (low + at))
+  in_slots-agrees _ _ [] _ _ _ = tt
+  in_slots-agrees m n (s ∷ rest) at size (first, others) =
+      by_test Goal (eqb s.at at && eqb s.size size) s.value _
+        (λ is_it.
+          let (same_at, same_size) = both (eqb s.at at) _ is_it in
+          let e : s.at ≡ at = grind_qf in
+          let f : s.size ≡ size = grind_qf in
+          rw (← e, ← f) first.value)
+        λ _.
+          by_test Goal (is_public s.value && (leb s.at at && leb (at + size) (s.at + s.size))) public _
+            (λ is_part.
+              let (known, is_part) = both (is_public s.value) _ is_part in
+              let (left, right) = both (leb s.at at) _ is_part in
+              let e : s.at ≤ at = grind_qf in
+              let f : at + size ≤ s.at + s.size = grind_qf in
+              load_bytes_alike m n size _ _ λ offset below.
+                let place : low + at + offset ≡ low + s.at + (at - s.at + offset) = omega in
+                rw place (first.bytes known (at - s.at + offset) omega))
+            λ _. in_slots-agrees m n rest at size others
+    where
+      Goal : Value → Type 0
+      Goal v = Agrees base low outer layout v (load_bytes m size (low + at)) (load_bytes n size (low + at))
+
+  mod _ (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
+      (alike : Alike base low outer layout Shared permissions k c d) where
+    freed-agrees : (is_released : Bool) (v : Value) (x y : ℕ)
+        → Agrees base low outer layout v x y
+        → (is_released ≡ true → x ≡ y)
+        → Agrees base low outer layout (freed layout is_released v) x y
+    freed-agrees true secret _ _ _ same = same refl
+    freed-agrees true (saved _) _ _ _ same = same refl
+    freed-agrees true public _ _ agree _ = agree
+    freed-agrees true (frame _) _ _ agree _ = agree
+    freed-agrees true (code _) _ _ agree _ = agree
+    freed-agrees true (kept _) _ _ agree _ = agree
+    freed-agrees true (beyond _ _) _ _ agree _ = agree
+    freed-agrees true home _ _ agree _ = agree
+    freed-agrees true (number _) _ _ agree _ = agree
+    freed-agrees false _ _ _ agree _ = agree
+
+    either-same : (first second : Bool) (x y : ℕ)
+        → (first ≡ true → x ≡ y)
+        → (second ≡ true → x ≡ y)
+        → (first || second) ≡ true
+        → x ≡ y
+    either-same true _ _ _ here _ _ = here refl
+    either-same false true _ _ _ there _ = there refl
+    either-same false false _ _ _ _ never = grind_qf
+
+    pub loaded-agrees : (marks : Marks) (v : Value) (size a b : ℕ)
+        → Agrees base low outer layout v a b
+        → ((offset : ℕ) → offset < size → marks.constant ≡ true → Shared (a + offset))
+        → (marks.released ≡ true → load_bytes c.mem size a ≡ load_bytes d.mem size b)
+        → Agrees base low outer layout (loaded layout k marks v size) (load_bytes c.mem size a)
+          (load_bytes d.mem size b)
+    loaded-agrees _ secret _ _ _ _ _ _ = tt
+    loaded-agrees _ (saved _) _ _ _ _ _ _ = tt
+    loaded-agrees marks (frame at) size a b (p, q, _) _ released =
+        freed-agrees marks.released _ _ _
+          (rw (p, q) (in_slots-agrees c.mem d.mem k.slots at size alike.slots)) released
+    loaded-agrees marks public size a b same shared released =
+        public_agrees base low outer layout (marks.constant || marks.released) _ _
+          (either-same marks.constant marks.released _ _ (λ is.
+          load_bytes_alike c.mem d.mem size a b λ offset below.
+            alike.shared (a + offset) (shared offset below is) ∙ ap (λ x. d.mem (x + offset)) same) released)
+    loaded-agrees marks home size a b (same, _, _) shared released =
+        public_agrees base low outer layout (marks.constant || marks.released) _ _
+          (either-same marks.constant marks.released _ _ (λ is.
+          load_bytes_alike c.mem d.mem size a b λ offset below.
+            alike.shared (a + offset) (shared offset below is) ∙ ap (λ x. d.mem (x + offset)) same) released)
+    loaded-agrees marks (kept _) size a b (same, _) shared released =
+        public_agrees base low outer layout (marks.constant || marks.released) _ _
+          (either-same marks.constant marks.released _ _ (λ is.
+          load_bytes_alike c.mem d.mem size a b λ offset below.
+            alike.shared (a + offset) (shared offset below is) ∙ ap (λ x. d.mem (x + offset)) same) released)
+    loaded-agrees marks (beyond _ _) size a b (same, _) shared released =
+        public_agrees base low outer layout (marks.constant || marks.released) _ _
+          (either-same marks.constant marks.released _ _ (λ is.
+          load_bytes_alike c.mem d.mem size a b λ offset below.
+            alike.shared (a + offset) (shared offset below is) ∙ ap (λ x. d.mem (x + offset)) same) released)
+    loaded-agrees marks (code at) size a b agree shared released =
+        public_agrees base low outer layout (marks.constant || marks.released) _ _
+          (either-same marks.constant marks.released _ _ (λ is.
+          load_bytes_alike c.mem d.mem size a b λ offset below.
+            alike.shared (a + offset) (shared offset below is)
+            ∙ ap (λ x. d.mem (x + offset)) (same_of base low outer layout (code at) a b refl agree)) released)
+    loaded-agrees marks (number at) size a b agree shared released =
+        public_agrees base low outer layout (marks.constant || marks.released) _ _
+          (either-same marks.constant marks.released _ _ (λ is.
+          load_bytes_alike c.mem d.mem size a b λ offset below.
+            alike.shared (a + offset) (shared offset below is)
+            ∙ ap (λ x. d.mem (x + offset)) (same_of base low outer layout (number at) a b refl agree)) released)
+
+    mod _ (room : low + layout.span < 2 ^ 64) (marks : Marks) where
+      pub source-agrees : (from : Src) (x y : ℕ)
+          → ReadAsMarked base low Shared layout marks c d from
+          → read c from ≡ some x
+          → read d from ≡ some y
+          → Agrees base low outer layout (source layout k marks from) x y
+      source-agrees (gpr r) x y _ p q =
+          let p : c.gpr r ≡ x = grind_qf in
+          let q : d.gpr r ≡ y = grind_qf in
+          rw (← p, ← q) (alike.values r)
+      source-agrees (vec r) x y _ p q =
+          public_agrees base low outer layout _ _ _ λ is. let same = alike.vectors r is in grind_qf
+      source-agrees (whole r size) x y _ p q =
+          public_agrees base low outer layout _ _ _ λ is.
+            let (low_same, high_same) = both (get_or k.vectors r false) _ is in
+            let same = alike.vectors r low_same in
+            let above = alike.highs r high_same in
+            let p : (c.vec r + 2 ^ 128 * c.high r) % 256 ^ size ≡ x = grind_qf in
+            let q : (d.vec r + 2 ^ 128 * d.high r) % 256 ^ size ≡ y = grind_qf in
+            rw (← p, ← q, same, above)
+      source-agrees (literal n) x y _ p q =
+          let p : n ≡ x = some-injective _ _ p in
+          let q : n ≡ y = some-injective _ _ q in
+          rw (← p, ← q) (numbered_agrees base low outer layout n)
+      source-agrees (address_of m) x y _ p q =
+          let p : address c.gpr m ≡ x = grind_qf in
+          let q : address d.gpr m ≡ y = grind_qf in
+          rw (← p, ← q) (locate-agrees base low outer layout room Shared permissions k c d alike m)
+      source-agrees (mem m size) x y shared p q =
+          rw (← found_value _ _ _ p, ← found_value _ _ _ q)
+            (loaded-agrees marks (locate layout k m) size _ _
+              (locate-agrees base low outer layout room Shared permissions k c d alike m) shared.0 shared.1)
+      source-agrees (mask _) _ _ _ _ _ = tt
+      source-agrees (counted _ _) _ _ _ _ _ = tt
+      source-agrees (spread _) _ _ _ _ _ = tt
+
+      -- ## Every operand
+
+      abbrev pub AllAgree : List Value → (xs ys : List ℕ) → Type 0
+      AllAgree [] [] [] = Unit {0}
+      AllAgree (v ∷ rest) (x ∷ xs) (y ∷ ys) = Agrees base low outer layout v x y × AllAgree rest xs ys
+      AllAgree _ _ _ = ⊥
+
+      pub all-agree : (from : List Src) (xs ys : List ℕ)
+          → ReadsAsMarked base low Shared layout marks c d from
+          → read_all c from ≡ some xs
+          → read_all d from ≡ some ys
+          → AllAgree (map (source layout k marks) from) xs ys
+      all-agree [] xs ys _ p q =
+          let p : [] ≡ xs = grind_qf in
+          let q : [] ≡ ys = grind_qf in
+          rw (← p, ← q) tt
+      all-agree (first ∷ rest) xs ys (marked, others) p q =
+          by_bind (read c first) _ p λ x at_x p.
+            by_bind (read_all c rest) _ p λ xs' at_xs p.
+              by_bind (read d first) _ q λ y at_y q.
+                by_bind (read_all d rest) _ q λ ys' at_ys q.
+                  let p : x ∷ xs' ≡ xs = grind_qf in
+                  let q : y ∷ ys' ≡ ys = grind_qf in
+                  rw (← p, ← q)
+                    (source-agrees first x y marked at_x at_y, all-agree rest xs' ys' others at_xs at_ys)
+
+      pub all-same : (known : List Value) (xs ys : List ℕ)
+          → AllAgree known xs ys
+          → all_public known ≡ true
+          → xs ≡ ys
+      all-same [] [] [] _ _ = refl
+      all-same (v ∷ known) (x ∷ xs) (y ∷ ys) (first, rest) is =
+          let (here, there) = both (is_public v) _ is in
+          ap₂ ◌∷◌ (same_of base low outer layout v x y here first) (all-same known xs ys rest there)
+      all-same [] (_ ∷ _) _ never _ = absurd never
+      all-same [] [] (_ ∷ _) never _ = absurd never
+      all-same (_ ∷ _) [] _ never _ = absurd never
+      all-same (_ ∷ _) (_ ∷ _) [] never _ = absurd never
+
+      -- ## What a watcher sees
+
+      pub reading-same :
+          (from : List Src) → may_read layout k from ≡ true → reading c from ≡ reading d from
+      reading-same [] _ = refl
+      reading-same (mem m size ∷ rest) is =
+          let (here, there) = both (is_public (locate layout k m)) _ is in
+          ap₂ (λ a l. reads a size ∷ l) (same_address base low outer layout room Shared permissions k c d alike m here) (reading-same rest there)
+      reading-same (gpr _ ∷ rest) is = reading-same rest is
+      reading-same (vec _ ∷ rest) is = reading-same rest is
+      reading-same (mask _ ∷ rest) is = reading-same rest is
+      reading-same (literal _ ∷ rest) is = reading-same rest is
+      reading-same (whole _ _ ∷ rest) is = reading-same rest is
+      reading-same (address_of _ ∷ rest) is = reading-same rest is
+      reading-same (counted _ _ ∷ _) never = grind_qf
+      reading-same (spread _ ∷ _) never = grind_qf

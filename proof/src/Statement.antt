@@ -1,0 +1,253 @@
+-- What it means that compiled code is constant-time, and what a certificate leaves to be shown of a run.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Checker use Certificate, Node, Part, part_at
+from Timing.Known use Layout, Marks, Slot, Stretch, Value, is_public
+from Timing.Watched use
+    Away, Code, Event, Line, depends_on, faults, hidden, line_at, look_up, prefetches, reads, runs, shows, watched, writes
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use exec, synced
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.specs.Values use holds
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLemmas.Instructions use mem, to_mem
+from RattleLemmas.Memory use can_write, load_bytes
+from native.List use get_or
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ## Two runs to compare
+
+-- `low` is the lowest address of the stack that the function may use, and `Shared` says which addresses hold what is
+-- public, such as constants.
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) where
+  -- An address that isn't on the function's own stack.
+  abbrev pub Elsewhere : ℕ → Type 0
+  Elsewhere a = (a < low) ⊎ (low + layout.span ≤ a)
+
+  -- An address where a line with that mark may write.
+  abbrev pub StaysIn : Option Stretch → ℕ → Type 0
+  StaysIn none _ = Unit {0}
+  StaysIn (some s) a = Elsewhere a ⊎ ((low + s.from ≤ a) × (a < low + s.to))
+
+  -- The two may differ in every register, flag and byte that isn't mentioned here.
+  pub record Comparable (code : Code) (start : ℕ) (parameters : List Value) (arguments : List Bool) (s t : State) : Type 0 where
+    pub starts : (s.pc ≡ base + start) × (t.pc ≡ base + start)
+    pub public_parameters : (r : ℕ)
+        → is_public (get_or parameters r Value.secret) ≡ true
+        → s.core.gpr r ≡ t.core.gpr r
+    -- Those that are passed on the stack, above the return address.
+    pub public_arguments : (i : ℕ)
+        → get_or arguments i false ≡ true
+        → (k : ℕ)
+        → k < 8
+        → s.core.mem (low + (layout.depth + 8 + 8 * i) + k) ≡ t.core.mem (low + (layout.depth + 8 + 8 * i) + k)
+    pub stack :
+        (s.core.gpr rsp ≡ low + layout.depth) × (t.core.gpr rsp ≡ low + layout.depth)
+    -- Both were called from the same place, which isn't in the code.
+    pub return_address : (k : ℕ)
+        → k < 8
+        → s.core.mem (low + layout.depth + k) ≡ t.core.mem (low + layout.depth + k)
+    pub returns_away :
+        (load_bytes s.core.mem 8 (low + layout.depth) < 2 ^ 64)
+        × Away code base (load_bytes s.core.mem 8 (low + layout.depth))
+    pub shared : (a : ℕ) → Shared a → s.core.mem a ≡ t.core.mem a
+    pub permissions : t.core.perm ≡ s.core.perm
+
+  -- What the address space has to look like, whatever the secrets are.
+  pub record Placed (s : State) : Type 0 where
+    pub room : low + layout.span < 2 ^ 64
+    pub code_room : base + layout.size < 2 ^ 64
+    pub off_stack : (a : ℕ) → Shared a → Elsewhere a
+    pub frozen : layout.frozen ≡ true → (a : ℕ) → Shared a → can_write (s.core.perm a) ≡ false
+    pub aligned : layout.aligned ≡ true → low % 64 ≡ 0
+
+  -- ## What the marks claim
+
+  abbrev pub OneOf : List ℕ → (address : ℕ) → Type 0
+  OneOf [] _ = ⊥
+  OneOf (place ∷ rest) a = (a ≡ base + place) ⊎ OneOf rest a
+
+  abbrev pub JumpsTo : Option (List ℕ) → (address : ℕ) → Type 0
+  JumpsTo none _ = Unit {0}
+  JumpsTo (some places) a = OneOf places a
+
+  -- All but `released` is about one run, and `c` is where that is. `d` is where the other run is then.
+  mod _ (marks : Marks) (c d : Core) where
+    abbrev pub WriteAsMarked : Dst → Type 0
+    WriteAsMarked (to_mem m size) =
+        (offset : ℕ) → offset < size
+        → StaysIn marks.stray (address c.gpr m + offset)
+          × (marks.guarded ≡ true → ¬ Shared (address c.gpr m + offset))
+    WriteAsMarked _ = Unit {0}
+
+    abbrev pub ReadAsMarked : Src → Type 0
+    ReadAsMarked (mem m size) =
+        ((offset : ℕ) → offset < size → marks.constant ≡ true → Shared (address c.gpr m + offset))
+        × (marks.released ≡ true
+          → load_bytes c.mem size (address c.gpr m) ≡ load_bytes d.mem size (address d.gpr m))
+    ReadAsMarked _ = Unit {0}
+
+    abbrev pub WritesAsMarked : List Dst → Type 0
+    WritesAsMarked [] = Unit {0}
+    WritesAsMarked (first ∷ rest) = WriteAsMarked first × WritesAsMarked rest
+
+    abbrev pub ReadsAsMarked : List Src → Type 0
+    ReadsAsMarked [] = Unit {0}
+    ReadsAsMarked (first ∷ rest) = ReadAsMarked first × ReadsAsMarked rest
+
+    abbrev pub AsMarked : Inst → Type 0
+    AsMarked (Inst.Op _ op) = ReadsAsMarked (meaning op).reads × WritesAsMarked (meaning op).writes
+    -- Of a released branch only which way it goes is the same, not what it was decided by.
+    AsMarked (Inst.Jcc cc _) = marks.released ≡ true → holds cc c.flags ≡ holds cc d.flags
+    AsMarked (Inst.Sync o w m r) =
+        ReadsAsMarked (synced o (width w) m r).reads × WritesAsMarked (synced o (width w) m r).writes
+    AsMarked (Inst.JmpTo r) = JumpsTo marks.jumps (c.gpr r.n)
+    AsMarked _ = Unit {0}
+
+-- ## Calls that are under way
+
+-- A call that a function has made and that hasn't returned yet.
+pub record Waiting : Type 0 where
+  -- The function that waits, and where its part of the stack begins.
+  pub part : ℕ
+  pub low : ℕ
+  -- The node where it goes on.
+  pub onto : ℕ
+  -- What it counts on there, of its part of the stack.
+  pub slots : List Slot
+
+abbrev pub InSlots : (low : ℕ) → List Slot → (address : ℕ) → Type 0
+InSlots _ [] _ = ⊥
+InSlots low (s ∷ rest) a = ((low + s.at ≤ a) × (a < low + s.at + s.size)) ⊎ InSlots low rest a
+
+abbrev pub Counts : List Waiting → (address : ℕ) → Type 0
+Counts [] _ = ⊥
+Counts (w ∷ rest) a = InSlots w.low w.slots a ⊎ Counts rest a
+
+-- What is stored outside of the function's own part of the stack goes to no byte that a waiting call counts on. Which
+-- bytes those are is up to the certificate: return addresses and saved registers, but also anything else on the stack that
+-- a caller takes to be the same in both runs after the call. So this is more than that the function keeps to its memory: it
+-- fails for one that stores through a pointer to what its caller still counts on.
+abbrev pub Spares : (base low : ℕ) (Shared : ℕ → Type 0) → Layout → List Waiting → List Event → Type 0
+Spares _ _ _ _ _ [] = Unit {0}
+Spares base low Shared layout waiting (writes a size ∷ rest) =
+    ((offset : ℕ) → offset < size → Elsewhere base low Shared layout (a + offset) → ¬ Counts waiting (a + offset))
+    × Spares base low Shared layout waiting rest
+Spares base low Shared layout waiting (runs _ ∷ rest) = Spares base low Shared layout waiting rest
+Spares base low Shared layout waiting (reads _ _ ∷ rest) = Spares base low Shared layout waiting rest
+Spares base low Shared layout waiting (prefetches _ ∷ rest) = Spares base low Shared layout waiting rest
+Spares base low Shared layout waiting (depends_on _ _ ∷ rest) = Spares base low Shared layout waiting rest
+Spares base low Shared layout waiting (hidden ∷ rest) = Spares base low Shared layout waiting rest
+
+-- Where a run is in a certificate.
+pub record Position : Type 0 where
+  pub part : ℕ
+  -- Where the function's part of the stack begins this time.
+  pub low : ℕ
+  pub name : ℕ
+  pub waiting : List Waiting
+
+abbrev pub first_of : List ℕ → ℕ
+first_of [] = 0
+first_of (name ∷ _) = name
+
+abbrev pub slots_of : Option Node → List Slot
+slots_of none = []
+slots_of (some node) = node.known.slots
+
+-- ## What a certificate claims of a run
+
+-- The marked lines do as the certificate claims whenever the runs come to them that way. If nothing is marked, and no
+-- function is called by its number, this holds by itself (Unmarked).
+mod _ (steady : Op → Bool) (base : ℕ) (Shared : ℕ → Type 0) (code : Code) (it : Certificate) where
+  abbrev pub Then : (State → State → Type 0) → (one other : Option State) → Type 0
+  Then Later (some s) (some t) = Later s t
+  Then _ _ _ = Unit {0}
+
+  mod _ (Later : Position → State → State → Type 0) (at : Position) where
+    -- Of the nodes that one leads to, it is the one at the run's place that counts.
+    abbrev pub VouchedOn : Part → List ℕ → (s t : State) → Type 0
+    VouchedOn _ [] _ _ = Unit {0}
+    VouchedOn part (name ∷ names) s t =
+        ((node : Node)
+          → look_up part.nodes name ≡ some node
+          → s.pc ≡ base + node.at
+          → Later (record at { name = name }) s t)
+        × VouchedOn part names s t
+
+    -- A node that leads nowhere is where the function returns. Then the last call that waits goes on.
+    abbrev pub VouchedBack : List Waiting → (ahead : List ℕ) → (s t : State) → Type 0
+    VouchedBack (w ∷ rest) [] s t =
+        Later (record { part = w.part; low = w.low; name = w.onto; waiting = rest }) s t
+    VouchedBack _ _ _ _ = Unit {0}
+
+    abbrev pub VouchedCall : Part → Node → (name : ℕ) → Option Part → (s t : State) → Type 0
+    VouchedCall _ _ _ none _ _ = Unit {0}
+    VouchedCall part node name (some g) s t =
+        (low' : ℕ)
+        → s.core.gpr rsp ≡ low' + g.layout.depth
+        → Later
+          (record {
+            part = name;
+            low = low';
+            name = g.entry;
+            waiting =
+              record {
+                part = at.part;
+                low = at.low;
+                onto = first_of node.ahead;
+                slots = slots_of (look_up part.nodes (first_of node.ahead));
+              }
+              ∷ at.waiting;
+          })
+          s t
+
+    abbrev pub VouchedNext : Part → Node → (calls : Option ℕ) → (s t : State) → Type 0
+    VouchedNext part node none s t = VouchedOn part node.ahead s t × VouchedBack at.waiting node.ahead s t
+    VouchedNext part node (some name) s t = VouchedCall part node name (part_at it name) s t
+
+    abbrev pub VouchedLine : Part → Node → Option Line → (s t : State) → Type 0
+    VouchedLine _ _ none _ _ = Unit {0}
+    VouchedLine part node (some line) s t =
+        (node.marks.never ≢ true)
+        × AsMarked base at.low Shared part.layout node.marks s.core t.core line.inst
+        × Spares base at.low Shared part.layout at.waiting (shows s.core steady line.inst)
+        × Then (VouchedNext part node node.calls)
+            (exec line.inst (base + line.next) s.core) (exec line.inst (base + line.next) t.core)
+
+    abbrev pub VouchedNode : Part → Option Node → (s t : State) → Type 0
+    VouchedNode _ none _ _ = Unit {0}
+    VouchedNode part (some node) s t = VouchedLine part node (line_at code base s.pc) s t
+
+    abbrev pub VouchedPart : Option Part → (s t : State) → Type 0
+    VouchedPart none _ _ = Unit {0}
+    VouchedPart (some part) s t = VouchedNode part (look_up part.nodes at.name) s t
+
+  abbrev pub Vouched : (steps : ℕ) → Position → (s t : State) → Type 0
+  Vouched zero _ _ _ = Unit {0}
+  Vouched (suc n) at s t = VouchedPart (Vouched n) at (part_at it at.part) s t
+
+-- ## Constant time
+
+-- An earlier and weaker form of the theorem, for runs that don't fault. The one that X25519.antt ends with is in `Together`,
+-- and says that both runs fault or neither. Here: whatever the secrets are, runs that don't fault show a watcher the same events. A step that Rattle's model leaves open
+-- counts as a fault, and then nothing is said.
+-- Where the function starts, what has to be public and which exits end the watch are all in the certificate, so whoever
+-- relies on this has to read `it.main` and `it.exits`.
+abbrev pub ConstantTime : (steady : Op → Bool) (code : Code) (it : Certificate) → Type 1
+ConstantTime steady code it =
+    (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout code it.main.start it.main.parameters it.main.arguments s t
+    → (steps : ℕ)
+    → Vouched steady base Shared code it steps
+      (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+    → (watched steady code base steps s).end ≢ faults
+    → (watched steady code base steps t).end ≢ faults
+    → watched steady code base steps s ≡ watched steady code base steps t

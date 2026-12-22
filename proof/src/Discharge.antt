@@ -1,0 +1,317 @@
+-- What a certificate claims of a run can be shown from what is known at each line, and from something that is promised of each
+-- call. If at every line the claims follow from those, then they hold all along the run.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Timing.Checker use
+    Certificate, Node, Part, all_nodes, are_labels, at_entry, covers, each_apart, each_holds, goes_on, is_apart, is_node, leads_on, others_hold,
+    part_at, part_holds, stops
+from Timing.Known use Ahead
+from Timing.Relation use both
+from Timing.Sound use
+    Care, Followed, IsOneOf, Leads, Meets, Onward, after-line, back_to, followed, here_is, into_call, is_away, is_first, is_later, meets_at,
+    node-holds, onto_node, part-holds
+from Timing.Statement use
+    AsMarked, Position, Spares, Then, Vouched, VouchedBack, VouchedCall, VouchedLine, VouchedNext, VouchedNode, VouchedOn, VouchedPart,
+    Waiting, first_of, slots_of
+from Timing.Watched use Away, Code, Line, Tree, line_at, look_up, shows
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State, rsp
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLemmas.Memory use Permission
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective, some-ne-none
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## One place has one node
+
+abbrev Among : ℕ → List ℕ → Type 0
+Among _ [] = ⊥
+Among a (name ∷ rest) = (a ≡ name) ⊎ Among a rest
+
+among-of : (a : ℕ) (names : List ℕ) → IsOneOf a names → Among a names
+among-of a [] there = elim there [ ]
+among-of _ (_ ∷ _) is_first = inl refl
+among-of a (_ ∷ rest) (is_later there) = inr (among-of a rest there)
+
+must : (a b : Bool) → (a || not b) ≡ true → b ≡ true → a ≡ true
+must true _ _ _ = refl
+must false true never _ = grind_qf
+must false false _ never = grind_qf
+
+same-start : (base a b pc : ℕ) → pc ≡ base + a → pc ≡ base + b → a ≡ b
+same-start _ _ _ _ p q = omega
+
+cons-injective : {A : Type 0} {a b : A} {l m : List A} → (a ∷ l) ≡ (b ∷ m) → (a ≡ b) × (l ≡ m)
+cons-injective {A} {a} {b} {l} {m} is = (ap (λ x. first x a) is, ap rest is)
+  where
+    first : List A → A → A
+    first [] d = d
+    first (x ∷ _) _ = x
+    rest : List A → List A
+    rest [] = []
+    rest (_ ∷ x) = x
+
+mod _ (nodes : Tree Node) where
+  at-place : (there : Ahead) (name : ℕ) (node : Node)
+      → is_node nodes there (look_up nodes name) ≡ true
+      → look_up nodes name ≡ some node
+      → node.at ≡ there.pc
+  at-place there name node is found =
+      let is : is_node nodes there (some node) ≡ true = subst (λ o. is_node nodes there o ≡ true) found is in
+      let (here, _) = both (eqb node.at there.pc) _ is in
+      grind_qf
+
+  apart-one : (pc name : ℕ) (there : List Ahead) (names : List ℕ) (b : ℕ) (y : Node)
+      → all_nodes nodes there names ≡ true
+      → is_apart nodes pc name there names ≡ true
+      → Among b names
+      → look_up nodes b ≡ some y
+      → pc ≡ y.at
+      → name ≡ b
+  apart-one _ _ _ [] _ _ _ _ never _ _ = absurd never
+  apart-one _ _ [] (_ ∷ _) _ _ never _ _ _ _ = grind_qf
+  apart-one pc name (first ∷ rest) (other ∷ names) b y all apart (inl e) found at_pc =
+      let (this, _) = both (is_node nodes first (look_up nodes other)) _ all in
+      let (one, _) = both (eqb name other || not (eqb pc first.pc)) _ apart in
+      let p : y.at ≡ first.pc = at-place first other y this (subst (λ m. look_up nodes m ≡ some y) e found) in
+      let q : eqb pc first.pc ≡ true = grind_qf in
+      let r = must _ _ one q in
+      let g : name ≡ other = grind_qf in
+      g ∙ sym e
+  apart-one pc name (first ∷ rest) (other ∷ names) b y all apart (inr there) found at_pc =
+      apart-one pc name rest names b y (both (is_node nodes first (look_up nodes other)) _ all).1
+        (both (eqb name other || not (eqb pc first.pc)) _ apart).1 there found at_pc
+
+  one-place : (there : List Ahead) (names : List ℕ) (a b : ℕ) (x y : Node)
+      → all_nodes nodes there names ≡ true
+      → each_apart nodes there names ≡ true
+      → Among a names
+      → Among b names
+      → look_up nodes a ≡ some x
+      → look_up nodes b ≡ some y
+      → x.at ≡ y.at
+      → a ≡ b
+  one-place _ [] _ _ _ _ _ _ never _ _ _ _ = absurd never
+  one-place [] (_ ∷ _) _ _ _ _ never _ _ _ _ _ _ = grind_qf
+  one-place (_ ∷ _) (_ ∷ _) _ _ _ _ _ _ (inl p) (inl q) _ _ _ = p ∙ sym q
+  one-place (first ∷ rest) (name ∷ names) a b x y all apart (inl p) (inr there) at_a at_b e =
+      let (this, all) = both (is_node nodes first (look_up nodes name)) _ all in
+      let (one, _) = both (is_apart nodes first.pc name rest names) _ apart in
+      let here = at-place first name x this (subst (λ m. look_up nodes m ≡ some x) p at_a) in
+      p ∙ apart-one first.pc name rest names b y all one there at_b (sym here ∙ e)
+  one-place (first ∷ rest) (name ∷ names) a b x y all apart (inr there) (inl q) at_a at_b e =
+      let (this, all) = both (is_node nodes first (look_up nodes name)) _ all in
+      let (one, _) = both (is_apart nodes first.pc name rest names) _ apart in
+      let here = at-place first name y this (subst (λ m. look_up nodes m ≡ some y) q at_b) in
+      sym (q ∙ apart-one first.pc name rest names a x all one there at_a (sym here ∙ sym e))
+  one-place (first ∷ rest) (name ∷ names) a b x y all apart (inr p) (inr q) at_a at_b e =
+      one-place rest names a b x y (both (is_node nodes first (look_up nodes name)) _ all).1
+        (both (is_apart nodes first.pc name rest names) _ apart).1 p q at_a at_b e
+
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate)
+    (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) (base : ℕ) (Shared : ℕ → Type 0)
+    (permissions : ℕ → Permission) (care : Care steady lines it base Shared permissions) where
+  abbrev Fair : ℕ → Position → (s t : State) → Type 0
+  Fair = Vouched steady base Shared lines it
+
+  abbrev Meet : Position → (s t : State) → Type 1
+  Meet = Meets steady lines it certified base Shared permissions care
+
+  -- Where a call goes, if the function's part of the stack begins at `low'`.
+  abbrev into : (at : Position) (part : Part) (node : Node) (callee : ℕ) (g : Part) (low' : ℕ) → Position
+  into at part node callee g low' = record {
+    part = callee;
+    low = low';
+    name = g.entry;
+    waiting =
+      record {
+        part = at.part;
+        low = at.low;
+        onto = first_of node.ahead;
+        slots = slots_of (look_up part.nodes (first_of node.ahead));
+      }
+      ∷ at.waiting;
+  }
+
+  -- ## Ways to give what is asked of the next line
+
+  mod _ (Later : Position → State → State → Type 0) (at : Position) (s t : State) where
+    each-on : (part : Part) (names : List ℕ)
+        → ((name : ℕ) (node : Node) → Among name names → look_up part.nodes name ≡ some node → s.pc ≡ base + node.at
+          → Later (record at { name = name }) s t)
+        → VouchedOn steady base Shared lines it Later at part names s t
+    each-on _ [] _ = tt
+    each-on part (name ∷ names) give = (λ node. give name node (inl refl), each-on part names λ other node there. give other node (inr there))
+
+    each-back : (waiting : List Waiting) (ahead : List ℕ)
+        → ((w : Waiting) (rest : List Waiting) → waiting ≡ w ∷ rest → ahead ≡ []
+          → Later (record { part = w.part; low = w.low; name = w.onto; waiting = rest }) s t)
+        → VouchedBack steady base Shared lines it Later at waiting ahead s t
+    each-back [] _ _ = tt
+    each-back (w ∷ rest) [] give = give w rest refl refl
+    each-back (_ ∷ _) (_ ∷ _) _ = tt
+
+    each-call : (part : Part) (node : Node) (callee : ℕ) (found : Option Part)
+        → part_at it callee ≡ found
+        → ((g : Part) (low' : ℕ) → part_at it callee ≡ some g → s.core.gpr rsp ≡ low' + g.layout.depth
+          → Later (into at part node callee g low') s t)
+        → VouchedCall steady base Shared lines it Later at part node callee found s t
+    each-call _ _ _ none _ _ = tt
+    each-call _ _ _ (some g) is give = λ low' top. give g low' is top
+
+  -- Nothing is asked of a run that has left the code.
+  gone : (n : ℕ) (at : Position) (s t : State) → Away lines base s.pc → Fair n at s t
+  gone zero _ _ _ _ = tt
+  gone (suc n) at s t away = by_part (part_at it at.part)
+    where
+      by_node : (part : Part) (found : Option Node) → VouchedNode steady base Shared lines it (Fair n) at part found s t
+      by_node _ none = tt
+      by_node part (some node) = subst (λ o. VouchedLine steady base Shared lines it (Fair n) at part node o s t) (sym away) tt
+      by_part : (found : Option Part) → VouchedPart steady base Shared lines it (Fair n) at found s t
+      by_part none = tt
+      by_part (some part) = by_node part (look_up part.nodes at.name)
+
+  -- ## Along the run
+
+  -- What each line claims follows from what is known there.
+  mod _ (settled : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → (meet.node.marks.never ≢ true)
+            × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+            × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)) where
+    pub discharged : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Fair n at s t
+    discharged zero _ _ _ _ = tt
+    discharged (suc n) at s t meet =
+        subst (λ o. VouchedPart steady base Shared lines it (Fair n) at o s t) (sym meet.is_part)
+          (subst (λ o. VouchedNode steady base Shared lines it (Fair n) at part o s t) (sym meet.is_there)
+            (subst (λ o. VouchedLine steady base Shared lines it (Fair n) at part node o s t)
+              (sym (here_is steady lines it certified base Shared permissions care node.at s.pc meet.places.0))
+              (by_line (discharged n) (look_up lines node.at) refl)))
+      where
+        part : Part
+        part = meet.part
+        node : Node
+        node = meet.node
+        holds : each_holds steady lines it part part.nodes ≡ true
+        holds =
+            (both (is_node part.nodes (record { pc = part.start; known = at_entry part }) (look_up part.nodes part.entry)) (each_holds steady lines it part part.nodes)
+              (both (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span) _
+                (both (are_labels part.parameters) _
+                  (part-holds steady lines it certified base Shared permissions care at.part part meet.is_part)).1).1).1
+        -- The call's part of the stack is where the stack pointer says.
+        Later : Position → State → State → Type 0
+        Later to u _ =
+            (callee : ℕ) (g : Part)
+            → node.calls ≡ some callee
+            → part_at it callee ≡ some g
+            → (low' : ℕ) × ((u.core.gpr rsp ≡ low' + g.layout.depth) × (to ≡ into at part node callee g low'))
+        by_line : ((at : Position) (s t : State) → Meet at s t → Fair n at s t)
+            → (line : Option Line)
+            → look_up lines node.at ≡ line
+            → VouchedLine steady base Shared lines it (Fair n) at part node line s t
+        by_line _ none _ = tt
+        by_line on (some line) is_line =
+            let (reached, marked, sparing) = settled at s t meet line is_line in
+            let here =
+              followed steady lines it certified base Shared permissions care part node (λ no_line. some-ne-none _ (sym is_line ∙ no_line)) reached
+                (node-holds steady lines it certified base Shared permissions care part at.name node holds meet.is_there) in
+            (reached, marked, sparing, by_ran on here (some-injective _ _ (sym here.is_line ∙ is_line)) marked sparing _ _ refl refl)
+          where
+            Next : (calls : Option ℕ) → (s' t' : State) → Type 0
+            Next calls = VouchedNext steady base Shared lines it (Fair n) at part node calls
+            -- What is asked of the first step, so that it says where a call goes.
+            asked : (calls : Option ℕ) → node.calls ≡ calls → (s' t' : State)
+                → VouchedNext steady base Shared lines it Later at part node calls s' t'
+            asked none none_called s' t' =
+                (each-on Later at s' t' part node.ahead λ _ _ _ _ _ _ _ called _. absurd (some-ne-none _ (sym called ∙ none_called)),
+                  each-back Later at s' t' at.waiting node.ahead λ _ _ _ _ _ _ called _. absurd (some-ne-none _ (sym called ∙ none_called)))
+            asked (some callee) called s' t' =
+                each-call Later at s' t' part node callee (part_at it callee) refl λ g low' is_g top callee' g' called' is_g'.
+                  let e : callee ≡ callee' = some-injective _ _ (sym called ∙ called') in
+                  let e' : g ≡ g' = some-injective _ _ (sym is_g ∙ ap (part_at it) e ∙ is_g') in
+                  (low', (subst (λ (h : Part). s'.core.gpr rsp ≡ low' + h.layout.depth) e' top,
+                    ap₂ (λ (m : ℕ) (h : Part). into at part node m h low') e e'))
+            away_next : (calls : Option ℕ) → (s' t' : State) → Away lines base s'.pc → Next calls s' t'
+            away_next none s' t' away =
+                (each-on (Fair n) at s' t' part node.ahead λ _ _ _ _ _. gone n _ s' t' away,
+                  each-back (Fair n) at s' t' at.waiting node.ahead λ _ _ _ _. gone n _ s' t' away)
+            away_next (some callee) s' t' away =
+                each-call (Fair n) at s' t' part node callee (part_at it callee) refl λ _ _ _ _. gone n _ s' t' away
+            by_leads : ((at : Position) (s t : State) → Meet at s t → Fair n at s t)
+                → (there : List Ahead) (inst : Inst)
+                → (node.calls ≡ none → goes_on steady lines it part node inst none there ≡ true)
+                → (to : Position) (s' t' : State)
+                → Leads it at part node to → Meet to s' t' → Later to s' t'
+                → (calls : Option ℕ) → node.calls ≡ calls
+                → Next calls s' t'
+            by_leads on there inst goes _ s' t' (onto_node name none_called among) meet' _ none _ =
+                let known = goes none_called in
+                let there_too : (all_nodes part.nodes there node.ahead ≡ true) × (each_apart part.nodes there node.ahead ≡ true) =
+                  leads_there there (goes none_called) in
+                (each-on (Fair n) at s' t' part node.ahead λ name' node' among' found at'.
+                    let e : name ≡ name' =
+                      one-place part.nodes there node.ahead name name' meet'.node node' there_too.0 there_too.1 (among-of name node.ahead among)
+                        among' (same_part meet') found (same-start base _ _ s'.pc meet'.places.0 at') in
+                    subst (λ m. Fair n (record at { name = m }) s' t') e (on (record at { name = name }) s' t' meet'),
+                  each-back (Fair n) at s' t' at.waiting node.ahead λ _ _ _ nowhere.
+                    absurd (subst (Among name) nowhere (among-of name node.ahead among)))
+              where
+                leads_there : (there : List Ahead) → goes_on steady lines it part node inst none there ≡ true
+                    → (all_nodes part.nodes there node.ahead ≡ true) × (each_apart part.nodes there node.ahead ≡ true)
+                leads_there [] is = both (all_nodes part.nodes [] node.ahead) _ (both (leads_on part.nodes (some []) node.ahead) _ is).0
+                leads_there (first ∷ rest) is = both (all_nodes part.nodes (first ∷ rest) node.ahead) _ is
+                same_part : (m : Meet (record at { name = name }) s' t') → look_up part.nodes name ≡ some m.node
+                same_part m =
+                    let e : m.part ≡ part = some-injective _ _ (sym m.is_part ∙ meet.is_part) in
+                    subst (λ (p : Part). look_up p.nodes name ≡ some m.node) e m.is_there
+            by_leads _ _ _ _ _ _ _ (onto_node _ none_called _) _ _ (some _) called = absurd (some-ne-none _ (sym called ∙ none_called))
+            by_leads on _ _ _ to s' t' (into_call callee onto low g slots called one_ahead is_g) meet' later (some callee') called' =
+                each-call (Fair n) at s' t' part node callee' (part_at it callee') refl λ g' low' is_g' top.
+                  let (low'', (top', is_to)) = later callee' g' called' is_g' in
+                  let e : low'' ≡ low' = omega in
+                  subst (λ l. Fair n (into at part node callee' g' l) s' t') e (subst (λ p. Fair n p s' t') is_to (on to s' t' meet'))
+            by_leads _ _ _ _ _ _ _ (into_call _ _ _ _ _ called _ _) _ _ none none_called = absurd (some-ne-none _ (sym called ∙ none_called))
+            by_leads on _ _ _ to s' t' (back_to w rest waits nowhere none_called) meet' _ none _ =
+                (subst (λ names. VouchedOn steady base Shared lines it (Fair n) at part names s' t') (sym nowhere) tt,
+                  each-back (Fair n) at s' t' at.waiting node.ahead λ w' rest' waits' _.
+                    let e : (w ≡ w') × (rest ≡ rest') = cons-injective (sym waits ∙ waits') in
+                    subst (λ (v : Waiting). Fair n (record { part = v.part; low = v.low; name = v.onto; waiting = rest' }) s' t') e.0
+                      (subst (λ l. Fair n (record { part = w.part; low = w.low; name = w.onto; waiting = l }) s' t') e.1 (on to s' t' meet')))
+            by_leads _ _ _ _ _ _ _ (back_to _ _ _ _ none_called) _ _ (some _) called = absurd (some-ne-none _ (sym called ∙ none_called))
+            by_onward : ((at : Position) (s t : State) → Meet at s t → Fair n at s t)
+                → (there : List Ahead) (inst : Inst)
+                → (node.calls ≡ none → goes_on steady lines it part node inst none there ≡ true)
+                → (s' t' : State)
+                → Onward steady lines it certified base Shared permissions care Later at part node s' t'
+                → Next node.calls s' t'
+            by_onward on there inst goes s' t' (meets_at to leads meet' later) =
+                by_leads on there inst goes to s' t' leads meet' later node.calls refl
+            by_onward _ _ _ _ s' t' (is_away _ away) = away_next node.calls s' t' away
+            by_ran : ((at : Position) (s t : State) → Meet at s t → Fair n at s t)
+                → (here : Followed steady lines it certified base Shared permissions care part node)
+                → here.line ≡ line
+                → AsMarked base at.low Shared part.layout node.marks s.core t.core line.inst
+                → Spares base at.low Shared part.layout at.waiting (shows s.core steady line.inst)
+                → (left right : Option State)
+                → exec line.inst (base + line.next) s.core ≡ left
+                → exec line.inst (base + line.next) t.core ≡ right
+                → Then steady base Shared lines it (Next node.calls) left right
+            by_ran _ _ _ _ _ none _ _ _ = tt
+            by_ran _ _ _ _ _ (some _) none _ _ = tt
+            by_ran on here same marked sparing (some s') (some t') left right =
+                let same : line ≡ here.line = sym same in
+                let ran : (u u' : State)
+                    → exec line.inst (base + line.next) u.core ≡ some u'
+                    → exec here.line.inst (base + here.line.next) u.core ≡ some u' =
+                  λ u u' is. subst (λ (l : Line). exec l.inst (base + l.next) u.core ≡ some u') same is in
+                let (_, onward) =
+                  after-line steady lines it certified base Shared permissions care Later at s t meet here
+                    (subst (λ (l : Line). AsMarked base at.low Shared part.layout node.marks s.core t.core l.inst) same marked)
+                    (subst (λ (l : Line). Spares base at.low Shared part.layout at.waiting (shows s.core steady l.inst)) same sparing)
+                    s' t' (ran s s' left) (ran t t' right) (asked node.calls refl s' t') in
+                by_onward on here.there here.line.inst
+                  (λ none_called. subst (λ o. goes_on steady lines it part node here.line.inst o here.there ≡ true) none_called here.goes) s' t' onward

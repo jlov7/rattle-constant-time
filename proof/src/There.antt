@@ -1,0 +1,22 @@
+-- What the program's image has at the addresses of a certificate's lines.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Timing.Watched use Code, Line, line_at
+from Rattle.x64.specs.Instr use instr
+from Rattle.x64.types use Inst
+from Rattle.x86_processor.specs.Instruction use Host
+from Rattle.x86_processor.specs.Lemmas.Execute use HasInst
+from Rattle.x86_processor.specs.Lemmas.Text use HasInstruction
+from RattleFunction.Processor use Image
+from std.Option use some
+from std.Path use ◌≡◌
+
+mod _ (machine : Host) (image : Image) where
+  -- The image has this instruction there. An `ud2` always faults, so no rule of the processor's covers it.
+  pub record IsThere (pc : ℕ) (i : Inst) (next : ℕ) : Type 0 where
+    pub is_read : HasInstruction machine image pc (instr i) next
+    pub is_usual : ¬ (i ≡ Inst.Ud2) → HasInst machine image pc i next
+
+  -- The image has the certificate's lines where the certificate says.
+  abbrev pub HasLines : Code → (base : ℕ) → Type 0
+  HasLines code base = (at : ℕ) (line : Line) → line_at code base at ≡ some line → IsThere at line.inst (base + line.next)

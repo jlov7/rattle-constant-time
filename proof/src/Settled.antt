@@ -1,0 +1,332 @@
+-- Which flags are known after an instruction, given those that are known before it. `exec` leaves the others open.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌%◌, ◌<◌, ◌^◌
+from Timing.Known use Leaves, keeps, leaves, mixes, sets
+from Timing.Outcomes use keeping
+from Timing.Ready use carries, is_ready
+from Timing.Seen use
+    Seen, after_inst, after_op, all, are_seen, carry_seen, if_kept, is_seen, nothing, reads_known, shifted_by
+from Rattle.machine.specs.Sizes use size, width
+from Rattle.machine.types use Reg, Width as Written
+unfoldable from Rattle.x64.specs.Bitwise use bits_flags, moved_out, shift_flags, three_flags
+from Rattle.x64.specs.Exec use goto, pop, push, synced
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use Flags, asking, blank, flag, tested
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Floats use compare_flags
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Micro, distance
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.specs.Values use carry
+unfoldable from Rattle.x64.specs.Values use alu_flags
+from Rattle.x64.types use
+    AluOp, BitsOp, Coding, Cond, Inst, Mem-Type as Mem, Op-Type as Op, ShiftOp, SyncOp, ThreeOp, UnaryOp, WideOp
+from RattleLanguage.Options use is_some, only_if, ◌>>=◌
+from RattleLemmas.Instructions use
+    read_all, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, write, write_all
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_write
+from RattleLemmas.Options use IfSome
+from RattleLemmas.Processor use at, load, set_flags, store
+unfoldable from RattleLemmas.Processor use store_lanes
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Widths use Width, bits, bytes
+from RattleLemmas.Words use displace
+from X86.State.Control use Flag, Flags-set
+use X86.State.Control as X
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What is known of the flags
+
+abbrev pub Has : Bool → Option Bool → Type 0
+Has false _ = Unit {0}
+Has true it = is_some it ≡ true
+
+pub record Knows (b : Seen) (f : Flags) : Type 0 where
+  pub cf : Has b.cf f.cf
+  pub pf : Has b.pf f.pf
+  pub zf : Has b.zf f.zf
+  pub sf : Has b.sf f.sf
+  pub of : Has b.of f.of
+
+pub knows-nothing : (f : Flags) → Knows nothing f
+knows-nothing _ = record { cf = tt; pf = tt; zf = tt; sf = tt; of = tt }
+
+-- ## What an instruction reads
+
+has : (b : Bool) (o : Option Bool) → Has b o → b ≡ true → is_some o ≡ true
+has true _ is _ = is
+has false _ _ never = grind_qf
+
+seen-flag : (b : Seen) (f : Flags) → Knows b f → (x : Flag) → is_seen b x ≡ true → is_some (flag f x) ≡ true
+seen-flag b f known Flag.cf is = has b.cf f.cf known.cf is
+seen-flag b f known Flag.pf is = has b.pf f.pf known.pf is
+seen-flag _ _ _ Flag.af never = grind_qf
+seen-flag b f known Flag.zf is = has b.zf f.zf known.zf is
+seen-flag b f known Flag.sf is = has b.sf f.sf known.sf is
+seen-flag b f known Flag.of is = has b.of f.of known.of is
+
+two : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+two true _ is = (refl, is)
+two false _ never = grind_qf
+
+answered : (test : X.Flags → Bool) (b : Seen) (f : Flags) → Knows b f → (xs : List Flag) (g : X.Flags)
+    → are_seen b xs ≡ true
+    → is_some (asking test f xs g) ≡ true
+answered _ _ _ _ [] _ _ = refl
+answered test b f known (x ∷ rest) g is =
+    let (here, later) = two (is_seen b x) _ is in
+    by_flag (flag f x) (seen-flag b f known x here) λ v. answered test b f known rest (Flags-set g v x) later
+  where
+    by_flag : (o : Option Bool)
+        → is_some o ≡ true
+        → ((v : Bool) → is_some (asking test f rest (Flags-set g v x)) ≡ true)
+        → is_some (o >>= λ v. asking test f rest (Flags-set g v x)) ≡ true
+    by_flag none never _ = grind_qf
+    by_flag (some v) _ each = each v
+
+test-known : (k : Cond) (b : Seen) (f : Flags) → Knows b f → are_seen b (tested k) ≡ true → is_some (holds k f) ≡ true
+unfolding holds
+test-known k b f known is = answered _ b f known (tested k) blank is
+
+carry-known : (op : AluOp) (b : Seen) (f : Flags) → Knows b f → carry_seen b op ≡ true → carries op f ≡ true
+carry-known AluOp.Adc b f known is = has b.cf f.cf known.cf is
+carry-known AluOp.Sbb b f known is = has b.cf f.cf known.cf is
+carry-known _ _ _ _ _ = refl
+
+pub ready-by : (i : Inst) (b : Seen) (f : Flags) → Knows b f → reads_known b i ≡ true → is_ready i f ≡ true
+ready-by (Inst.Op _ (Op.Alu op _ _ _)) b f known is = carry-known op b f known is
+ready-by (Inst.Op _ (Op.AluTo op _ _ _)) b f known is = carry-known op b f known is
+ready-by (Inst.Op _ (Op.AluImm op _ _)) b f known is = carry-known op b f known is
+ready-by (Inst.Op _ (Op.Set k _)) b f known is = test-known k b f known is
+ready-by (Inst.Op _ (Op.Cmov k _ _ _)) b f known is = test-known k b f known is
+ready-by (Inst.Jcc k _) b f known is = test-known k b f known is
+ready-by _ _ _ _ _ = refl
+
+-- ## What an instruction leaves
+
+bind-gives : {A B : Type 0} (Fact : B → Type 0) (it : Option A) (next : A → Option B)
+    → ((a : A) → IfSome (next a) Fact)
+    → IfSome (it >>= next) Fact
+bind-gives _ none _ _ = tt
+bind-gives _ (some a) _ each = each a
+
+alu-known : (op : AluOp) (c : ℕ) (w : Width) (x y : ℕ) → Knows all (alu_flags op c w x y)
+unfolding alu_flags
+alu-known AluOp.Add _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+alu-known AluOp.Adc _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+alu-known AluOp.Sub _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+alu-known AluOp.Cmp _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+alu-known AluOp.Sbb _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+alu-known _ _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+
+inside : (test : Bool) (x : Bool) → test ≡ true → is_some (only_if test x) ≡ true
+inside true _ _ = refl
+inside false _ never = grind_qf
+
+shift-known : (op : ShiftOp) (w : Width) (x m : ℕ) (b : Seen) (f : Flags) → m < bits w → Knows b f
+    → Knows (shifted_by op m b) (shift_flags op w x m f)
+unfolding shift_flags moved_out
+shift-known _ _ _ zero _ _ _ known = known
+shift-known ShiftOp.Rol _ _ (suc _) _ _ _ known =
+    record { cf = refl; pf = known.pf; zf = known.zf; sf = known.sf; of = tt }
+shift-known ShiftOp.Shl w _ (suc m) _ _ small _ =
+    record { cf = inside (ltb (suc m) (bits w)) _ grind_qf; pf = refl; zf = refl; sf = refl; of = tt }
+shift-known ShiftOp.Shr w _ (suc m) _ _ small _ =
+    record { cf = inside (ltb (suc m) (bits w)) _ grind_qf; pf = refl; zf = refl; sf = refl; of = tt }
+shift-known ShiftOp.Sar _ _ (suc _) _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = tt }
+
+less : (a : Bool) (o : Option Bool) → is_some o ≡ true → Has a o
+less true _ is = is
+less false _ _ = tt
+
+any-shift : (op : ShiftOp) (m : ℕ) (b : Seen) (f : Flags) → Knows (shifted_by op m b) f → Knows (record b { of = false }) f
+any-shift _ zero _ _ known = record { cf = known.cf; pf = known.pf; zf = known.zf; sf = known.sf; of = tt }
+any-shift ShiftOp.Rol (suc _) b f known =
+    record { cf = less b.cf f.cf known.cf; pf = known.pf; zf = known.zf; sf = known.sf; of = tt }
+any-shift ShiftOp.Shl (suc _) b f known =
+    record { cf = less b.cf f.cf known.cf; pf = less b.pf f.pf known.pf; zf = less b.zf f.zf known.zf; sf = less b.sf f.sf known.sf; of = tt }
+any-shift ShiftOp.Shr (suc _) b f known =
+    record { cf = less b.cf f.cf known.cf; pf = less b.pf f.pf known.pf; zf = less b.zf f.zf known.zf; sf = less b.sf f.sf known.sf; of = tt }
+any-shift ShiftOp.Sar (suc _) b f known =
+    record { cf = less b.cf f.cf known.cf; pf = less b.pf f.pf known.pf; zf = less b.zf f.zf known.zf; sf = less b.sf f.sf known.sf; of = tt }
+
+masked : (w : Width) (n : ℕ) → n % bits w < bits w
+masked Width.w8 _ = omega
+masked Width.w16 _ = omega
+masked Width.w32 _ = omega
+masked Width.w64 _ = omega
+masked Width.w128 _ = omega
+
+abbrev After : Op → Seen → List ℕ × Flags → Type 0
+After op b out = Knows (after_op op b) out.1
+
+by-kept : (op : Op) (xs : List ℕ) (b : Seen) (f : Flags) → Knows b f
+    → IfSome ((meaning op).run xs f) λ (out : List ℕ × Flags). Knows (if_kept (leaves op) b) out.1
+by-kept op xs b f known = by_kind (leaves op) refl
+  where
+    each : (o : Option (List ℕ × Flags)) → IfSome o (λ (out : List ℕ × Flags). out.1 ≡ f) → IfSome o λ (out : List ℕ × Flags). Knows b out.1
+    each none _ = tt
+    each (some _) is = subst (Knows b) (sym is) known
+    none_known : (o : Option (List ℕ × Flags)) → IfSome o λ (out : List ℕ × Flags). Knows nothing out.1
+    none_known none = tt
+    none_known (some out) = knows-nothing out.1
+    by_kind : (kind : Leaves) → leaves op ≡ kind → IfSome ((meaning op).run xs f) λ (out : List ℕ × Flags). Knows (if_kept kind b) out.1
+    by_kind keeps is = each _ (keeping op xs f is)
+    by_kind sets _ = none_known _
+    by_kind mixes _ = none_known _
+
+op-knows : (op : Op) (xs : List ℕ) (b : Seen) (f : Flags) → Knows b f → IfSome ((meaning op).run xs f) (After op b)
+unfolding meaning bits_flags three_flags compare_flags
+op-knows (Op.Alu op _ _ _) _ _ f _ = bind-gives _ (carry op f) _ λ c. alu-known op c _ _ _
+op-knows (Op.AluTo op _ _ _) _ _ f _ = bind-gives _ (carry op f) _ λ c. alu-known op c _ _ _
+op-knows (Op.AluImm op _ _) _ _ f _ = bind-gives _ (carry op f) _ λ c. alu-known op c _ _ _
+op-knows (Op.Test _ _ _) _ _ _ _ = alu-known AluOp.And 0 _ _ _
+op-knows (Op.TestImm _ _) _ _ _ _ = alu-known AluOp.And 0 _ _ _
+op-knows (Op.Ucomis _ _ _) _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+op-knows (Op.Unary UnaryOp.Neg _ _) _ _ _ _ = alu-known AluOp.Sub 0 _ _ _
+op-knows (Op.Unary UnaryOp.Inc w _) _ _ _ known =
+    let it = alu-known AluOp.Add 0 (width w) _ _ in
+    record { cf = known.cf; pf = it.pf; zf = it.zf; sf = it.sf; of = it.of }
+op-knows (Op.Unary UnaryOp.Dec w _) _ _ _ known =
+    let it = alu-known AluOp.Sub 0 (width w) _ _ in
+    record { cf = known.cf; pf = it.pf; zf = it.zf; sf = it.sf; of = it.of }
+op-knows (Op.Unary UnaryOp.Not _ _) _ _ _ known = known
+op-knows (Op.Unary UnaryOp.Swap _ _) _ _ _ known = known
+op-knows (Op.Shift op s _ n) _ b f known = shift-known op (size s) _ (n % bits (size s)) b f (masked (size s) n) known
+op-knows (Op.ShiftCl op s _) _ b f known =
+    any-shift op _ b _ (shift-known op (size s) _ _ b f (masked (size s) _) known)
+op-knows (Op.Imul _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = tt; sf = tt; of = refl }
+op-knows (Op.ImulImm _ _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = tt; sf = tt; of = refl }
+op-knows (Op.Wide WideOp.Mul _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = tt; sf = tt; of = refl }
+op-knows (Op.Wide WideOp.Imul _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = tt; sf = tt; of = refl }
+op-knows (Op.Bits BitsOp.Popcnt _ _ _) _ _ _ _ = record { cf = refl; pf = refl; zf = refl; sf = refl; of = refl }
+op-knows (Op.Bits BitsOp.Lzcnt _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = refl; sf = tt; of = tt }
+op-knows (Op.Bits BitsOp.Tzcnt _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = refl; sf = tt; of = tt }
+op-knows (Op.Bits BitsOp.Blsi _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = refl; sf = refl; of = refl }
+op-knows (Op.Bits BitsOp.Blsr _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = refl; sf = refl; of = refl }
+op-knows (Op.Three ThreeOp.Andn _ _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = refl; sf = refl; of = refl }
+op-knows (Op.Bit _ _ _ _) _ _ _ _ = record { cf = refl; pf = tt; zf = tt; sf = tt; of = tt }
+op-knows op xs b f known = by-kept op xs b f known
+
+sync-knows : (o : SyncOp) (w : Written) (m : Mem) (r : Reg) (xs : List ℕ) (b : Seen) (f : Flags) → Knows b f
+    → IfSome ((synced o (width w) m r).run xs f) λ (out : List ℕ × Flags). Knows (after_inst (Inst.Sync o w m r) b) out.1
+sync-knows SyncOp.Load _ _ _ _ _ _ known = known
+sync-knows SyncOp.Swap _ _ _ _ _ _ known = known
+sync-knows SyncOp.Add w _ _ _ _ _ _ = alu-known AluOp.Add 0 (width w) _ _
+sync-knows SyncOp.CompareSwap w _ _ _ _ _ _ = alu-known AluOp.Cmp 0 (width w) _ _
+
+-- ## Nothing else touches them
+
+-- The flags of what comes out, if anything does.
+abbrev Leaving : Flags → Option Core → Type 0
+Leaving f it = IfSome it λ (d : Core). d.flags ≡ f
+
+allowed-keeps : (may : Bool) (d : Core) → Leaving d.flags (only_if may d)
+allowed-keeps true _ = refl
+allowed-keeps false _ = tt
+
+lanes-keep : (c : Core) (bytes : ℕ) (places : List (Option ℕ)) (v : ℕ) → Leaving c.flags (store_lanes c bytes places v)
+unfolding store_lanes
+lanes-keep _ _ [] _ = refl
+lanes-keep c bytes (none ∷ rest) v = lanes-keep c bytes rest _
+lanes-keep c bytes (some a ∷ rest) v =
+    then_on (store c bytes a v) (allowed-keeps (allowed can_write c.perm bytes a) _) λ d. lanes-keep d bytes rest _
+  where
+    then_on : (it : Option Core)
+        → Leaving c.flags it
+        → ((d : Core) → Leaving d.flags (store_lanes d bytes rest (v / 256 ^ bytes)))
+        → Leaving c.flags (it >>= λ d. store_lanes d bytes rest (v / 256 ^ bytes))
+    then_on none _ _ = tt
+    then_on (some d) is each = subst (λ f. Leaving f (store_lanes d bytes rest (v / 256 ^ bytes))) is (each d)
+
+write-keeps : (before : ℕ → ℕ) (c : Core) (to : Dst) (v : ℕ) → Leaving c.flags (write before c to v)
+write-keeps _ _ (to_gpr _) _ = refl
+write-keeps _ _ (to_vec _) _ = refl
+write-keeps _ _ (to_whole _) _ = refl
+write-keeps _ _ (to_mask _) _ = refl
+write-keeps before c (to_mem m bytes) _ = allowed-keeps (allowed can_write c.perm bytes _) _
+write-keeps before c (to_counted m r) _ = allowed-keeps (allowed can_write c.perm (before r) _) _
+write-keeps _ c (to_spread it) v = lanes-keep c it.size _ v
+
+writes-keep : (before : ℕ → ℕ) (rows : List Dst) (vs : List ℕ) (c a : Core) → write_all before rows vs c ≡ some a → a.flags ≡ c.flags
+writes-keep _ [] _ _ _ is = ap (λ (d : Core). d.flags) (sym (some-injective _ _ is))
+writes-keep _ (_ ∷ _) [] _ _ never = grind_qf
+writes-keep before (to ∷ rows) (v ∷ vs) c a is =
+    by_bind (write before c to v) _ is λ d wrote later.
+      writes-keep before rows vs d a later ∙ subst (Leaving c.flags) wrote (write-keeps before c to v)
+
+performed : (row : Micro) (c a : Core) (Fact : Flags → Type 0)
+    → ((xs : List ℕ) → IfSome (row.run xs c.flags) λ (out : List ℕ × Flags). Fact out.1)
+    → perform row c ≡ some a
+    → Fact a.flags
+unfolding perform
+performed row c a Fact each ran =
+    by_bind (read_all c row.reads) _ ran λ xs _ ran.
+      by_bind (row.run xs c.flags) _ ran λ out gave wrote.
+        subst Fact (sym (writes-keep c.gpr row.writes out.0 (set_flags c out.1) a wrote))
+          (subst (λ o. IfSome o λ (out : List ℕ × Flags). Fact out.1) gave (each xs))
+
+gone : (place : ℕ) (c : Core) (s : State) → goto place c ≡ some s → s.core.flags ≡ c.flags
+gone place c s is = by_test (ltb place (2 ^ 47)) is
+  where
+    by_test : (may : Bool) → only_if may (at place c) ≡ some s → s.core.flags ≡ c.flags
+    by_test true is = ap (λ (t : State). t.core.flags) (sym (some-injective _ _ is))
+    by_test false never = grind_qf
+
+pushed : (c : Core) (v : ℕ) (d : Core) → push c v ≡ some d → d.flags ≡ c.flags
+pushed c v d is = subst (Leaving c.flags) is (allowed-keeps (allowed can_write c.perm 8 _) _)
+
+popped : (c : Core) (p : ℕ × Core) → pop c ≡ some p → p.1.flags ≡ c.flags
+popped c p is = by_bind (load c 8 (c.gpr rsp)) _ is λ v _ last. ap (λ (q : ℕ × Core). q.1.flags) (sym (some-injective _ _ last))
+
+at-next : {next : ℕ} {c : Core} {s : State} → some (at next c) ≡ some s → s.core.flags ≡ c.flags
+at-next is = ap (λ (t : State). t.core.flags) (sym (some-injective _ _ is))
+
+pub inst-knows : (i : Inst) (next : ℕ) (c : Core) (s : State) (b : Seen)
+    → exec i next c ≡ some s
+    → Knows b c.flags
+    → Knows (after_inst i b) s.core.flags
+unfolding exec
+inst-knows (Inst.Op Coding.Plain op) next c s b ran known =
+    by_bind (perform (meaning op) c) _ ran λ d did last.
+      subst (Knows (after_op op b)) (sym (at-next last)) (performed (meaning op) c d (Knows (after_op op b)) (λ xs. op-knows op xs b c.flags known) did)
+inst-knows (Inst.Op Coding.Vex op) next c s b ran known =
+    by_bind (perform (meaning op) c) _ ran λ d did last.
+      subst (Knows (after_op op b)) (sym (at-next last)) (performed (meaning op) c d (Knows (after_op op b)) (λ xs. op-knows op xs b c.flags known) did)
+inst-knows (Inst.Jmp r) next c s b ran known = subst (Knows b) (sym (gone _ c s ran)) known
+inst-knows (Inst.Jcc k r) next c s b ran known =
+    by_bind (holds k c.flags) _ ran λ taken _ went. by_way taken went
+  where
+    by_way : (taken : Bool) → cond taken (goto (displace next (distance r)) c) (some (at next c)) ≡ some s → Knows b s.core.flags
+    by_way true went = subst (Knows b) (sym (gone _ c s went)) known
+    by_way false went = subst (Knows b) (sym (at-next went)) known
+inst-knows (Inst.JmpTo r) next c s b ran known = subst (Knows b) (sym (gone _ c s ran)) known
+inst-knows (Inst.Call z) next c s b ran known =
+    by_bind (push c next) _ ran λ d is went. subst (Knows b) (sym (gone _ d s went ∙ pushed c next d is)) known
+inst-knows (Inst.CallTo r) next c s b ran known =
+    by_bind (push c next) _ ran λ d is went. subst (Knows b) (sym (gone _ d s went ∙ pushed c next d is)) known
+inst-knows Inst.Ret next c s b ran known =
+    by_bind (pop c) _ ran λ p is went. subst (Knows b) (sym (gone _ p.1 s went ∙ popped c p is)) known
+inst-knows (Inst.LeaRip _ _) _ _ _ b ran known = subst (Knows b) (sym (at-next ran)) known
+inst-knows Inst.Ud2 _ _ _ _ never _ = grind_qf
+inst-knows Inst.Vzeroupper _ _ _ b ran known = subst (Knows b) (sym (at-next ran)) known
+inst-knows Inst.Pause _ _ _ b ran known = subst (Knows b) (sym (at-next ran)) known
+inst-knows (Inst.Sync o w m r) next c s b ran known = by_test (eqb (address c.gpr m % bytes (width w)) 0) ran
+  where
+    by_test : (aligned : Bool)
+        → (only_if aligned c >>= λ e. perform (synced o (width w) m r) e >>= λ d. some (at next d)) ≡ some s
+        → Knows (after_inst (Inst.Sync o w m r) b) s.core.flags
+    by_test false never = grind_qf
+    by_test true ran =
+        by_bind (perform (synced o (width w) m r) c) _ ran λ d did last.
+          subst (Knows (after_inst (Inst.Sync o w m r) b)) (sym (at-next last))
+            (performed (synced o (width w) m r) c d (Knows (after_inst (Inst.Sync o w m r) b)) (λ xs. sync-knows o w m r xs b c.flags known) did)
+inst-knows (Inst.Push r) next c s b ran known =
+    by_bind (push c (c.gpr r.n)) _ ran λ d is last. subst (Knows b) (sym (at-next last ∙ pushed c _ d is)) known
+inst-knows (Inst.Pop r) next c s b ran known =
+    by_bind (pop c) _ ran λ p is last. subst (Knows b) (sym (at-next last ∙ popped c p is)) known

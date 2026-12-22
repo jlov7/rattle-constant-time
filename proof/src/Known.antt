@@ -1,0 +1,564 @@
+-- What two runs have in common at a point in the code, and what each instruction leaves of that.
+--
+-- This goes by the operands that Rattle's row for an operation lists, not by the operation, so an instruction's
+-- effect isn't described a second time here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.machine.specs.Sizes use size, width
+from Rattle.machine.types use Size, Width
+from Rattle.x64.specs.Exec use synced
+from Rattle.x64.specs.Flags use Flags, undefined
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Micro, Src, distance
+from Rattle.x64.specs.State use rsp
+from Rattle.x64.specs.Values use holds
+from Rattle.x64.types use
+    AluOp, Coding, Cond, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rm, ShiftOp, SyncOp, ThreeOp, UnaryOp, Xm,
+    vector-Long as Long, vector-PackedOp as PackedOp, vector-Whole as Whole
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem,
+    to_spread, to_vec, to_whole, vec, whole
+from RattleLemmas.Widths use bits
+from Timing.Watched use reads_flags
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+-- ## Values
+
+pub data Value : Type 0 where
+  -- The runs may differ in it.
+  secret : Value
+  -- It is the same in both.
+  public : Value
+  -- An address on the stack: this many bytes above the lowest that the function may use.
+  frame : ℕ → Value
+  -- An address in the code, from its start.
+  code : ℕ → Value
+  -- Where the function returns to.
+  home : Value
+  -- What this register held when the function was called. The runs may differ in that.
+  saved : ℕ → Value
+  -- The same, and the runs don't differ in it.
+  kept : ℕ → Value
+  -- An address this far above what the register held then. The runs don't differ in it.
+  beyond : (register distance : ℕ) → Value
+  -- This number.
+  number : ℕ → Value
+
+abbrev pub is_public : Value → Bool
+is_public secret = false
+is_public (saved _) = false
+is_public _ = true
+
+abbrev pub public_if : Bool → Value
+public_if true = public
+public_if false = secret
+
+abbrev pub numbered : ℕ → Value
+numbered n = cond (ltb n (2 ^ 64)) (number n) public
+
+abbrev pub all_public : List Value → Bool
+all_public [] = true
+all_public (v ∷ rest) = is_public v && all_public rest
+
+-- The list with `a` at a place, made longer if it is too short.
+abbrev pub assign : {A : Type 0} → (default : A) → List A → (at : ℕ) → A → List A
+assign _ [] zero a = [ a ]
+assign default [] (suc at) a = default ∷ assign default [] at a
+assign _ (_ ∷ rest) zero a = a ∷ rest
+assign default (first ∷ rest) (suc at) a = first ∷ assign default rest at a
+
+-- Bytes on the stack that are the same in both runs, or a register as it was when the function was called.
+pub record Slot : Type 0 where
+  pub at : ℕ
+  pub size : ℕ
+  pub value : Value
+
+pub record Known : Type 0 where
+  -- By register number. One that isn't listed is secret.
+  pub values : List Value
+  -- Each vector register's low 128 bits, and the bits above those.
+  pub vectors : List Bool
+  pub highs : List Bool
+  pub flags : Bool
+  -- All flags but the carry, which `inc` and `dec` leave as it was.
+  pub uncarried : Bool
+  -- What the flags are, if that is known.
+  pub exact : Option Flags
+  pub slots : List Slot
+
+pub record Layout : Type 0 where
+  -- Where the stack pointer is on entry, from the lowest byte that the function may use.
+  pub depth : ℕ
+  -- The end of the stack that counts as the function's own.
+  pub span : ℕ
+  -- The code's length.
+  pub size : ℕ
+  -- Whether the memory that both runs share can't be written.
+  pub frozen : Bool
+  -- Whether the lowest byte is at a multiple of 64. Then `depth` says how the stack pointer lies on entry, which a function
+  -- that rounds it down needs.
+  pub aligned : Bool
+
+-- Part of the stack that counts as the function's own, from its lowest byte.
+pub record Stretch : Type 0 where
+  pub from : ℕ
+  pub to : ℕ
+
+-- What a certificate claims of a line that the checker can't see for itself. The theorem takes each claim as a
+-- condition on the run.
+pub record Marks : Type 0 where
+  -- It writes nothing on the function's own stack, except for this stretch.
+  pub stray : Option Stretch
+  -- It writes nothing that both runs share.
+  pub guarded : Bool
+  -- It reads only what both runs share.
+  pub constant : Bool
+  -- What it reads from memory is the same in both runs, wherever that is, or a branch goes the same way in both. This
+  -- lets the time depend on that.
+  pub released : Bool
+  -- No run comes here in this state. A path is only followed as far as this. At an exit it says nothing.
+  pub never : Bool
+  -- A jump to an address that was worked out goes to one of these places.
+  pub jumps : Option (List ℕ)
+
+-- `xor r, r`, `xorps x, x` and `vxorps y, x, x` give zero, whatever was there.
+abbrev pub clears : Op → Bool
+clears (Op.Alu AluOp.Xor Width.W32 d (Rm.Reg r)) = eqb d.n r.n
+clears (Op.Alu AluOp.Xor Width.W64 d (Rm.Reg r)) = eqb d.n r.n
+clears (Op.Vector (Whole.Packed PackedOp.Xorps) _ x (Xm.Xmm y)) = eqb x.n y.n
+clears (Op.Long (Long.Vector (Whole.Packed PackedOp.Xorps) _ x (Xm.Xmm y))) = eqb x.n y.n
+clears _ = false
+
+-- What an operation does to the flags.
+pub data Leaves : Type 0 where
+  -- The flags stay as they were.
+  keeps : Leaves
+  -- They follow from what the operation reads.
+  sets : Leaves
+  -- They follow from that and from what they were.
+  mixes : Leaves
+
+abbrev pub leaves : Op → Leaves
+leaves (Op.Alu _ _ _ _) = sets
+leaves (Op.AluTo _ _ _ _) = sets
+leaves (Op.AluImm _ _ _) = sets
+leaves (Op.Test _ _ _) = sets
+leaves (Op.TestImm _ _) = sets
+leaves (Op.Unary UnaryOp.Not _ _) = keeps
+leaves (Op.Unary UnaryOp.Swap _ _) = keeps
+leaves (Op.Unary UnaryOp.Neg _ _) = sets
+leaves (Op.Unary _ _ _) = mixes
+-- A shift by nothing leaves the flags alone, and a rotate leaves some of them.
+leaves (Op.Shift ShiftOp.Rol _ _ _) = mixes
+leaves (Op.Shift _ s _ n) = cond (eqb (n % bits (size s)) 0) mixes sets
+leaves (Op.ShiftCl _ _ _) = mixes
+leaves (Op.Imul _ _ _) = sets
+leaves (Op.ImulImm _ _ _ _) = sets
+leaves (Op.Wide _ _ _) = sets
+leaves (Op.Bits _ _ _ _) = sets
+leaves (Op.Three ThreeOp.Andn _ _ _ _) = sets
+leaves (Op.Bit _ _ _ _) = sets
+leaves (Op.Ucomis _ _ _) = sets
+leaves _ = keeps
+
+abbrev pub flags_after : Leaves → (all_same flags : Bool) → Bool
+flags_after keeps _ flags = flags
+flags_after sets all_same _ = all_same
+flags_after mixes all_same flags = all_same && flags
+
+abbrev pub counts : Op → Bool
+counts (Op.Unary UnaryOp.Inc _ _) = true
+counts (Op.Unary UnaryOp.Dec _ _) = true
+counts _ = false
+
+abbrev pub uncarried_after : Leaves → (by_one all_same flags uncarried : Bool) → Bool
+uncarried_after keeps _ _ _ uncarried = uncarried
+uncarried_after sets _ all_same _ _ = all_same
+uncarried_after mixes by_one all_same flags _ = all_same && (by_one || flags)
+
+-- The results and flags of an operation on known numbers, by running Rattle's model of it. Only for those that
+-- counting and testing a counter need.
+abbrev pub is_simple : Op → Bool
+is_simple (Op.Const _ _) = true
+is_simple (Op.Mov _ _ _) = true
+is_simple (Op.Movzx _ _ _) = true
+is_simple (Op.Store _ _ _) = true
+is_simple (Op.StoreImm _ _) = true
+is_simple (Op.Alu _ _ _ _) = true
+is_simple (Op.AluImm _ _ _) = true
+is_simple (Op.Test _ _ _) = true
+is_simple (Op.TestImm _ _) = true
+is_simple _ = false
+
+abbrev pub numbers : List Value → Option (List ℕ)
+numbers [] = some []
+numbers (number n ∷ rest) = numbers rest >>= λ ns. some (n ∷ ns)
+numbers _ = none
+
+abbrev pub worked_out : Op → List Value → Option (List ℕ × Flags)
+worked_out op values =
+    cond (is_simple op && not (reads_flags op)) (numbers values >>= λ ns. (meaning op).run ns undefined) none
+
+abbrev pub result_of : Option (List ℕ × Flags) → Value → Value
+result_of (some ((u ∷ []), _)) _ = numbered u
+result_of _ v = v
+
+abbrev pub exact_after : Leaves → Option (List ℕ × Flags) → Option Flags → Option Flags
+exact_after keeps _ exact = exact
+exact_after sets (some ran) _ = some ran.1
+exact_after _ _ _ = none
+
+-- What is known of a result that is always zero.
+abbrev pub zero_for : Op → Value
+zero_for (Op.Alu _ _ _ _) = number 0
+zero_for _ = public
+
+abbrev pub asks_carry : Cond → Bool
+asks_carry Cond.B = true
+asks_carry Cond.Ae = true
+asks_carry Cond.Be = true
+asks_carry Cond.A = true
+asks_carry _ = false
+
+abbrev pub may_branch : Known → Cond → Bool
+may_branch k cc = k.flags || (not (asks_carry cc) && k.uncarried)
+
+-- An operation outside VEX leaves the bits above 128.
+abbrev pub keep_highs : Coding → Known → Known → Known
+keep_highs Coding.Plain before k = record k { highs = before.highs }
+keep_highs _ _ k = k
+
+-- What is known of the registers' high bits when all sixteen are cleared.
+abbrev pub all_sixteen : List Bool
+all_sixteen = [
+  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true
+]
+
+-- A place in the code, and what is known there.
+pub record Ahead : Type 0 where
+  pub pc : ℕ
+  pub known : Known
+
+pub record Popped : Type 0 where
+  pub value : Value
+  pub known : Known
+
+mod _ (layout : Layout) where
+  abbrev pub moved : Value → ℤ → Value
+  moved secret _ = secret
+  moved (saved _) _ = secret
+  moved (frame k) (pos n) = cond (leb (k + n) layout.span) (frame (k + n)) public
+  moved (frame k) (negsuc n) = cond (leb (suc n) k) (frame (k - suc n)) public
+  moved public _ = public
+  moved (code _) _ = public
+  moved (kept r) (pos n) = beyond r n
+  moved (kept _) (negsuc _) = public
+  moved (beyond r k) (pos n) = beyond r (k + n)
+  moved (beyond _ _) (negsuc _) = public
+  moved home _ = public
+  moved (number _) _ = public
+
+  abbrev pub taken_off : Value → ℤ → Value
+  taken_off (frame k) (pos n) = cond (leb n k) (frame (k - n)) public
+  taken_off (frame k) (negsuc n) = cond (leb (k + suc n) layout.span) (frame (k + suc n)) public
+  taken_off secret _ = secret
+  taken_off (saved _) _ = secret
+  taken_off _ _ = public
+
+  -- What `and` leaves of an address with a mask that rounds it down to a multiple of 64 or 32.
+  abbrev pub rounded : Value → ℤ → Value
+  rounded (frame k) (negsuc n) =
+      cond (layout.aligned && eqb n 63) (frame (k - k % 64))
+        (cond (layout.aligned && eqb n 31) (frame (k - k % 32)) public)
+  rounded secret _ = secret
+  rounded (saved _) _ = secret
+  rounded _ _ = public
+
+  mod _ (k : Known) where
+    abbrev pub value_of : (register : ℕ) → Value
+    value_of r = get_or k.values r secret
+
+    -- What is known of an operand's address.
+    abbrev pub locate : Mem → Value
+    locate (Mem.Base base disp) = moved (value_of base.n) disp
+    locate (Mem.Indexed base index _ _) =
+        public_if (is_public (value_of base.n) && is_public (value_of index.n))
+    locate (Mem.Scaled index _ _) = public_if (is_public (value_of index.n))
+
+  -- ## Loads
+
+  abbrev pub in_slots : List Slot → (at size : ℕ) → Value
+  in_slots [] _ _ = secret
+  in_slots (s ∷ rest) at size =
+      cond (eqb s.at at && eqb s.size size) s.value
+        (cond (is_public s.value && (leb s.at at && leb (at + size) (s.at + s.size))) public (in_slots rest at size))
+
+  abbrev pub freed : (is_released : Bool) → Value → Value
+  freed true secret = public
+  freed true (saved _) = public
+  freed _ v = v
+
+  abbrev pub loaded : Known → Marks → (address : Value) → (size : ℕ) → Value
+  loaded k marks (frame at) size = freed marks.released (in_slots k.slots at size)
+  loaded _ marks public _ = public_if (marks.constant || marks.released)
+  loaded _ marks (code _) _ = public_if (marks.constant || marks.released)
+  loaded _ marks (kept _) _ = public_if (marks.constant || marks.released)
+  loaded _ marks (beyond _ _) _ = public_if (marks.constant || marks.released)
+  loaded _ marks home _ = public_if (marks.constant || marks.released)
+  loaded _ marks (number _) _ = public_if (marks.constant || marks.released)
+  loaded _ _ secret _ = secret
+  loaded _ _ (saved _) _ = secret
+
+  abbrev pub source : Known → Marks → Src → Value
+  source k _ (gpr r) = value_of k r
+  source k _ (vec r) = public_if (get_or k.vectors r false)
+  source k _ (whole r _) = public_if (get_or k.vectors r false && get_or k.highs r false)
+  source _ _ (literal n) = numbered n
+  source k marks (mem m size) = loaded k marks (locate k m) size
+  source k _ (address_of m) = locate k m
+  source _ _ (mask _) = secret
+  source _ _ (counted _ _) = secret
+  source _ _ (spread _) = secret
+
+  abbrev pub may_read : Known → List Src → Bool
+  may_read _ [] = true
+  may_read k (mem m _ ∷ rest) = is_public (locate k m) && may_read k rest
+  may_read _ (counted _ _ ∷ _) = false
+  may_read _ (spread _ ∷ _) = false
+  may_read k (gpr _ ∷ rest) = may_read k rest
+  may_read k (vec _ ∷ rest) = may_read k rest
+  may_read k (mask _ ∷ rest) = may_read k rest
+  may_read k (literal _ ∷ rest) = may_read k rest
+  may_read k (whole _ _ ∷ rest) = may_read k rest
+  may_read k (address_of _ ∷ rest) = may_read k rest
+
+  -- A prefetch shows an address without reading it.
+  abbrev pub may_hint : Known → Op → Bool
+  may_hint k (Op.Prefetch m) = is_public (locate k m)
+  may_hint _ _ = true
+
+  -- ## Stores
+
+  -- The slots that miss a store of `size` bytes at `at`.
+  abbrev pub clear_of : (at size : ℕ) → List Slot → List Slot
+  clear_of _ _ [] = []
+  clear_of at size (s ∷ rest) =
+      cond (leb (s.at + s.size) at || leb (at + size) s.at) (s ∷ clear_of at size rest)
+        (clear_of at size rest)
+
+  -- Eight bytes can hold an address. Of a part of one, only that it is the same is known.
+  abbrev pub held : (size : ℕ) → Value → Value
+  held size v = cond (eqb size 8) v public
+
+  abbrev pub put_slot : (at size : ℕ) → Value → List Slot → List Slot
+  put_slot at size secret slots = clear_of at size slots
+  put_slot at size (saved r) slots =
+      cond (eqb size 8) (record { at = at; size = size; value = saved r } ∷ clear_of at size slots) (clear_of at size slots)
+  put_slot at size v slots =
+      record { at = at; size = size; value = held size v } ∷ clear_of at size slots
+
+  -- Whether a store that stays in the stretch misses a slot. If nothing is claimed of it, it may be to any.
+  abbrev pub misses : Option Stretch → Slot → Bool
+  misses none _ = false
+  misses (some g) s = leb (s.at + s.size) g.from || leb g.to s.at
+
+  -- The slots after a store to an address that is the same in both runs. If what it puts there is the same too, then
+  -- so is every byte that was the same before, wherever it went.
+  abbrev pub left_by : (stray : Option Stretch) → (is_same : Bool) → List Slot → List Slot
+  left_by _ _ [] = []
+  left_by stray is_same (s ∷ rest) =
+      cond (misses stray s) (s ∷ left_by stray is_same rest)
+        (cond (is_same && is_public s.value) (record s { value = public } ∷ left_by stray is_same rest) (left_by stray is_same rest))
+
+  -- A store must put nothing secret where both runs share what is there.
+  abbrev pub shares_nothing : Marks → Value → Bool
+  shares_nothing marks v = marks.guarded || (layout.frozen || is_public v)
+
+  abbrev pub stored : Known → Marks → (place : Value) → (size : ℕ) → Value → Option Known
+  stored _ _ secret _ _ = none
+  stored _ _ (saved _) _ _ = none
+  stored k _ (frame at) size v =
+      cond (leb (at + size) layout.span) (some (record k { slots = put_slot at size v k.slots })) none
+  stored k marks public _ v =
+      cond (shares_nothing marks v) (some (record k { slots = left_by marks.stray (is_public v) k.slots })) none
+  stored k marks home _ v =
+      cond (shares_nothing marks v) (some (record k { slots = left_by marks.stray (is_public v) k.slots })) none
+  stored k marks (code _) _ v =
+      cond (shares_nothing marks v) (some (record k { slots = left_by marks.stray (is_public v) k.slots })) none
+  stored k marks (kept _) _ v =
+      cond (shares_nothing marks v) (some (record k { slots = left_by marks.stray (is_public v) k.slots })) none
+  stored k marks (beyond _ _) _ v =
+      cond (shares_nothing marks v) (some (record k { slots = left_by marks.stray (is_public v) k.slots })) none
+  stored k marks (number _) _ v =
+      cond (shares_nothing marks v) (some (record k { slots = left_by marks.stray (is_public v) k.slots })) none
+
+  -- `v` is known of every value that is written.
+  abbrev pub written : (before k : Known) → Marks → List Dst → Value → Option Known
+  written _ k _ [] _ = some k
+  written before k marks (to_gpr r ∷ rest) v =
+      written before (record k { values = assign secret k.values r v }) marks rest v
+  written before k marks (to_vec r ∷ rest) v =
+      written before
+        (record k { vectors = assign false k.vectors r (is_public v); highs = assign false k.highs r true }) marks
+        rest v
+  written before k marks (to_whole r ∷ rest) v =
+      written before
+        (record k {
+          vectors = assign false k.vectors r (is_public v);
+          highs = assign false k.highs r (is_public v);
+        })
+        marks rest v
+  written before k marks (to_mem m size ∷ rest) v =
+      stored k marks (locate before m) size v >>= λ next. written before next marks rest v
+  written _ _ _ (to_mask _ ∷ _) _ = none
+  written _ _ _ (to_counted _ _ ∷ _) _ = none
+  written _ _ _ (to_spread _ ∷ _) _ = none
+
+  -- ## Operations
+
+  -- What is known of a result, if all that it was computed from is the same in both runs.
+  abbrev pub precise : Op → List Value → Value
+  precise (Op.Mov Size.S64 _ _) (v ∷ _) = v
+  precise (Op.Store Width.W64 _ _) (v ∷ _) = v
+  precise (Op.Lea Size.S64 _ _) (v ∷ _) = v
+  precise (Op.AluImm AluOp.Add _ (Imm.I64 z)) (v ∷ _) = moved v z
+  precise (Op.AluImm AluOp.Sub _ (Imm.I64 z)) (v ∷ _) = taken_off v z
+  precise (Op.AluImm AluOp.And _ (Imm.I64 z)) (v ∷ _) = rounded v z
+  precise _ _ = public
+
+  -- A register that is saved to the stack, or put back from there, is what it was, whatever that is.
+  abbrev pub carried : Op → List Value → Value
+  carried (Op.Mov Size.S64 _ _) (v ∷ _) = v
+  carried (Op.Store Width.W64 _ _) (v ∷ _) = v
+  carried _ _ = secret
+
+  -- An instruction whose time may depend on its operands must read nothing secret.
+  abbrev pub after_op : (is_steady : Bool) → Marks → Op → Known → Option Known
+  after_op is_steady marks op k =
+      let row = meaning op in
+      let values = map (source k marks) row.reads in
+      let flags_serve = not (reads_flags op) || k.flags in
+      let all_same = (clears op || all_public values) && flags_serve in
+      let ran = worked_out op values in
+      let result = cond all_same (cond (clears op) (zero_for op) (result_of ran (precise op values))) (carried op values) in
+      cond (may_hint k op && (may_read k row.reads && (is_steady || (all_public values && flags_serve))))
+        (written k (record k {
+          flags = flags_after (leaves op) all_same k.flags;
+          uncarried = uncarried_after (leaves op) (counts op) all_same k.flags k.uncarried;
+          exact = exact_after (leaves op) ran k.exact;
+        }) marks row.writes result)
+        none
+
+  -- ## Memory that other threads see
+
+  -- An addition and a conditional exchange set the flags. A load and an exchange leave them.
+  abbrev pub sets_flags : SyncOp → Bool
+  sets_flags SyncOp.Load = false
+  sets_flags SyncOp.Swap = false
+  sets_flags SyncOp.Add = true
+  sets_flags SyncOp.CompareSwap = true
+
+  -- The time of such an access may depend on all that it reads, so nothing secret may be among it.
+  abbrev pub after_sync : Marks → SyncOp → Micro → Known → Option Known
+  after_sync marks o row k =
+      cond (may_read k row.reads && all_public (map (source k marks) row.reads))
+        (written k (record k { flags = sets_flags o || k.flags; uncarried = sets_flags o || k.uncarried; exact = none })
+          marks row.writes public)
+        none
+
+  -- ## Instructions
+
+  abbrev pub aim : (next : ℕ) → ℤ → Option ℕ
+  aim next (pos n) = cond (leb (next + n) layout.size) (some (next + n)) none
+  aim next (negsuc n) = cond (leb (suc n) next && leb next layout.size) (some (next - suc n)) none
+
+  abbrev pub goes_to : Option ℕ → Known → Option (List Ahead)
+  goes_to none _ = none
+  goes_to (some pc) k = some [ record { pc = pc; known = k } ]
+
+  -- `top` is what is known of the stack pointer.
+  abbrev pub pushed : (top v : Value) → Known → Option Known
+  pushed (frame top) v k =
+      cond (leb 8 top && leb top layout.span)
+        (some (record k {
+          values = assign secret k.values rsp (frame (top - 8));
+          slots = put_slot (top - 8) 8 v k.slots;
+        }))
+        none
+  pushed _ _ _ = none
+
+  abbrev pub popped : (top : Value) → Known → Option Popped
+  popped (frame top) k =
+      cond (leb (top + 8) layout.span)
+        (some (record {
+          value = in_slots k.slots top 8;
+          known = record k { values = assign secret k.values rsp (frame (top + 8)) };
+        }))
+        none
+  popped _ _ = none
+
+  -- Where a return goes. The function's own leaves the code.
+  abbrev pub returned : (address : Value) → Known → Option (List Ahead)
+  returned (code pc) k = goes_to (some pc) k
+  returned home _ = some []
+  returned _ _ = none
+
+  -- Where a branch goes. `decided` says whether it is taken, if that is known.
+  abbrev pub branches :
+      (decided : Option Bool) (is_same : Bool) (target : Option ℕ) (next : ℕ) → Known → Option (List Ahead)
+  branches (some true) _ target _ k = goes_to target k
+  branches (some false) _ _ next k = goes_to (some next) k
+  branches none is_same target next k =
+      cond is_same
+        (target >>= λ pc. some [ record { pc = pc; known = k }, record { pc = next; known = k } ])
+        none
+
+  -- What is known when the function returns.
+  abbrev pub gone_home : Known → Option Known
+  gone_home k = popped (value_of k rsp) k >>= if_home
+    where
+      if_home : Popped → Option Known
+      if_home p = is_home p.value p.known
+        where
+          is_home : Value → Known → Option Known
+          is_home home k = some k
+          is_home _ _ = none
+
+  abbrev pub is_nil : List ℕ → Bool
+  is_nil [] = true
+  is_nil (_ ∷ _) = false
+
+  abbrev pub each_at : List ℕ → Known → List Ahead
+  each_at [] _ = []
+  each_at (pc ∷ rest) k = record { pc = pc; known = k } ∷ each_at rest k
+
+  -- Every place where the code may be after an instruction, and what is known there. `none` refuses it.
+  abbrev pub follow : (steady : Op → Bool) → Marks → Inst → (next : ℕ) → Known → Option (List Ahead)
+  follow steady marks (Inst.Op coding op) next k =
+      after_op (steady op) marks op k >>= λ after. goes_to (some next) (keep_highs coding k after)
+  follow _ _ (Inst.Jmp r) next k = goes_to (aim next (distance r)) k
+  follow _ marks (Inst.Jcc cc r) next k =
+      branches (k.exact >>= holds cc) (may_branch k cc || marks.released) (aim next (distance r)) next k
+  follow _ _ (Inst.Call z) next k =
+      cond (leb next layout.size) (pushed (value_of k rsp) (code next) k >>= goes_to (aim next z)) none
+  follow _ _ Inst.Ret _ k = popped (value_of k rsp) k >>= λ p. returned p.value p.known
+  follow _ _ (Inst.LeaRip r _) next k =
+      goes_to (some next) (record k { values = assign secret k.values r.n public })
+  follow _ _ Inst.Ud2 _ _ = some []
+  follow _ _ Inst.Vzeroupper next k = goes_to (some next) (record k { highs = all_sixteen })
+  follow _ _ Inst.Pause next k = goes_to (some next) k
+  follow _ _ (Inst.Push r) next k = pushed (value_of k rsp) (value_of k r.n) k >>= goes_to (some next)
+  follow _ _ (Inst.Pop r) next k =
+      popped (value_of k rsp) k >>= λ p.
+        goes_to (some next) (record p.known { values = assign secret p.known.values r.n p.value })
+  follow _ marks (Inst.JmpTo r) _ k =
+      marks.jumps >>= λ places. cond (is_public (value_of k r.n) && not (is_nil places)) (some (each_at places k)) none
+  follow _ marks (Inst.Sync o w m r) next k = after_sync marks o (synced o (width w) m r) k >>= goes_to (some next)
+  -- Calls to a computed address aren't covered.
+  follow _ _ (Inst.CallTo _) _ _ = none

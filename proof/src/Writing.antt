@@ -1,0 +1,601 @@
+-- What two runs that agree have in common after each has written its results.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Known use
+    Known, Layout, Marks, Slot, Stretch, Value, assign, clear_of, code, frame, held, home, is_public, left_by, locate,
+    misses, beyond, kept, number, public, put_slot, saved, secret, shares_nothing, stored, written
+from Timing.Relation use
+    Agrees, Alike, Entered, SlotAgrees, SlotsAgree, Held, both, by_test, found_value, locate-agrees, same_of
+from Timing.Statement use Elsewhere, StaysIn, WritesAsMarked
+from Rattle.x64.specs.Places use Dst
+from Rattle.x64.specs.State use Core, address
+from RattleLemmas.Instructions use to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, write_all
+from RattleLemmas.Memory use Permission, allowed, can_write, load_bytes, store_bytes, update
+from RattleLemmas.Processor use set_gpr, set_mem, set_vec, set_whole, store
+from RattleLemmas.Tests use Passes
+from RattleLemmas.Proofs.Memory use
+    allowed_at, load_bytes-store_bytes, load_bytes_alike, load_bytes_of_digits, store_bytes_inside, store_bytes_outside, update_other,
+    update_same
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Proofs.Tests use by_equality, by_order
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What eight bytes of memory hold after a store.
+whole_word : (m : ℕ → ℕ) (at x : ℕ) → load_bytes (store_bytes m 8 at x) 8 at ≡ x % 2 ^ 64
+whole_word m at x =
+    load_bytes_of_digits _ 8 at (x % 2 ^ 64) omega λ offset below.
+      store_bytes_inside m 8 at x offset below ∙ digit offset below
+  where
+    digit : (offset : ℕ) → offset < 8 → x / 256 ^ offset % 256 ≡ x % 2 ^ 64 / 256 ^ offset % 256
+    digit zero _ = omega
+    digit (suc zero) _ = omega
+    digit (suc (suc zero)) _ = omega
+    digit (suc (suc (suc zero))) _ = omega
+    digit (suc (suc (suc (suc zero)))) _ = omega
+    digit (suc (suc (suc (suc (suc zero))))) _ = omega
+    digit (suc (suc (suc (suc (suc (suc zero)))))) _ = omega
+    digit (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = omega
+    digit (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) below = absurd omega
+
+true-false : true ≡ false → ⊥
+true-false never = grind_qf
+
+pub found_if : {A : Type 0} (test : Bool) (a b : A)
+    → cond test (some a) none ≡ some b
+    → (test ≡ true) × (a ≡ b)
+found_if true a b found = (refl, some-injective _ _ found)
+found_if false _ _ never = grind_qf
+
+-- ## Lists by number
+
+pub assign-same : {A : Type 0} (default : A) (list : List A) (at : ℕ) (a : A)
+    → get_or (assign default list at a) at default ≡ a
+assign-same _ [] zero _ = refl
+assign-same default [] (suc at) a = assign-same default [] at a
+assign-same _ (_ ∷ _) zero _ = refl
+assign-same default (_ ∷ rest) (suc at) a = assign-same default rest at a
+
+pub assign-other : {A : Type 0} (default : A) (list : List A) (at : ℕ) (a : A) (r : ℕ)
+    → r ≢ at
+    → get_or (assign default list at a) r default ≡ get_or list r default
+assign-other _ [] zero _ zero other = absurd (other refl)
+assign-other _ [] zero _ (suc r) _ = refl
+assign-other _ [] (suc at) _ zero _ = refl
+assign-other default [] (suc at) a (suc r) other = assign-other default [] at a r λ e. other (ap suc e)
+assign-other _ (_ ∷ _) zero _ zero other = absurd (other refl)
+assign-other _ (_ ∷ _) zero _ (suc r) _ = refl
+assign-other _ (_ ∷ _) (suc at) _ zero _ = refl
+assign-other default (_ ∷ rest) (suc at) a (suc r) other =
+    assign-other default rest at a r λ e. other (ap suc e)
+
+cut : (p q x y : ℕ) → Held p q x y → (x % 2 ^ 64 ≡ p % 2 ^ 64) × (y % 2 ^ 64 ≡ q % 2 ^ 64)
+cut _ _ _ _ (inl (a, b)) = (ap (λ i. i % 2 ^ 64) a, ap (λ i. i % 2 ^ 64) b)
+cut _ _ _ _ (inr (a, b)) = (omega, omega)
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) where
+  abbrev Same : Known → (c d : Core) → Type 0
+  Same = Alike base low outer layout Shared permissions
+
+  -- ## Registers
+
+  pub set_gpr-alike : (k : Known) (c d : Core) (r x y : ℕ) (v : Value)
+      → Same k c d
+      → Agrees base low outer layout v x y
+      → Same (record k { values = assign secret k.values r v }) (set_gpr c r x) (set_gpr d r y)
+  set_gpr-alike k c d r x y v alike agree = record {
+    values = λ other.
+      by_equality other r
+        (λ is.
+          rw (is, assign-same secret k.values r v, update_same c.gpr r x, update_same d.gpr r y) agree)
+        λ is_not.
+          rw (assign-other secret k.values r v other is_not, update_other c.gpr r x other is_not,
+              update_other d.gpr r y other is_not)
+            (alike.values other);
+    vectors = alike.vectors;
+    highs = alike.highs;
+    flags = alike.flags;
+    uncarried = alike.uncarried;
+    exact = alike.exact;
+    slots = alike.slots;
+    shared = alike.shared;
+    rights = alike.rights;
+  }
+
+  bit-alike : (bits : List Bool) (r : ℕ) (b : Bool) (one other : ℕ → ℕ) (x y : ℕ)
+      → ((n : ℕ) → get_or bits n false ≡ true → one n ≡ other n)
+      → (b ≡ true → x ≡ y)
+      → (n : ℕ)
+      → get_or (assign false bits r b) n false ≡ true
+      → update one r x n ≡ update other r y n
+  bit-alike bits r b one other x y before now n known =
+      by_equality n r
+        (λ is.
+          rw (is, update_same one r x, update_same other r y)
+            (now (sym (assign-same false bits r b) ∙ ap (λ i. get_or (assign false bits r b) i false) (sym is) ∙ known)))
+        λ is_not.
+          rw (update_other one r x n is_not, update_other other r y n is_not)
+            (before n (sym (assign-other false bits r b n is_not) ∙ known))
+
+  pub set_vec-alike : (k : Known) (c d : Core) (r x y : ℕ) (b : Bool)
+      → Same k c d
+      → (b ≡ true → x ≡ y)
+      → Same (record k { vectors = assign false k.vectors r b; highs = assign false k.highs r true })
+        (set_vec c r x) (set_vec d r y)
+  set_vec-alike k c d r x y b alike same = record {
+    vectors = bit-alike k.vectors r b c.vec d.vec x y alike.vectors same;
+    highs = bit-alike k.highs r true c.high d.high 0 0 alike.highs λ _. refl;
+    values = alike.values;
+    flags = alike.flags;
+    uncarried = alike.uncarried;
+    exact = alike.exact;
+    slots = alike.slots;
+    shared = alike.shared;
+    rights = alike.rights;
+  }
+
+  pub set_whole-alike : (k : Known) (c d : Core) (r x y : ℕ) (b : Bool)
+      → Same k c d
+      → (b ≡ true → x ≡ y)
+      → Same (record k { vectors = assign false k.vectors r b; highs = assign false k.highs r b })
+        (set_whole c r x) (set_whole d r y)
+  set_whole-alike k c d r x y b alike same = record {
+    vectors = bit-alike k.vectors r b c.vec d.vec _ _ alike.vectors λ is. ap (λ n. n % 2 ^ 128) (same is);
+    highs = bit-alike k.highs r b c.high d.high _ _ alike.highs λ is. ap (λ n. n / 2 ^ 128) (same is);
+    values = alike.values;
+    flags = alike.flags;
+    uncarried = alike.uncarried;
+    exact = alike.exact;
+    slots = alike.slots;
+    shared = alike.shared;
+    rights = alike.rights;
+  }
+
+  -- ## Slots
+
+  pub slot-kept : (m n m' n' : ℕ → ℕ) (s : Slot)
+      → SlotAgrees base low outer layout m n s
+      → ((offset : ℕ) → offset < s.size → m' (low + s.at + offset) ≡ m (low + s.at + offset))
+      → ((offset : ℕ) → offset < s.size → n' (low + s.at + offset) ≡ n (low + s.at + offset))
+      → SlotAgrees base low outer layout m' n' s
+  slot-kept m n m' n' s agree left right = record {
+    bytes = λ known offset below. left offset below ∙ agree.bytes known offset below ∙ sym (right offset below);
+    inside = agree.inside;
+    value =
+      rw (load_bytes_alike m' m s.size (low + s.at) (low + s.at) left,
+          load_bytes_alike n' n s.size (low + s.at) (low + s.at) right)
+        agree.value;
+  }
+
+  -- What isn't touched on the function's own stack.
+  pub slots-kept : (m n m' n' : ℕ → ℕ) (slots : List Slot)
+      → SlotsAgree base low outer layout m n slots
+      → ((place : ℕ) → low ≤ place → place < low + layout.span → m' place ≡ m place)
+      → ((place : ℕ) → low ≤ place → place < low + layout.span → n' place ≡ n place)
+      → SlotsAgree base low outer layout m' n' slots
+  slots-kept _ _ _ _ [] _ _ _ = tt
+  slots-kept m n m' n' (s ∷ rest) (first, others) left right =
+      let inside = first.inside in
+      (slot-kept m n m' n' s first (λ offset below. left (low + s.at + offset) omega omega)
+        (λ offset below. right (low + s.at + offset) omega omega),
+        slots-kept m n m' n' rest others left right)
+
+  clear-kept : (m n : ℕ → ℕ) (at size x y : ℕ) (slots : List Slot)
+      → SlotsAgree base low outer layout m n slots
+      → SlotsAgree base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
+        (clear_of layout at size slots)
+  clear-kept _ _ _ _ _ _ [] _ = tt
+  clear-kept m n at size x y (s ∷ rest) (first, others) =
+      by_test (SlotsAgree base low outer layout _ _) (leb (s.at + s.size) at || leb (at + size) s.at) _ _
+        (λ apart.
+          let apart : (s.at + s.size ≤ at) ⊎ (at + size ≤ s.at) = grind_qf in
+          (slot-kept m n _ _ s first
+            (λ offset below. store_bytes_outside m size (low + at) x (low + s.at + offset) omega)
+            (λ offset below. store_bytes_outside n size (low + at) y (low + s.at + offset) omega),
+            clear-kept m n at size x y rest others))
+        λ _. clear-kept m n at size x y rest others
+
+  mod _ (room : low + layout.span < 2 ^ 64) where
+    -- What a store leaves in the slot that it fills.
+    held-agrees : (m n : ℕ → ℕ) (at size x y : ℕ) (v : Value)
+        → Agrees base low outer layout v x y
+        → is_public v ≡ true
+        → Agrees base low outer layout (held layout size v) (load_bytes (store_bytes m size at x) size at)
+          (load_bytes (store_bytes n size at y) size at)
+    held-agrees m n at size x y v agree is =
+        by_test (λ w. Agrees base low outer layout w _ _) (eqb size 8) v public
+          (λ eight. let e : size ≡ 8 = grind_qf in whole-word e v agree is)
+          λ _. bytes-same
+      where
+        same : x ≡ y
+        same = same_of base low outer layout v x y is agree
+        bytes-same :
+            load_bytes (store_bytes m size at x) size at ≡ load_bytes (store_bytes n size at y) size at
+        bytes-same = load_bytes_alike _ _ size at at λ offset below.
+          store_bytes_inside m size at x offset below
+          ∙ ap (λ i. i / 256 ^ offset % 256) same
+          ∙ sym (store_bytes_inside n size at y offset below)
+        whole-word : size ≡ 8 → (w : Value)
+            → Agrees base low outer layout w x y
+            → is_public w ≡ true
+            → Agrees base low outer layout w (load_bytes (store_bytes m size at x) size at)
+              (load_bytes (store_bytes n size at y) size at)
+        whole-word _ secret _ never = grind_qf
+        whole-word _ (saved _) _ never = grind_qf
+        whole-word _ public _ _ = bytes-same
+        whole-word e (frame j) (p, q, inside) _ =
+            rw (e, load_bytes-store_bytes m 8 at x (rw p omega), load_bytes-store_bytes n 8 at y (rw q omega))
+              (p, q, inside)
+        whole-word e (code j) (p, q, small) _ =
+            rw (e, load_bytes-store_bytes m 8 at x (rw p small), load_bytes-store_bytes n 8 at y (rw q small))
+              (p, q, small)
+        whole-word e home (same, small, away) _ =
+            let first : load_bytes (store_bytes m size at x) size at ≡ x =
+              rw e (load_bytes-store_bytes m 8 at x small) in
+            let second : load_bytes (store_bytes n size at y) size at ≡ y =
+              rw e (load_bytes-store_bytes n 8 at y (subst (λ i. i < 2 ^ 64) same small)) in
+            (first ∙ same ∙ sym second, subst (λ i. i < 2 ^ 64) (sym first) small, subst outer.away (sym first) away)
+        whole-word e (kept r) (same, is_so) _ =
+            (bytes-same, rw (e, whole_word m at x, whole_word n at y) (inr (cut (outer.one r) (outer.other r) x y is_so)))
+        whole-word e (beyond r k) (same, p) _ = (bytes-same, rw (e, whole_word m at x) omega)
+        whole-word e (number j) (p, q, small) _ =
+            rw (e, load_bytes-store_bytes m 8 at x (rw p small), load_bytes-store_bytes n 8 at y (rw q small))
+              (p, q, small)
+
+    pub put-kept : (m n : ℕ → ℕ) (at size x y : ℕ) (v : Value) (slots : List Slot)
+        → SlotsAgree base low outer layout m n slots
+        → Agrees base low outer layout v x y
+        → at + size ≤ layout.span
+        → SlotsAgree base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
+          (put_slot layout at size v slots)
+    put-kept m n at size x y v slots agree values inside = by_value v values
+      where
+        rest : SlotsAgree base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
+          (clear_of layout at size slots)
+        rest = clear-kept m n at size x y slots agree
+        filled : (w : Value)
+            → Agrees base low outer layout w x y
+            → is_public w ≡ true
+            → SlotAgrees base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
+              (record { at = at; size = size; value = held layout size w })
+        filled w is_so is = record {
+          bytes = λ _ offset below.
+            store_bytes_inside m size (low + at) x offset below
+            ∙ ap (λ i. i / 256 ^ offset % 256) (same_of base low outer layout w x y is is_so)
+            ∙ sym (store_bytes_inside n size (low + at) y offset below);
+          inside = inside;
+          value = held-agrees m n (low + at) size x y w is_so is;
+        }
+        stored_whole : (r : ℕ)
+            → size ≡ 8
+            → Held (outer.one r) (outer.other r) x y
+            → SlotAgrees base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
+              (record { at = at; size = size; value = saved r })
+        stored_whole r e is_so = record {
+          bytes = λ never. grind_qf;
+          inside = inside;
+          value =
+            rw (e, whole_word m (low + at) x, whole_word n (low + at) y) (inr (cut (outer.one r) (outer.other r) x y is_so));
+        }
+        by_value : (w : Value)
+            → Agrees base low outer layout w x y
+            → SlotsAgree base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
+              (put_slot layout at size w slots)
+        by_value secret _ = rest
+        by_value (saved r) is_so =
+            by_test (SlotsAgree base low outer layout _ _) (eqb size 8) _ _
+              (λ eight. let e : size ≡ 8 = grind_qf in (stored_whole r e is_so, rest))
+              λ _. rest
+        by_value public is_so = (filled public is_so refl, rest)
+        by_value (frame j) is_so = (filled (frame j) is_so refl, rest)
+        by_value (code j) is_so = (filled (code j) is_so refl, rest)
+        by_value (kept j) is_so = (filled (kept j) is_so refl, rest)
+        by_value (beyond j k) is_so = (filled (beyond j k) is_so refl, rest)
+        by_value home is_so = (filled home is_so refl, rest)
+        by_value (number j) is_so = (filled (number j) is_so refl, rest)
+
+    -- ## Memory
+
+    mod _ (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a)
+        (is_frozen : layout.frozen ≡ true → (a : ℕ) → Shared a → can_write (permissions a) ≡ false) where
+      passes : (test : Bool) → Passes test → test ≡ true
+      passes true _ = refl
+      passes false never = absurd never
+
+      passing : (test : Bool) → test ≡ true → Passes test
+      passing true _ = tt
+      passing false never = grind_qf
+
+      -- What a store leaves that stays off the stack, or in the stretch that it is confined to.
+      -- Where the stretch says that a store goes, and the slots that it misses.
+      missed-kept : (stray : Option Stretch) (m n : ℕ → ℕ) (a size x y : ℕ) (s : Slot)
+          → misses layout stray s ≡ true
+          → SlotAgrees base low outer layout m n s
+          → ((offset : ℕ) → offset < size → StaysIn base low Shared layout stray (a + offset))
+          → SlotAgrees base low outer layout (store_bytes m size a x) (store_bytes n size a y) s
+      missed-kept none _ _ _ _ _ _ _ never _ _ = grind_qf
+      missed-kept (some g) m n a size x y s is first stays =
+          let apart : (s.at + s.size ≤ g.from) ⊎ (g.to ≤ s.at) = grind_qf in
+          slot-kept m n _ _ s first
+            (λ offset below. store_bytes_outside m size a x (low + s.at + offset) (missed offset below apart))
+            (λ offset below. store_bytes_outside n size a y (low + s.at + offset) (missed offset below apart))
+        where
+          off : (offset : ℕ)
+              → offset < s.size
+              → (s.at + s.size ≤ g.from) ⊎ (g.to ≤ s.at)
+              → (within : low + s.at + offset - a < size)
+              → a ≤ low + s.at + offset
+              → StaysIn base low Shared layout (some g) (a + (low + s.at + offset - a))
+              → ⊥
+          off offset below (inl before) _ from (inl (inl lower)) = let i = first.inside in absurd omega
+          off offset below (inr behind) _ from (inl (inl lower)) = let i = first.inside in absurd omega
+          off offset below (inl before) _ from (inl (inr upper)) = let i = first.inside in absurd omega
+          off offset below (inr behind) _ from (inl (inr upper)) = let i = first.inside in absurd omega
+          off offset below (inl before) _ from (inr (after, _)) = absurd omega
+          off offset below (inr behind) _ from (inr (after, until)) = absurd omega
+          missed : (offset : ℕ)
+              → offset < s.size
+              → (s.at + s.size ≤ g.from) ⊎ (g.to ≤ s.at)
+              → (low + s.at + offset < a) ⊎ (a + size ≤ low + s.at + offset)
+          missed offset below apart =
+              by_order (low + s.at + offset) a inl λ after.
+                by_order (low + s.at + offset) (a + size)
+                  (λ within.
+                    absurd (off offset below apart omega after (stays (low + s.at + offset - a) omega)))
+                  inr
+
+      -- The same bytes put in the same place in both.
+      byte-same : (m n : ℕ → ℕ) (a size x y place : ℕ)
+          → x ≡ y
+          → m place ≡ n place
+          → store_bytes m size a x place ≡ store_bytes n size a y place
+      byte-same m n a size x y place same before =
+          by_order place a
+            (λ lower.
+              store_bytes_outside m size a x place (inl lower)
+              ∙ before
+              ∙ sym (store_bytes_outside n size a y place (inl lower)))
+            λ from.
+              by_order place (a + size)
+                (λ within.
+                  let e : a + (place - a) ≡ place = omega in
+                  subst (λ p. store_bytes m size a x p ≡ store_bytes n size a y p) e
+                    (store_bytes_inside m size a x (place - a) omega
+                      ∙ ap (λ i. i / 256 ^ (place - a) % 256) same
+                      ∙ sym (store_bytes_inside n size a y (place - a) omega)))
+                λ beyond.
+                  store_bytes_outside m size a x place (inr beyond)
+                  ∙ before
+                  ∙ sym (store_bytes_outside n size a y place (inr beyond))
+
+      -- A slot that a store of the same bytes may have hit.
+      hit-same : (m n : ℕ → ℕ) (a size x y : ℕ) (s : Slot)
+          → x ≡ y
+          → is_public s.value ≡ true
+          → SlotAgrees base low outer layout m n s
+          → SlotAgrees base low outer layout (store_bytes m size a x) (store_bytes n size a y) (record s { value = public })
+      hit-same m n a size x y s same known first =
+          let bytes : (offset : ℕ) → offset < s.size
+              → store_bytes m size a x (low + s.at + offset) ≡ store_bytes n size a y (low + s.at + offset) =
+            λ offset below. byte-same m n a size x y (low + s.at + offset) same (first.bytes known offset below) in
+          record {
+            bytes = λ _. bytes;
+            inside = first.inside;
+            value = load_bytes_alike _ _ s.size (low + s.at) (low + s.at) bytes;
+          }
+
+      left-kept : (stray : Option Stretch) (is_same : Bool) (m n : ℕ → ℕ) (a size x y : ℕ) (slots : List Slot)
+          → SlotsAgree base low outer layout m n slots
+          → (is_same ≡ true → x ≡ y)
+          → ((offset : ℕ) → offset < size → StaysIn base low Shared layout stray (a + offset))
+          → SlotsAgree base low outer layout (store_bytes m size a x) (store_bytes n size a y)
+            (left_by layout stray is_same slots)
+      left-kept _ _ _ _ _ _ _ _ [] _ _ _ = tt
+      left-kept stray is_same m n a size x y (s ∷ rest) (first, others) same stays =
+          let after = left-kept stray is_same m n a size x y rest others same stays in
+          by_test (SlotsAgree base low outer layout _ _) (misses layout stray s) _ _
+            (λ is. (missed-kept stray m n a size x y s is first stays, after))
+            λ _.
+              by_test (SlotsAgree base low outer layout _ _) (is_same && is_public s.value) _ _
+                (λ is.
+                  let (is, known) = both is_same _ is in
+                  (hit-same m n a size x y s (same is) known first, after))
+                λ _. after
+
+      -- A store to an address that both runs have in common, but which isn't known to be on the stack.
+      loose-alike : (k : Known) (marks : Marks) (c d : Core) (a size x y : ℕ) (v : Value)
+          → Same k c d
+          → Agrees base low outer layout v x y
+          → ((offset : ℕ) → offset < size
+            → StaysIn base low Shared layout marks.stray (a + offset)
+              × (marks.guarded ≡ true → ¬ Shared (a + offset)))
+          → shares_nothing layout marks v ≡ true
+          → allowed can_write c.perm size a ≡ true
+          → Same (record k { slots = left_by layout marks.stray (is_public v) k.slots }) (set_mem c (store_bytes c.mem size a x))
+            (set_mem d (store_bytes d.mem size a y))
+      loose-alike k marks c d a size x y v alike agree marked fine can = record {
+        values = alike.values;
+        vectors = alike.vectors;
+        highs = alike.highs;
+        flags = alike.flags;
+        uncarried = alike.uncarried;
+        exact = alike.exact;
+        slots =
+          left-kept marks.stray (is_public v) c.mem d.mem a size x y k.slots alike.slots
+            (λ is. same_of base low outer layout v x y is agree) λ offset below. (marked offset below).0;
+        shared = λ place is_shared.
+          by_order place a
+            (λ before.
+              store_bytes_outside c.mem size a x place (inl before)
+              ∙ alike.shared place is_shared
+              ∙ sym (store_bytes_outside d.mem size a y place (inl before)))
+            λ from.
+              by_order place (a + size)
+                (λ within.
+                  let e : a + (place - a) ≡ place = omega in
+                  subst (λ p. store_bytes c.mem size a x p ≡ store_bytes d.mem size a y p) e
+                    (written-same (place - a) omega (rw e is_shared)))
+                λ beyond.
+                  store_bytes_outside c.mem size a x place (inr beyond)
+                  ∙ alike.shared place is_shared
+                  ∙ sym (store_bytes_outside d.mem size a y place (inr beyond));
+        rights = alike.rights;
+      }
+        where
+          written-same : (offset : ℕ)
+              → offset < size
+              → Shared (a + offset)
+              → store_bytes c.mem size a x (a + offset) ≡ store_bytes d.mem size a y (a + offset)
+          written-same offset below is_shared = go marks.guarded layout.frozen (is_public v) refl refl refl fine
+            where
+              go : (guarded frozen known : Bool)
+                  → guarded ≡ marks.guarded
+                  → frozen ≡ layout.frozen
+                  → known ≡ is_public v
+                  → (guarded || (frozen || known)) ≡ true
+                  → store_bytes c.mem size a x (a + offset) ≡ store_bytes d.mem size a y (a + offset)
+              go true _ _ is _ _ _ = absurd ((marked offset below).1 (sym is) is_shared)
+              go false true _ _ is _ _ =
+                  let writable : can_write (c.perm (a + offset)) ≡ true =
+                    passes _ (allowed_at can_write c.perm size a (passing _ can) offset below) in
+                  let fixed : can_write (permissions (a + offset)) ≡ false = is_frozen (sym is) _ is_shared in
+                  let same : c.perm ≡ permissions = alike.rights.0 in
+                  absurd (true-false (sym writable ∙ ap (λ p. can_write (p (a + offset))) same ∙ fixed))
+              go false false true _ _ is _ =
+                  store_bytes_inside c.mem size a x offset below
+                  ∙ ap (λ i. i / 256 ^ offset % 256) (same_of base low outer layout v x y (sym is) agree)
+                  ∙ sym (store_bytes_inside d.mem size a y offset below)
+              go false false false _ _ _ never = grind_qf
+
+      -- Any store that the checker accepts.
+      pub store-alike : (k k' : Known) (marks : Marks) (c d c' d' : Core) (place v : Value) (a b size x y : ℕ)
+          → Same k c d
+          → Agrees base low outer layout place a b
+          → Agrees base low outer layout v x y
+          → ((offset : ℕ) → offset < size
+            → StaysIn base low Shared layout marks.stray (a + offset)
+              × (marks.guarded ≡ true → ¬ Shared (a + offset)))
+          → stored layout k marks place size v ≡ some k'
+          → store c size a x ≡ some c'
+          → store d size b y ≡ some d'
+          → Same k' c' d'
+      store-alike _ _ _ _ _ _ _ secret _ _ _ _ _ _ _ _ _ _ never _ _ = grind_qf
+      store-alike _ _ _ _ _ _ _ (saved _) _ _ _ _ _ _ _ _ _ _ never _ _ = grind_qf
+      store-alike k k' marks c d c' d' (frame at) v a b size x y alike (p, q, _) agree _ is left right =
+          let (fits, e) = found_if (leb (at + size) layout.span) _ k' is in
+          let inside : at + size ≤ layout.span = grind_qf in
+          rw (← e, ← found_value _ _ _ left, ← found_value _ _ _ right, p, q) (record {
+            values = alike.values;
+            vectors = alike.vectors;
+            highs = alike.highs;
+            flags = alike.flags;
+            uncarried = alike.uncarried;
+            exact = alike.exact;
+            slots = put-kept c.mem d.mem at size x y v k.slots alike.slots agree inside;
+            shared = λ other is_shared.
+              let apart = off_stack other is_shared in
+              store_bytes_outside c.mem size (low + at) x other (off at size other inside apart)
+              ∙ alike.shared other is_shared
+              ∙ sym (store_bytes_outside d.mem size (low + at) y other (off at size other inside apart));
+            rights = alike.rights;
+          })
+        where
+          off : (at size other : ℕ)
+              → at + size ≤ layout.span
+              → Elsewhere base low Shared layout other
+              → (other < low + at) ⊎ (low + at + size ≤ other)
+          off at size other inside (inl lower) = inl omega
+          off at size other inside (inr upper) = inr omega
+      store-alike k k' marks c d c' d' public v a b size x y alike same agree marked is left right =
+          let (fine, e) = found_if (shares_nothing layout marks v) _ k' is in
+          let (can, l) = found_if _ _ c' left in
+          rw (← e, ← l, ← found_value _ _ _ right, ← same)
+            (loose-alike k marks c d a size x y v alike agree marked fine can)
+      store-alike k k' marks c d c' d' home v a b size x y alike (same, _, _) agree marked is left right =
+          let (fine, e) = found_if (shares_nothing layout marks v) _ k' is in
+          let (can, l) = found_if _ _ c' left in
+          rw (← e, ← l, ← found_value _ _ _ right, ← same)
+            (loose-alike k marks c d a size x y v alike agree marked fine can)
+      store-alike k k' marks c d c' d' (kept _) v a b size x y alike (same, _) agree marked is left right =
+          let (fine, e) = found_if (shares_nothing layout marks v) _ k' is in
+          let (can, l) = found_if _ _ c' left in
+          rw (← e, ← l, ← found_value _ _ _ right, ← same)
+            (loose-alike k marks c d a size x y v alike agree marked fine can)
+      store-alike k k' marks c d c' d' (beyond _ _) v a b size x y alike (same, _) agree marked is left right =
+          let (fine, e) = found_if (shares_nothing layout marks v) _ k' is in
+          let (can, l) = found_if _ _ c' left in
+          rw (← e, ← l, ← found_value _ _ _ right, ← same)
+            (loose-alike k marks c d a size x y v alike agree marked fine can)
+      store-alike k k' marks c d c' d' (code j) v a b size x y alike place agree marked is left right =
+          let (fine, e) = found_if (shares_nothing layout marks v) _ k' is in
+          let (can, l) = found_if _ _ c' left in
+          rw (← e, ← l, ← found_value _ _ _ right, ← same_of base low outer layout (code j) a b refl place)
+            (loose-alike k marks c d a size x y v alike agree marked fine can)
+      store-alike k k' marks c d c' d' (number j) v a b size x y alike place agree marked is left right =
+          let (fine, e) = found_if (shares_nothing layout marks v) _ k' is in
+          let (can, l) = found_if _ _ c' left in
+          rw (← e, ← l, ← found_value _ _ _ right, ← same_of base low outer layout (number j) a b refl place)
+            (loose-alike k marks c d a size x y v alike agree marked fine can)
+
+      -- ## Every result
+
+      -- `v` is known of each pair of results.
+      abbrev pub AllAre : Value → (xs ys : List ℕ) → Type 0
+      AllAre v (x ∷ xs) (y ∷ ys) = Agrees base low outer layout v x y × AllAre v xs ys
+      AllAre _ _ _ = Unit {0}
+
+      pub all-are : (xs ys : List ℕ) → xs ≡ ys → AllAre public xs ys
+      all-are [] _ _ = tt
+      all-are (_ ∷ _) [] _ = tt
+      all-are (x ∷ xs) (y ∷ ys) same =
+          (ap (λ l. get_or l 0 0) same, all-are xs ys (ap (λ (l : List ℕ). tail_of l) same))
+        where
+          tail_of : List ℕ → List ℕ
+          tail_of [] = []
+          tail_of (_ ∷ rest) = rest
+
+      pub nothing-known : (xs ys : List ℕ) → AllAre secret xs ys
+      nothing-known [] _ = tt
+      nothing-known (_ ∷ _) [] = tt
+      nothing-known (_ ∷ xs) (_ ∷ ys) = (tt, nothing-known xs ys)
+
+      mod _ (marks : Marks) (before : Known) (c0 d0 : Core) (start : Same before c0 d0) (v : Value) where
+        pub written-alike : (writes : List Dst) (k k' : Known) (c d c' d' : Core) (xs ys : List ℕ)
+            → Same k c d
+            → AllAre v xs ys
+            → WritesAsMarked base low Shared layout marks c0 d0 writes
+            → written layout before k marks writes v ≡ some k'
+            → write_all c0.gpr writes xs c ≡ some c'
+            → write_all d0.gpr writes ys d ≡ some d'
+            → Same k' c' d'
+        written-alike [] k k' c d c' d' xs ys alike _ _ is left right =
+            rw (← some-injective _ _ is, ← some-injective _ _ left, ← some-injective _ _ right) alike
+        written-alike (_ ∷ _) k k' c d c' d' [] ys _ _ _ _ never _ = grind_qf
+        written-alike (_ ∷ _) k k' c d c' d' (_ ∷ _) [] _ _ _ _ _ never = grind_qf
+        written-alike (to_gpr r ∷ rest) k k' c d c' d' (x ∷ xs) (y ∷ ys) alike (now, later) (_, marked) is left right =
+            written-alike rest _ k' (set_gpr c r x) (set_gpr d r y) c' d' xs ys
+              (set_gpr-alike k c d r x y v alike now) later marked is left right
+        written-alike (to_vec r ∷ rest) k k' c d c' d' (x ∷ xs) (y ∷ ys) alike (now, later) (_, marked) is left right =
+            written-alike rest _ k' (set_vec c r x) (set_vec d r y) c' d' xs ys
+              (set_vec-alike k c d r x y (is_public v) alike λ known. same_of base low outer layout v x y known now) later
+              marked is left right
+        written-alike (to_whole r ∷ rest) k k' c d c' d' (x ∷ xs) (y ∷ ys) alike (now, later) (_, marked) is left right =
+            written-alike rest _ k' (set_whole c r x) (set_whole d r y) c' d' xs ys
+              (set_whole-alike k c d r x y (is_public v) alike λ known. same_of base low outer layout v x y known now) later
+              marked is left right
+        written-alike (to_mem m size ∷ rest) k k' c d c' d' (x ∷ xs) (y ∷ ys) alike (now, later) (here, marked) is left right =
+            by_bind (stored layout k marks (locate layout before m) size v) _ is λ k1 stores is.
+              by_bind (store c size (address c0.gpr m) x) _ left λ c1 to_c left.
+                by_bind (store d size (address d0.gpr m) y) _ right λ d1 to_d right.
+                  written-alike rest k1 k' c1 d1 c' d' xs ys
+                    (store-alike k k1 marks c d c1 d1 (locate layout before m) v _ _ size x y alike
+                      (locate-agrees base low outer layout room Shared permissions before c0 d0 start m) now here stores to_c to_d)
+                    later marked is left right
+        written-alike (to_mask _ ∷ _) _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) _ _ _ never _ _ = grind_qf
+        written-alike (to_counted _ _ ∷ _) _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) _ _ _ never _ _ = grind_qf
+        written-alike (to_spread _ ∷ _) _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) _ _ _ never _ _ = grind_qf

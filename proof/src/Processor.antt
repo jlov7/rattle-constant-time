@@ -1,0 +1,231 @@
+-- What two calls that look the same mean for the processor. This uses Rattle's proof as it is: whenever `exec` has a
+-- result, the processor may run the instruction, and wherever it goes then, `exec` says where.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌%◌, ◌^◌
+from Timing.Checker use Certificate, check
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.LinesCheck use are_real
+from Timing.Ordinary use IsVersion3
+from Timing.Pointed use OffStack, Reach, all_pointed, reached_by, vouched-for
+from Timing.Statement use Comparable, Elsewhere, Vouched
+from Timing.Text use Text, spelled
+from Timing.There use HasLines
+from Timing.Together use Careful, are_inside, same-to-a-watcher
+from Timing.Watched use Code, Line, Watched, goes_on, goes_to, line_at, runs, shows, watched, watched_line
+from Timing.Addresses use addresses, quiet-shows, skips
+from Timing.Lines use HasText, lines-are-there
+from Rattle.parts.specs.Lemmas.Valid use valid
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Inst, Op-Type as Op
+from Rattle.x64_performs.specs.Lemmas.Performs use view
+from Rattle.x64_theory.specs.Lemmas.Left use exec-Left
+from Rattle.x86_processor.specs.Instruction use Host, Registers, Step
+from Rattle.x86_processor.specs.Internal.Permissions use permissions
+from Rattle.x86_processor.specs.Internal.Showing use Shows
+from Rattle.x86_processor.specs.Lemmas.Execute use core_of, executes, shows_its_core
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Memory use can_write
+from RattleLemmas.Processor use at
+from X86.Base.Bits use toNat
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The first list is where the second begins.
+abbrev pub Begins : (short long : List ℕ) → Type 0
+Begins [] _ = Unit {0}
+Begins (_ ∷ _) [] = ⊥
+Begins (a ∷ short) (b ∷ long) = (a ≡ b) × Begins short long
+
+-- If the watch goes on to the last step, it has an address for each.
+pub one-for-each : (steady : Op → Bool) (code : Code) (base count : ℕ) (s : State)
+    → (watched steady code base count s).end ≡ goes_on
+    → length (addresses (watched steady code base count s).events) ≡ count
+one-for-each _ _ _ zero _ _ = refl
+one-for-each steady code base (suc n) s lasts = by_line (one-for-each steady code base n) (line_at code base s.pc) lasts
+  where
+    by_line : ((t : State) → (watched steady code base n t).end ≡ goes_on → length (addresses (watched steady code base n t).events) ≡ n)
+        → (line : Option Line)
+        → (watched_line steady code base (watched steady code base n) line s).end ≡ goes_on
+        → length (addresses (watched_line steady code base (watched steady code base n) line s).events) ≡ suc n
+    by_line _ none never = grind_qf
+    by_line go_on (some line) lasts = by_exec (exec line.inst (base + line.next) s.core) lasts
+      where
+        by_exec : (found : Option State)
+            → (goes_to steady code base (watched steady code base n) found).end ≡ goes_on
+            → suc (length (addresses (shows s.core steady line.inst ++ (goes_to steady code base (watched steady code base n) found).events)))
+              ≡ suc n
+        by_exec none never = grind_qf
+        by_exec (some t) lasts =
+            ap suc
+              (ap length (skips (shows s.core steady line.inst) _ (quiet-shows s.core steady line.inst)) ∙ go_on t lasts)
+
+never_runs : (next : ℕ) (c : Core) (after : State) → exec Inst.Ud2 next c ≡ some after → ⊥
+unfolding exec
+never_runs _ _ _ never = grind_qf
+
+mod _ (machine : Host) (image : Image) (readable writable : ℕ → Bool) where
+  -- What the processor does in so many steps of one thread that runs alone, with these rights to memory.
+  pub data Steps : (count : ℕ) → (first last : Cpu Registers) → Type 0 where
+    stays : {cpu : Cpu Registers} → Steps 0 cpu cpu
+    steps : {count : ℕ} {cpu later last : Cpu Registers}
+        → Step machine image (plain readable writable) cpu later
+        → Steps count later last
+        → Steps (suc count) cpu last
+
+  -- The addresses of the instructions that it comes to.
+  abbrev pub went : {count : ℕ} {first last : Cpu Registers} → Steps count first last → List ℕ
+  went (stays {cpu}) = [ toNat cpu.registers.rip ]
+  went (steps {cpu} _ rest) = toNat cpu.registers.rip ∷ went rest
+
+  -- The state of `exec` that stands for the processor: its own registers, flags and memory, and those rights.
+  abbrev pub state_of : Cpu Registers → State
+  state_of cpu = at (toNat cpu.registers.rip) (record (core_of cpu) { perm = permissions image (plain readable writable) })
+
+  mod _ (steady : Op → Bool) (code : Code) (base : ℕ) (has_lines : HasLines machine image code base) where
+    -- What a watcher sees of `exec` is where the processor goes, as far as the watch lasts.
+    shadows : (count : ℕ) {first last : Cpu Registers} (it : Steps count first last) (s : State)
+        → Shows machine view s.core s.pc first
+        → s.core.perm ≡ permissions image (plain readable writable)
+        → Begins (addresses (watched steady code base count s).events) (went it)
+    shadows zero _ _ _ _ = tt
+    shadows (suc n) (steps {cpu} {later} step rest) s shown rights =
+        by_line (shadows n rest) (line_at code base s.pc) refl
+      where
+        Later : Type 0
+        Later =
+            (t : State) → Shows machine view t.core t.pc later → t.core.perm ≡ permissions image (plain readable writable)
+            → Begins (addresses (watched steady code base n t).events) (went rest)
+        by_line : Later → (line : Option Line) → line_at code base s.pc ≡ line
+            → Begins (addresses (watched_line steady code base (watched steady code base n) line s).events)
+              (toNat cpu.registers.rip ∷ went rest)
+        by_line _ none _ = (sym shown.rip, tt)
+        by_line go_on (some line) at_line = by_exec (exec line.inst (base + line.next) s.core) refl
+          where
+            by_exec : (found : Option State) → exec line.inst (base + line.next) s.core ≡ found
+                → Begins
+                  (addresses (runs s.pc ∷ (shows s.core steady line.inst ++ (goes_to steady code base (watched steady code base n) found).events)))
+                  (toNat cpu.registers.rip ∷ went rest)
+            by_exec none _ =
+                (sym shown.rip,
+                  subst (λ l. Begins l (went rest))
+                    (sym (skips (shows s.core steady line.inst) [] (quiet-shows s.core steady line.inst))) tt)
+            by_exec (some after) ran =
+                let here = (has_lines s.pc line at_line).is_usual (λ is. never_runs _ _ _ (subst (λ i. exec i (base + line.next) s.core ≡ some after) is ran)) in
+                let own = record s.core { perm = permissions image (plain readable writable) } in
+                let ran_so : exec line.inst (base + line.next) own ≡ some after =
+                  subst (λ perm. exec line.inst (base + line.next) (record s.core { perm = perm }) ≡ some after) rights ran in
+                let shows_later = (executes (plain readable writable) here shown tt ran_so).1 later step in
+                let kept =
+                  (exec-Left line.inst (base + line.next) s.core after (valid line.inst here.encodes.1.fit here.encodes.1.real) ran).perm in
+                (sym shown.rip,
+                  subst (λ l. Begins l (went rest))
+                    (sym (skips (shows s.core steady line.inst) _ (quiet-shows s.core steady line.inst)))
+                    (go_on after shows_later (kept ∙ rights)))
+
+  -- ## Two calls
+
+  -- Two calls of a function, on a processor and with a file that are as they should be. The first five tests are computed.
+  -- The compiler's proof isn't needed for any of this, and nothing is assumed about faults.
+  --
+  -- A watcher sees the same of both. What it sees are the addresses that each processor goes through, one for each step, but
+  -- only up to where the run leaves the code or `exec` has no result. That is as far in both. `one-for-each` says when it is
+  -- every step. With rights that leave out what the function needs, `exec` soon has no result. Then this says little, and the
+  -- model lets the processor go anywhere.
+  pub real-calls-look-the-same : (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) (text : Text)
+      → Careful steady
+      → check steady code it ≡ true
+      → flags_settled labels code it ≡ true
+      → are_inside it.main.layout code ≡ true
+      → are_real it.main.layout.size code ≡ true
+      → spelled text code ≡ true
+      → IsVersion3 machine
+      → (base low : ℕ) (Shared : ℕ → Type 0)
+      → HasText image base text
+      → base + it.main.layout.size < 2 ^ 47
+      → low + it.main.layout.span < 2 ^ 64
+      → (it.main.layout.aligned ≡ true → low % 64 ≡ 0)
+      → ((a : ℕ) → Shared a →
+        Elsewhere base low Shared it.main.layout a
+        × (it.main.layout.frozen ≡ true → can_write (permissions image (plain readable writable) a) ≡ false))
+      → (one other : Cpu Registers)
+      → Comparable base low Shared it.main.layout code it.main.start it.main.parameters it.main.arguments (state_of one) (state_of other)
+      → (count : ℕ)
+      → Vouched steady base Shared code it count (record { part = 0; low = low; name = it.main.entry; waiting = [] })
+        (state_of one) (state_of other)
+      → {end_one end_other : Cpu Registers}
+      → (goes_one : Steps count one end_one) (goes_other : Steps count other end_other)
+      → let seen = watched steady code base count (state_of one) in
+        (seen ≡ watched steady code base count (state_of other))
+        × Begins (addresses seen.events) (went goes_one)
+        × Begins (addresses seen.events) (went goes_other)
+  real-calls-look-the-same steady code it labels text careful checked settled inside real spells version base low Shared loaded room fits
+        aligned shared one other same count vouched goes_one goes_other =
+      let lines = lines-are-there machine image base it.main.layout.size text code version loaded spells real room in
+      let alike =
+        same-to-a-watcher steady code it labels careful checked settled inside base low Shared (state_of one) (state_of other) room
+          (record {
+            room = fits;
+            code_room = omega room;
+            off_stack = λ a is. (shared a is).0;
+            frozen = λ holds a is. (shared a is).1 holds;
+            aligned = aligned;
+          })
+          same count vouched in
+      let shown = λ (cpu : Cpu Registers). shows_so cpu in
+      (alike, shadows steady code base lines count goes_one (state_of one) (shown one) refl,
+        subst (λ (w : Watched). Begins (addresses w.events) (went goes_other)) (sym alike)
+          (shadows steady code base lines count goes_other (state_of other) (shown other) refl))
+    where
+      shows_so : (cpu : Cpu Registers) → Shows machine view (state_of cpu).core (state_of cpu).pc cpu
+      shows_so cpu =
+          let shows = shows_its_core machine cpu in
+          record {
+            rip = shows.rip; gpr = shows.gpr; flags = shows.flags; vec = shows.vec; mask = shows.mask; bytes = shows.bytes;
+          }
+
+  -- The same, if all that the certificate claims is of stores through parameters, also in the functions that it calls. Then what
+  -- is asked is that the first function's point off its own part of the stack.
+  pub real-calls-with-pointers : (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) (text : Text) (reach : Reach)
+      → Careful steady
+      → check steady code it ≡ true
+      → flags_settled labels code it ≡ true
+      → are_inside it.main.layout code ≡ true
+      → are_real it.main.layout.size code ≡ true
+      → spelled text code ≡ true
+      → all_pointed steady it reach code ≡ true
+      → IsVersion3 machine
+      → (base low : ℕ) (Shared : ℕ → Type 0)
+      → HasText image base text
+      → base + it.main.layout.size < 2 ^ 47
+      → low + it.main.layout.span < 2 ^ 64
+      → (it.main.layout.aligned ≡ true → low % 64 ≡ 0)
+      → ((a : ℕ) → Shared a →
+        Elsewhere base low Shared it.main.layout a
+        × (it.main.layout.frozen ≡ true → can_write (permissions image (plain readable writable) a) ≡ false))
+      → (one other : Cpu Registers)
+      → Comparable base low Shared it.main.layout code it.main.start it.main.parameters it.main.arguments (state_of one) (state_of other)
+      → OffStack base low Shared it.main.layout (state_of one).core.gpr (reached_by reach 0)
+      → (count : ℕ) {end_one end_other : Cpu Registers}
+      → (goes_one : Steps count one end_one) (goes_other : Steps count other end_other)
+      → let seen = watched steady code base count (state_of one) in
+        (seen ≡ watched steady code base count (state_of other))
+        × Begins (addresses seen.events) (went goes_one)
+        × Begins (addresses seen.events) (went goes_other)
+  real-calls-with-pointers steady code it labels text reach careful checked settled inside real spells pointed version base low Shared
+        loaded room fits aligned shared one other same off count goes_one goes_other =
+      real-calls-look-the-same steady code it labels text careful checked settled inside real spells version base low Shared loaded room
+        fits aligned shared one other same count
+        (vouched-for steady code it reach checked pointed base low Shared (state_of one) (state_of other)
+          (record {
+            room = fits;
+            code_room = omega room;
+            off_stack = λ a is. (shared a is).0;
+            frozen = λ holds a is. (shared a is).1 holds;
+            aligned = aligned;
+          })
+          same off count)
+        goes_one goes_other

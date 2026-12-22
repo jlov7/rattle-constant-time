@@ -1,0 +1,569 @@
+-- One instruction, in two runs that agree on what is known: both go to the same place, and a watcher sees the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Known use
+    Ahead, Known, Layout, Marks, Popped, Value, after_op, after_sync, aim, all_sixteen, asks_carry, branches, code, each_at,
+    follow, frame, goes_to, gone_home, is_nil, home, is_public, keep_highs, may_branch, beyond, kept, number, popped, public, pushed, returned, saved, secret,
+    value_of
+from Timing.Reading use in_slots-agrees
+from Timing.Relation use Agrees, Alike, Entered, both, found_value, same_of
+from Timing.Statement use AsMarked, Elsewhere, JumpsTo, OneOf
+from Timing.Steps use op-step, sync-step
+from Timing.Watched use reads, shows, writes
+from Timing.Writing use found_if, set_gpr-alike, store-alike
+from Rattle.machine.specs.Sizes use width
+from Rattle.machine.types use Reg, Width
+from Rattle.x64.specs.Exec use goto, pop, push, synced
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use Flags, without
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use distance
+from Rattle.x64.specs.State use Core, State, address, rsp
+unfoldable from Rattle.x64.specs.Values use holds
+from Rattle.x64.types use Coding, Cond, Inst, Mem-Type as Mem, Op-Type as Op, Rel, SyncOp
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLanguage.Options use only_if, ◌>>=◌
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use Permission, can_write
+from RattleLemmas.Processor use at, load, set_gpr, set_high
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Proofs.Tests use cond_of_true
+from RattleLemmas.Widths use bytes
+from RattleLemmas.Words use displace
+from X86.State.Control use Flag
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A condition that doesn't ask for the carry flag.
+without_carry : (cc : Cond) → not (asks_carry cc) ≡ true → (f : Flags)
+    → holds cc f ≡ holds cc (without Flag.cf f)
+unfolding holds
+without_carry Cond.B never _ = grind_qf
+without_carry Cond.Ae never _ = grind_qf
+without_carry Cond.Be never _ = grind_qf
+without_carry Cond.A never _ = grind_qf
+without_carry _ _ _ = refl
+
+false-true : false ≡ true → ⊥
+false-true never = grind_qf
+
+abbrev count : List Bool → ℕ
+count [] = zero
+count (_ ∷ rest) = suc (count rest)
+
+listed_below : (list : List Bool) (r : ℕ) → get_or list r false ≡ true → r < count list
+listed_below [] _ never = grind_qf
+listed_below (_ ∷ _) zero _ = omega
+listed_below (_ ∷ rest) (suc r) is = let h = listed_below rest r is in omega
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.span < 2 ^ 64) (code_room : base + layout.size < 2 ^ 64)
+    (aligned : layout.aligned ≡ true → low % 64 ≡ 0)
+    (Shared : ℕ → Type 0) (permissions : ℕ → Permission)
+    (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a)
+    (is_frozen : layout.frozen ≡ true → (a : ℕ) → Shared a → can_write (permissions a) ≡ false) where
+  abbrev Same : Known → (c d : Core) → Type 0
+  Same = Alike base low outer layout Shared permissions
+
+  -- Both runs are at this place, and agree on what is known there.
+  abbrev pub Reaches : (there : Ahead) → (s t : State) → Type 0
+  Reaches there s t = (s.pc ≡ base + there.pc) × (t.pc ≡ base + there.pc) × Same there.known s.core t.core
+
+  abbrev pub ReachesOne : List Ahead → (s t : State) → Type 0
+  ReachesOne [] _ _ = ⊥
+  ReachesOne (there ∷ rest) s t = Reaches there s t ⊎ ReachesOne rest s t
+
+  -- Or both have returned to where the function was called from, in the state that is known then.
+  pub record Returns (k : Known) (there : List Ahead) (s t : State) : Type 0 where
+    pub nowhere : there ≡ []
+    pub same_place : s.pc ≡ t.pc
+    pub away : outer.away s.pc
+    pub known : Known
+    pub at_home : gone_home layout k ≡ some known
+    pub alike : Same known s.core t.core
+
+  abbrev pub Lands : Known → List Ahead → (s t : State) → Type 0
+  Lands k there s t = ReachesOne there s t ⊎ Returns k there s t
+
+  -- ## Where a jump goes
+
+  aimed : (next pc : ℕ) (z : ℤ) → aim layout next z ≡ some pc → displace (base + next) z ≡ base + pc
+  aimed next pc (pos n) is =
+      let (fits, e) = found_if (leb (next + n) layout.size) _ pc is in
+      let fits : next + n ≤ layout.size = grind_qf in
+      rw (← e) omega
+  aimed next pc (negsuc n) is =
+      let (fits, e) = found_if (leb (suc n) next && leb next layout.size) _ pc is in
+      let (left, right) = both (leb (suc n) next) _ fits in
+      let left : suc n ≤ next = grind_qf in
+      let right : next ≤ layout.size = grind_qf in
+      rw (← e) omega
+
+  gone : (place : ℕ) (c : Core) (s : State) → goto place c ≡ some s → s ≡ at place c
+  gone place c s is = sym (found_value (ltb place (2 ^ 47)) _ s is)
+
+  -- ## The stack
+
+  abbrev no_marks : Marks
+  no_marks = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = none }
+
+  mod _ (k : Known) (c d : Core) (alike : Same k c d) where
+    -- The stack pointer, if it is known.
+    same_top : (top : Value) → value_of layout k rsp ≡ top → is_public top ≡ true → c.gpr rsp ≡ d.gpr rsp
+    same_top top is known =
+        same_of base low outer layout top _ _ known (subst (λ v. Agrees base low outer layout v _ _) is (alike.values rsp))
+
+    push-alike : (top v : Value) (x y : ℕ) (k' : Known) (c' d' : Core)
+        → value_of layout k rsp ≡ top
+        → Agrees base low outer layout v x y
+        → pushed layout top v k ≡ some k'
+        → push c x ≡ some c'
+        → push d y ≡ some d'
+        → Same k' c' d'
+    push-alike (frame top) v x y k' c' d' known agree is left right =
+        let (fits, e) = found_if (leb 8 top && leb top layout.span) _ k' is in
+        let (enough, below) = both (leb 8 top) _ fits in
+        let enough : 8 ≤ top = grind_qf in
+        let below : top ≤ layout.span = grind_qf in
+        let (p, q, _) = subst (λ w. Agrees base low outer layout w (c.gpr rsp) (d.gpr rsp)) known (alike.values rsp) in
+        let l : (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 ≡ low + (top - 8) = rw p omega in
+        let r : (d.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 ≡ low + (top - 8) = rw q omega in
+        let there : Agrees base low outer layout (frame (top - 8)) _ _ = (l, r, omega) in
+        store-alike base low outer layout Shared permissions room off_stack is_frozen _ k' no_marks
+          (set_gpr c rsp _) (set_gpr d rsp _) c' d' (frame (top - 8)) v _ _ 8 x y
+          (set_gpr-alike base low outer layout Shared permissions k c d rsp _ _ (frame (top - 8)) alike there) there agree
+          (λ _ _. (tt, λ never. absurd (false-true never)))
+          (cond_of_true (leb (top - 8 + 8) layout.span) _ _ (within omega) ∙ ap some e) left right
+      where
+        within : {a b : ℕ} → a ≤ b → leb a b ≡ true
+        within h = grind_qf
+    push-alike secret _ _ _ _ _ _ _ _ never _ _ = grind_qf
+    push-alike public _ _ _ _ _ _ _ _ never _ _ = grind_qf
+    push-alike home _ _ _ _ _ _ _ _ never _ _ = grind_qf
+    push-alike (saved _) _ _ _ _ _ _ _ _ never _ _ = grind_qf
+    push-alike (kept _) _ _ _ _ _ _ _ _ never _ _ = grind_qf
+    push-alike (beyond _ _) _ _ _ _ _ _ _ _ never _ _ = grind_qf
+    push-alike (code _) _ _ _ _ _ _ _ _ never _ _ = grind_qf
+    push-alike (number _) _ _ _ _ _ _ _ _ never _ _ = grind_qf
+
+    pop-alike : (top : Value) (p : Popped) (one other : ℕ × Core)
+        → value_of layout k rsp ≡ top
+        → popped layout top k ≡ some p
+        → pop c ≡ some one
+        → pop d ≡ some other
+        → Agrees base low outer layout p.value one.0 other.0 × Same p.known one.1 other.1
+    pop-alike (frame top) p one other known is left right =
+        by_bind (load c 8 (c.gpr rsp)) _ left λ x at_x left.
+          by_bind (load d 8 (d.gpr rsp)) _ right λ y at_y right.
+            let (fits, e) = found_if (leb (top + 8) layout.span) _ p is in
+            let fits : top + 8 ≤ layout.span = grind_qf in
+            let (l, r, _) = subst (λ w. Agrees base low outer layout w (c.gpr rsp) (d.gpr rsp)) known (alike.values rsp) in
+            rw (← e, ← some-injective _ _ left, ← some-injective _ _ right, ← found_value _ _ _ at_x,
+                ← found_value _ _ _ at_y)
+              (rw (l, r) (in_slots-agrees base low outer layout c.mem d.mem k.slots top 8 alike.slots),
+                set_gpr-alike base low outer layout Shared permissions k c d rsp _ _ (frame (top + 8)) alike
+                  (rw l omega, rw r omega, fits))
+    pop-alike secret _ _ _ _ never _ _ = grind_qf
+    pop-alike public _ _ _ _ never _ _ = grind_qf
+    pop-alike home _ _ _ _ never _ _ = grind_qf
+    pop-alike (saved _) _ _ _ _ never _ _ = grind_qf
+    pop-alike (kept _) _ _ _ _ never _ _ = grind_qf
+    pop-alike (beyond _ _) _ _ _ _ never _ _ = grind_qf
+    pop-alike (code _) _ _ _ _ never _ _ = grind_qf
+    pop-alike (number _) _ _ _ _ never _ _ = grind_qf
+
+    -- ## What a watcher sees
+
+    abbrev Shows : (steady : Op → Bool) → Inst → Type 0
+    Shows steady inst = shows c steady inst ≡ shows d steady inst
+
+    top_known : (top v : Value) (k' : Known) → pushed layout top v k ≡ some k' → is_public top ≡ true
+    top_known (frame _) _ _ _ = refl
+    top_known secret _ _ never = grind_qf
+    top_known public _ _ never = grind_qf
+    top_known home _ _ never = grind_qf
+    top_known (saved _) _ _ never = grind_qf
+    top_known (kept _) _ _ never = grind_qf
+    top_known (beyond _ _) _ _ never = grind_qf
+    top_known (code _) _ _ never = grind_qf
+    top_known (number _) _ _ never = grind_qf
+
+    pop_known : (top : Value) (p : Popped) → popped layout top k ≡ some p → is_public top ≡ true
+    pop_known (frame _) _ _ = refl
+    pop_known secret _ never = grind_qf
+    pop_known public _ never = grind_qf
+    pop_known home _ never = grind_qf
+    pop_known (saved _) _ never = grind_qf
+    pop_known (kept _) _ never = grind_qf
+    pop_known (beyond _ _) _ never = grind_qf
+    pop_known (code _) _ never = grind_qf
+    pop_known (number _) _ never = grind_qf
+
+    pushes-same : (top : Value) → value_of layout k rsp ≡ top → is_public top ≡ true
+        → [ writes ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) 8 ] ≡ [ writes ((d.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) 8 ]
+    pushes-same top is known = ap (λ a. [ writes ((a + (2 ^ 64 - 8)) % 2 ^ 64) 8 ]) (same_top top is known)
+
+    pops-same : (top : Value) → value_of layout k rsp ≡ top → is_public top ≡ true
+        → [ reads (c.gpr rsp) 8 ] ≡ [ reads (d.gpr rsp) 8 ]
+    pops-same top is known = ap (λ a. [ reads a 8 ]) (same_top top is known)
+
+    -- What a `ret` shows.
+    returns-same : (there : List Ahead)
+        → (popped layout (value_of layout k rsp) k >>= λ p. returned layout p.value p.known) ≡ some there
+        → [ reads (c.gpr rsp) 8 ] ≡ [ reads (d.gpr rsp) 8 ]
+    returns-same there is =
+        by_bind (popped layout (value_of layout k rsp) k) _ is λ p at_p _. pops-same _ refl (pop_known _ p at_p)
+
+    abbrev Goes : List Ahead → Option State → Option State → Type 0
+    Goes there one other = (s t : State) → one ≡ some s → other ≡ some t → Lands k there s t
+
+    -- Both go on to the instruction at `pc`.
+    onward : (pc : ℕ) (k' : Known) (there : List Ahead) (c' d' : Core) (s t : State)
+        → goes_to layout (some pc) k' ≡ some there
+        → some (at (base + pc) c') ≡ some s
+        → some (at (base + pc) d') ≡ some t
+        → Same k' c' d'
+        → Lands k there s t
+    onward pc k' there c' d' s t is left right same =
+        rw (← some-injective _ _ is, ← some-injective _ _ left, ← some-injective _ _ right)
+          (inl (inl (refl, refl, same)))
+
+    -- Both jump to a place that the certificate names.
+    jumped : (next : ℕ) (z : ℤ) (k' : Known) (there : List Ahead) (c' d' : Core) (s t : State)
+        → goes_to layout (aim layout next z) k' ≡ some there
+        → goto (displace (base + next) z) c' ≡ some s
+        → goto (displace (base + next) z) d' ≡ some t
+        → Same k' c' d'
+        → Lands k there s t
+    jumped next z k' there c' d' s t is left right same = by_aim (aim layout next z) refl is
+      where
+        by_aim : (it : Option ℕ) → aim layout next z ≡ it → goes_to layout it k' ≡ some there → Lands k there s t
+        by_aim none _ never = grind_qf
+        by_aim (some pc) aim_is is =
+            let e : displace (base + next) z ≡ base + pc = aimed next pc z aim_is in
+            onward pc k' there c' d' s t is
+              (ap some (ap (λ a. at a c') (sym e) ∙ sym (gone _ c' s left)))
+              (ap some (ap (λ a. at a d') (sym e) ∙ sym (gone _ d' t right))) same
+
+    same_way : (steady : Op → Bool) (marks : Marks) (next : ℕ) (cc : Cond) (rel : Rel) (there : List Ahead)
+        → (marks.released ≡ true → holds cc c.flags ≡ holds cc d.flags)
+        → cond (may_branch k cc || marks.released)
+            (aim layout next (distance rel) >>= λ pc.
+              some [ record { pc = pc; known = k }, record { pc = next; known = k } ])
+            none
+          ≡ some there
+        → Goes there (exec (Inst.Jcc cc rel) (base + next) c) (exec (Inst.Jcc cc rel) (base + next) d)
+    unfolding exec
+    same_way steady marks next cc rel there marked is s t left right =
+        let (known, is) = found_test (may_branch k cc || marks.released) _ is in
+        by_bind (aim layout next (distance rel)) _ is λ pc aim_is is.
+          by_bind (holds cc c.flags) _ left λ one at_one left.
+            by_bind (holds cc d.flags) _ right λ other at_other right.
+              let same = goes-same (may_branch k cc) refl marks.released refl known in
+              let e : one ≡ other = some-injective _ _ (sym at_one ∙ same ∙ at_other) in
+              rw (← some-injective _ _ is)
+                (by_taken pc aim_is one left
+                  (subst (λ b. cond b (goto (displace (base + next) (distance rel)) d) (some (at (base + next) d)) ≡ some t)
+                    (sym e) right))
+      where
+        answers-same : (cc : Cond) (all : Bool) → k.flags ≡ all
+            → (all || (not (asks_carry cc) && k.uncarried)) ≡ true
+            → holds cc c.flags ≡ holds cc d.flags
+        answers-same cc true is _ = ap (holds cc) (alike.flags is)
+        answers-same cc false _ known =
+            let (left, right) = both (not (asks_carry cc)) k.uncarried known in
+            without_carry cc left c.flags ∙ ap (holds cc) (alike.uncarried right) ∙ sym (without_carry cc left d.flags)
+        goes-same : (may : Bool) → may_branch k cc ≡ may
+            → (free : Bool) → marks.released ≡ free
+            → (may || free) ≡ true
+            → holds cc c.flags ≡ holds cc d.flags
+        goes-same true is _ _ _ = answers-same cc k.flags refl is
+        goes-same false _ true is _ = marked is
+        goes-same false _ false _ never = grind_qf
+        found_test : (test : Bool) (it : Option (List Ahead)) → cond test it none ≡ some there
+            → (test ≡ true) × (it ≡ some there)
+        found_test true _ is = (refl, is)
+        found_test false _ never = grind_qf
+        by_taken : (pc : ℕ) → aim layout next (distance rel) ≡ some pc → (taken : Bool)
+            → cond taken (goto (displace (base + next) (distance rel)) c) (some (at (base + next) c)) ≡ some s
+            → cond taken (goto (displace (base + next) (distance rel)) d) (some (at (base + next) d)) ≡ some t
+            → Lands k [ record { pc = pc; known = k }, record { pc = next; known = k } ] s t
+        by_taken pc aim_is true left right =
+            let e : displace (base + next) (distance rel) ≡ base + pc = aimed next pc (distance rel) aim_is in
+            rw (gone _ c s left, gone _ d t right) (inl (inl (e, e, alike)))
+        by_taken _ _ false left right =
+            rw (← some-injective _ _ left, ← some-injective _ _ right) (inl (inr (inl (refl, refl, alike))))
+
+    branched : (steady : Op → Bool) (marks : Marks) (next : ℕ) (cc : Cond) (rel : Rel) (there : List Ahead)
+        → (marks.released ≡ true → holds cc c.flags ≡ holds cc d.flags)
+        → follow layout steady marks (Inst.Jcc cc rel) next k ≡ some there
+        → Goes there (exec (Inst.Jcc cc rel) (base + next) c) (exec (Inst.Jcc cc rel) (base + next) d)
+    unfolding exec
+    branched steady marks next cc rel there marked is s t left right = by_decided (k.exact >>= holds cc) refl is
+      where
+        by_same : cond (may_branch k cc || marks.released)
+              (aim layout next (distance rel) >>= λ pc.
+                some [ record { pc = pc; known = k }, record { pc = next; known = k } ])
+              none
+            ≡ some there
+            → Lands k there s t
+        by_same is = same_way steady marks next cc rel there marked is s t left right
+        by_taken : (taken : Bool)
+            → branches layout (some taken) (may_branch k cc || marks.released) (aim layout next (distance rel)) next k ≡ some there
+            → cond taken (goto (displace (base + next) (distance rel)) c) (some (at (base + next) c)) ≡ some s
+            → cond taken (goto (displace (base + next) (distance rel)) d) (some (at (base + next) d)) ≡ some t
+            → Lands k there s t
+        by_taken true is left right = jumped next (distance rel) k there c d s t is left right alike
+        by_taken false is left right = onward next k there c d s t is left right alike
+        by_decided : (decided : Option Bool)
+            → (k.exact >>= holds cc) ≡ decided
+            → branches layout decided (may_branch k cc || marks.released) (aim layout next (distance rel)) next k ≡ some there
+            → Lands k there s t
+        by_decided none _ is = by_same is
+        by_decided (some taken) known is =
+            by_bind k.exact _ known λ f at_f known.
+              let (here, other) = alike.exact f at_f in
+              by_taken taken is
+                (subst (λ o. (o >>= λ b. cond b (goto (displace (base + next) (distance rel)) c) (some (at (base + next) c))) ≡ some s)
+                  (ap (holds cc) here ∙ known) left)
+                (subst (λ o. (o >>= λ b. cond b (goto (displace (base + next) (distance rel)) d) (some (at (base + next) d))) ≡ some t)
+                  (ap (holds cc) other ∙ known) right)
+
+    -- A jump to one of these places, by a register that holds the same in both.
+    jumped_to : (r : Reg) (jumps : Option (List ℕ)) (there : List Ahead)
+        → JumpsTo base low Shared layout jumps (c.gpr r.n)
+        → (jumps >>= λ places. cond (is_public (value_of layout k r.n) && not (is_nil layout places)) (some (each_at layout places k)) none) ≡ some there
+        → Goes there (goto (c.gpr r.n) c) (goto (d.gpr r.n) d)
+    jumped_to r none _ _ never _ _ _ _ = grind_qf
+    jumped_to r (some places) there one_of is s t left right =
+        let (test, e) = found_same (is_public (value_of layout k r.n) && not (is_nil layout places)) _ is in
+        let (known, _) = both (is_public (value_of layout k r.n)) _ test in
+        let same : c.gpr r.n ≡ d.gpr r.n = same_of base low outer layout (value_of layout k r.n) _ _ known (alike.values r.n) in
+        rw (← e, gone _ c s left, gone _ d t right) (inl (to_one places one_of same))
+      where
+        found_same : (test : Bool) (it : List Ahead) → cond test (some it) none ≡ some there → (test ≡ true) × (it ≡ there)
+        found_same true _ is = (refl, some-injective _ _ is)
+        found_same false _ never = grind_qf
+        to_one : (places : List ℕ) → OneOf base low Shared layout places (c.gpr r.n) → c.gpr r.n ≡ d.gpr r.n
+            → ReachesOne (each_at layout places k) (at (c.gpr r.n) c) (at (d.gpr r.n) d)
+        to_one [] none_of _ = absurd none_of
+        to_one (_ ∷ _) (inl here) same = inl (here, sym same ∙ here, alike)
+        to_one (_ ∷ rest) (inr later) same = inr (to_one rest later same)
+
+    called : (steady : Op → Bool) (marks : Marks) (next : ℕ) (z : ℤ) (there : List Ahead)
+        → follow layout steady marks (Inst.Call z) next k ≡ some there
+        → Goes there (exec (Inst.Call z) (base + next) c) (exec (Inst.Call z) (base + next) d)
+    unfolding exec
+    called steady marks next z there is s t left right =
+        let (fits, is) = by_test_none (leb next layout.size) _ is in
+        let fits : next ≤ layout.size = grind_qf in
+        by_bind (pushed layout (value_of layout k rsp) (code next) k) _ is λ k' at_k is.
+          by_bind (push c (base + next)) _ left λ c' at_c left.
+            by_bind (push d (base + next)) _ right λ d' at_d right.
+              jumped next z k' there c' d' s t is left right
+                (push-alike _ (code next) _ _ k' c' d' refl (refl, refl, omega) at_k at_c at_d)
+      where
+        by_test_none : (test : Bool) (it : Option (List Ahead)) → cond test it none ≡ some there
+            → (test ≡ true) × (it ≡ some there)
+        by_test_none true _ is = (refl, is)
+        by_test_none false _ never = grind_qf
+
+    came_back : (steady : Op → Bool) (marks : Marks) (next : ℕ) (there : List Ahead)
+        → follow layout steady marks Inst.Ret next k ≡ some there
+        → Goes there (exec Inst.Ret (base + next) c) (exec Inst.Ret (base + next) d)
+    unfolding exec
+    came_back steady marks next there is s t left right =
+        by_bind (popped layout (value_of layout k rsp) k) _ is λ p at_p is.
+          by_bind (pop c) _ left λ one at_one left.
+            by_bind (pop d) _ right λ other at_other right.
+              let (agree, same) = pop-alike _ p one other refl at_p at_one at_other in
+              by_value p.value p.known one other (λ is. gone_so p at_p is) is agree same left right
+      where
+        gone_so : (p : Popped) → popped layout (value_of layout k rsp) k ≡ some p → p.value ≡ home
+            → gone_home layout k ≡ some p.known
+        gone_so p at_p is = rw (at_p, is) refl
+        by_value : (v : Value) (k' : Known) (one other : ℕ × Core)
+            → (v ≡ home → gone_home layout k ≡ some k')
+            → returned layout v k' ≡ some there
+            → Agrees base low outer layout v one.0 other.0
+            → Same k' one.1 other.1
+            → goto one.0 one.1 ≡ some s
+            → goto other.0 other.1 ≡ some t
+            → Lands k there s t
+        by_value (code pc) k' one other _ is (p, q, _) same left right =
+            onward pc k' there one.1 other.1 s t is
+              (ap some (ap (λ a. at a one.1) (sym p) ∙ sym (gone _ one.1 s left)))
+              (ap some (ap (λ a. at a other.1) (sym q) ∙ sym (gone _ other.1 t right))) same
+        by_value home k' one other gone_so is (same, _, away) alike left right =
+            rw (gone _ one.1 s left, gone _ other.1 t right)
+              (inr (record {
+                nowhere = sym (some-injective _ _ is);
+                same_place = same;
+                away = away;
+                known = k';
+                at_home = gone_so refl;
+                alike = alike;
+              }))
+        by_value secret _ _ _ _ never _ _ _ _ = grind_qf
+        by_value (saved _) _ _ _ _ never _ _ _ _ = grind_qf
+        by_value (kept _) _ _ _ _ never _ _ _ _ = grind_qf
+        by_value (beyond _ _) _ _ _ _ never _ _ _ _ = grind_qf
+        by_value public _ _ _ _ never _ _ _ _ = grind_qf
+        by_value (frame _) _ _ _ _ never _ _ _ _ = grind_qf
+        by_value (number _) _ _ _ _ never _ _ _ _ = grind_qf
+
+    popping : (steady : Op → Bool) (marks : Marks) (next : ℕ) (r : Reg) (there : List Ahead)
+        → follow layout steady marks (Inst.Pop r) next k ≡ some there
+        → Goes there (exec (Inst.Pop r) (base + next) c) (exec (Inst.Pop r) (base + next) d)
+    unfolding exec
+    popping steady marks next r there is s t left right =
+        by_bind (popped layout (value_of layout k rsp) k) _ is λ p at_p is.
+          by_bind (pop c) _ left λ one at_one left.
+            by_bind (pop d) _ right λ other at_other right.
+              let (agree, same) = pop-alike _ p one other refl at_p at_one at_other in
+              onward next _ there _ _ s t is left right
+                (set_gpr-alike base low outer layout Shared permissions p.known one.1 other.1 r.n one.0 other.0 p.value same
+                  agree)
+
+    pushing : (steady : Op → Bool) (marks : Marks) (next : ℕ) (r : Reg) (there : List Ahead)
+        → follow layout steady marks (Inst.Push r) next k ≡ some there
+        → Goes there (exec (Inst.Push r) (base + next) c) (exec (Inst.Push r) (base + next) d)
+    unfolding exec
+    pushing steady marks next r there is s t left right =
+        by_bind (pushed layout (value_of layout k rsp) (value_of layout k r.n) k) _ is λ k' at_k is.
+          by_bind (push c (c.gpr r.n)) _ left λ c' at_c left.
+            by_bind (push d (d.gpr r.n)) _ right λ d' at_d right.
+              onward next k' there c' d' s t is left right
+                (push-alike _ _ _ _ k' c' d' refl (alike.values r.n) at_k at_c at_d)
+
+    clearing_highs : Same (record k { highs = all_sixteen }) (set_high c λ x. cond (ltb x 16) 0 (c.high x))
+      (set_high d λ x. cond (ltb x 16) 0 (d.high x))
+    clearing_highs = record {
+      values = alike.values;
+      vectors = alike.vectors;
+      highs = λ r is.
+        let below = listed_below all_sixteen r is in
+        let e : ltb r 16 ≡ true = grind_qf in
+        cond_of_true (ltb r 16) 0 (c.high r) e ∙ sym (cond_of_true (ltb r 16) 0 (d.high r) e);
+      flags = alike.flags;
+      uncarried = alike.uncarried;
+      exact = alike.exact;
+      slots = alike.slots;
+      shared = alike.shared;
+      rights = alike.rights;
+    }
+
+    -- ## Any instruction
+
+    mod _ (steady : Op → Bool) (marks : Marks) (next : ℕ) (there : List Ahead) (s t : State) where
+      operating : (coding : Coding) (op : Op)
+          → AsMarked base low Shared layout marks c d (Inst.Op coding op)
+          → follow layout steady marks (Inst.Op coding op) next k ≡ some there
+          → exec (Inst.Op coding op) (base + next) c ≡ some s
+          → exec (Inst.Op coding op) (base + next) d ≡ some t
+          → Shows steady (Inst.Op coding op) × Lands k there s t
+      unfolding exec
+      operating coding op (reads_marked, writes_marked) is left right =
+          by_bind (after_op layout (steady op) marks op k) _ is λ k' at_k is. by_coding coding k' at_k is left right
+        where
+          stepped : (k' : Known) (c' d' : Core)
+              → after_op layout (steady op) marks op k ≡ some k'
+              → perform (meaning op) c ≡ some c'
+              → perform (meaning op) d ≡ some d'
+              → Same k' c' d' × Shows steady (Inst.Op coding op)
+          stepped k' c' d' at_k at_c at_d =
+              op-step base low outer layout room aligned Shared permissions off_stack is_frozen k marks c d alike op (steady op) k' c' d'
+                reads_marked writes_marked at_k at_c at_d
+          by_coding : (coding : Coding) (k' : Known)
+              → after_op layout (steady op) marks op k ≡ some k'
+              → goes_to layout (some next) (keep_highs coding k k') ≡ some there
+              → exec (Inst.Op coding op) (base + next) c ≡ some s
+              → exec (Inst.Op coding op) (base + next) d ≡ some t
+              → Shows steady (Inst.Op coding op) × Lands k there s t
+          by_coding Coding.Plain k' at_k is left right =
+              by_bind (perform (meaning op) c) _ left λ c' at_c left.
+                by_bind (perform (meaning op) d) _ right λ d' at_d right.
+                  let (same, seen) = stepped k' c' d' at_k at_c at_d in
+                  (seen, onward next _ there _ _ s t is left right (record {
+                    values = same.values;
+                    vectors = same.vectors;
+                    highs = alike.highs;
+                    flags = same.flags;
+                    uncarried = same.uncarried;
+                    exact = same.exact;
+                    slots = same.slots;
+                    shared = same.shared;
+                    rights = same.rights;
+                  }))
+          by_coding Coding.Vex k' at_k is left right =
+              by_bind (perform (meaning op) c) _ left λ c' at_c left.
+                by_bind (perform (meaning op) d) _ right λ d' at_d right.
+                  let (same, seen) = stepped k' c' d' at_k at_c at_d in
+                  (seen, onward next _ there _ _ s t is left right same)
+
+      syncing : (o : SyncOp) (w : Width) (m : Mem) (r : Reg)
+          → AsMarked base low Shared layout marks c d (Inst.Sync o w m r)
+          → follow layout steady marks (Inst.Sync o w m r) next k ≡ some there
+          → exec (Inst.Sync o w m r) (base + next) c ≡ some s
+          → exec (Inst.Sync o w m r) (base + next) d ≡ some t
+          → Shows steady (Inst.Sync o w m r) × Lands k there s t
+      unfolding exec
+      syncing o w m r (reads_marked, writes_marked) is left right =
+          by_bind (after_sync layout marks o (synced o (width w) m r) k) _ is λ k' at_k is.
+            by_bind (only_if (eqb (address c.gpr m % bytes (width w)) 0) c) _ left λ e at_e left.
+              by_bind (only_if (eqb (address d.gpr m % bytes (width w)) 0) d) _ right λ f at_f right.
+                by_bind (perform (synced o (width w) m r) e) _ left λ c' at_c left.
+                  by_bind (perform (synced o (width w) m r) f) _ right λ d' at_d right.
+                    let (same, seen) =
+                      sync-step base low outer layout room aligned Shared permissions off_stack is_frozen k marks c d alike o (width w) m r
+                        k' c' d' reads_marked writes_marked at_k
+                        (ap (perform (synced o (width w) m r)) (found_value _ _ _ at_e) ∙ at_c)
+                        (ap (perform (synced o (width w) m r)) (found_value _ _ _ at_f) ∙ at_d) in
+                    (seen, onward next _ there _ _ s t is left right same)
+
+      pub inst-step : (inst : Inst)
+          → AsMarked base low Shared layout marks c d inst
+          → follow layout steady marks inst next k ≡ some there
+          → exec inst (base + next) c ≡ some s
+          → exec inst (base + next) d ≡ some t
+          → Shows steady inst × Lands k there s t
+      unfolding exec
+      inst-step (Inst.Op coding op) marked is left right = operating coding op marked is left right
+      inst-step (Inst.Jmp rel) _ is left right =
+          (refl, jumped next (distance rel) k there c d s t is left right alike)
+      inst-step (Inst.Jcc cc rel) marked is left right =
+          (refl, branched steady marks next cc rel there marked is s t left right)
+      inst-step (Inst.JmpTo r) marked is left right = (refl, jumped_to r marks.jumps there marked is s t left right)
+      inst-step (Inst.Call z) _ is left right =
+          (by_test_fits (leb next layout.size) is, called steady marks next z there is s t left right)
+        where
+          by_test_fits : (test : Bool)
+              → cond test (pushed layout (value_of layout k rsp) (code next) k >>= goes_to layout (aim layout next z)) none
+                ≡ some there
+              → Shows steady (Inst.Call z)
+          by_test_fits true is =
+              by_bind (pushed layout (value_of layout k rsp) (code next) k) _ is λ k' at_k _.
+                pushes-same _ refl (top_known _ (code next) k' at_k)
+          by_test_fits false never = grind_qf
+      inst-step (Inst.CallTo _) _ never _ _ = grind_qf
+      inst-step Inst.Ret _ is left right =
+          (returns-same there is, came_back steady marks next there is s t left right)
+      inst-step (Inst.LeaRip r z) _ is left right =
+          (refl, onward next _ there _ _ s t is left right
+            (set_gpr-alike base low outer layout Shared permissions k c d r.n _ _ public alike refl))
+      inst-step Inst.Ud2 _ _ never _ = grind_qf
+      inst-step Inst.Vzeroupper _ is left right = (refl, onward next _ there _ _ s t is left right clearing_highs)
+      inst-step Inst.Pause _ is left right = (refl, onward next k there c d s t is left right alike)
+      inst-step (Inst.Sync o w m r) marked is left right = syncing o w m r marked is left right
+      inst-step (Inst.Push r) _ is left right =
+          by_bind (pushed layout (value_of layout k rsp) (value_of layout k r.n) k) _ is λ k' at_k _.
+            (pushes-same _ refl (top_known _ (value_of layout k r.n) k' at_k),
+              pushing steady marks next r there is s t left right)
+      inst-step (Inst.Pop r) _ is left right =
+          by_bind (popped layout (value_of layout k rsp) k) _ is λ p at_p _.
+            (pops-same _ refl (pop_known _ p at_p), popping steady marks next r there is s t left right)
+

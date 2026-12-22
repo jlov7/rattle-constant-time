@@ -1,0 +1,117 @@
+-- fine_if_elsewhere
+from Prim.Native.Nat use ℕ
+from Timing.Checker use Certificate, Left, Node, Part, check
+from Timing.Known use Known, Marks, Slot, Stretch, Value, code, frame, home, kept, number, public, saved, secret
+from Timing.Sound use sound
+from Timing.Statement use ConstantTime
+from Timing.Steady use usual
+from Timing.Watched use Code, Line, Tree, fork, leaf
+from Timing.Text use Text, spelled
+from Rattle.machine.types use Float, FloatUn, Reg as the-Reg, Scale, Size, Vreg, Width
+unfoldable from Rattle.parts.specs.Lay use lay_disp, lay_head, lay_rm, lay_vex, little
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.types use
+    AluOp, BitOp, BitsOp, Coding, Cond, FloatOp, Imm, Inst, Mem-Type as Mem, Narrow, Op-Type as Op, Rel, Rm,
+    ShiftOp, SyncOp, ThreeOp, UnaryOp, WideOp, Xm, vector-FloatLaneOp as FloatLaneOp, vector-Lane as Lane,
+    vector-LaneOp as LaneOp, vector-Long as Long, vector-Mix as Mix, vector-PackedOp as PackedOp,
+    vector-Whole as Whole
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev r : ℕ → the-Reg
+r n = record { n = n }
+abbrev x : ℕ → Vreg
+x n = record { n = n }
+abbrev line : Inst → ℕ → Line
+line inst next = record { inst = inst; next = next }
+abbrev slot : ℕ → ℕ → Value → Slot
+slot at size value = record { at = at; size = size; value = value }
+abbrev known : List Value → List Bool → List Bool → (flags uncarried : Bool) → Option Flags → List Slot → Known
+known values vectors highs flags uncarried exact slots = record {
+  values = values;
+  vectors = vectors;
+  highs = highs;
+  flags = flags;
+  uncarried = uncarried;
+  exact = exact;
+  slots = slots;
+}
+abbrev is : (c p z s o : Bool) → Option Flags
+is c p z s o = some (record { cf = some c; pf = some p; zf = some z; sf = some s; of = some o })
+abbrev stretch : ℕ → ℕ → Stretch
+stretch from to = record { from = from; to = to }
+abbrev marks : Option Stretch → Bool → Bool → Marks
+marks stray constant released =
+    record { stray = stray; guarded = false; constant = constant; released = released; never = false; jumps = none }
+abbrev plain : Marks
+plain = marks none false false
+abbrev off : Marks
+off = marks (some (stretch 0 0)) false false
+-- No run comes to such a line in the state that is given.
+abbrev unreached : Marks
+unreached = record { stray = none; guarded = false; constant = false; released = false; never = true; jumps = none }
+abbrev goes : List ℕ → Marks
+goes places = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = some places }
+abbrev node : ℕ → Known → Marks → List ℕ → Node
+node at known marks ahead = record { at = at; known = known; marks = marks; ahead = ahead; calls = none }
+-- A call of the function with this number.
+abbrev call : ℕ → ℕ → Known → List ℕ → Node
+call name at known ahead = record { at = at; known = known; marks = plain; ahead = ahead; calls = some name }
+
+abbrev pub lines : Code
+lines = (fork 7436 (line (Inst.Op Coding.Plain (Op.Test Width.W64 (Rm.Reg (r 0)) (r 0))) 7439)
+   (fork 7428 (line (Inst.Op Coding.Plain (Op.Store Width.W64 (Mem.Base (r 7) (pos 0)) (r 6))) 7431)
+    (fork 7423 (line (Inst.Op Coding.Plain (Op.Store Width.W64 (Mem.Base (r 4) (negsuc 7)) (r 7))) 7428) leaf leaf)
+    (fork 7431 (line (Inst.Op Coding.Plain (Op.Mov Size.S64 (r 0) (Rm.Mem (Mem.Base (r 4) (negsuc 7))))) 7436) leaf leaf))
+   (fork 7441 (line (Inst.Pause) 7443)
+    (fork 7439 (line (Inst.Jcc Cond.E (Rel.Short (pos 2))) 7441) leaf leaf)
+    (fork 7443 (line (Inst.Ret) 7444) leaf leaf)))
+
+-- The ends of lists that more than one node has.
+
+
+abbrev nodes : Tree Node
+nodes = (fork 3 (node 7436 (known [ (kept 7), secret, secret, secret, (frame 8), secret, secret, (kept 7) ] [] [] false false none [ slot 0 8 (kept 7), slot 8 8 home, slot 0 16 public ]) plain [ 4 ])
+   (fork 1 (node 7428 (known [ secret, secret, secret, secret, (frame 8), secret, secret, (kept 7) ] [] [] false false none [ slot 0 8 (kept 7), slot 8 8 home, slot 0 16 public ]) off [ 2 ])
+    (fork 0 (node 7423 (known [ secret, secret, secret, secret, (frame 8), secret, secret, (kept 7) ] [] [] false false none [ slot 8 8 home, slot 8 8 public ]) plain [ 1 ]) leaf leaf)
+    (fork 2 (node 7431 (known [ secret, secret, secret, secret, (frame 8), secret, secret, (kept 7) ] [] [] false false none [ slot 0 8 (kept 7), slot 8 8 home, slot 0 16 public ]) plain [ 3 ]) leaf leaf))
+   (fork 5 (node 7443 (known [ (kept 7), secret, secret, secret, (frame 8), secret, secret, (kept 7) ] [] [] true true none [ slot 0 8 (kept 7), slot 8 8 home, slot 0 16 public ]) plain [])
+    (fork 4 (node 7439 (known [ (kept 7), secret, secret, secret, (frame 8), secret, secret, (kept 7) ] [] [] true true none [ slot 0 8 (kept 7), slot 8 8 home, slot 0 16 public ]) plain [ 5, 6 ]) leaf leaf)
+    (fork 6 (node 7441 (known [ (kept 7), secret, secret, secret, (frame 8), secret, secret, (kept 7) ] [] [] true true none [ slot 0 8 (kept 7), slot 8 8 home, slot 0 16 public ]) plain [ 5 ]) leaf leaf)))
+
+abbrev part : Part
+part = record {
+  layout = record { depth = 8; span = 16; size = 7987; frozen = true; aligned = false };
+  start = 7423;
+  parameters = [ secret, secret, secret, secret, secret, secret, secret, public ];
+  arguments = [];
+  nodes = nodes;
+  entry = 0;
+  left = none;
+}
+
+abbrev pub certificate : Certificate
+certificate = record {
+  main = part;
+  others = leaf;
+  exits = leaf;
+}
+
+-- The bytes of each function that runs, as the compiled file has them, in pieces.
+abbrev pub text : Text
+text = (fork 7423 [ 72, 137, 124, 36, 248, 72, 137, 55, 72, 139, 68, 36, 248, 72, 133, 192, 116, 2, 243, 144, 195 ] leaf leaf)
+
+pub as_compiled : spelled text lines ≡ true
+unfolding little lay_head lay_vex lay_disp lay_rm
+as_compiled = refl
+
+pub accepted : check usual lines certificate ≡ true
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌
+accepted = refl
+
+pub constant_time : ConstantTime usual lines certificate
+constant_time = sound usual lines certificate accepted

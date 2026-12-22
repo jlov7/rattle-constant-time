@@ -1,0 +1,166 @@
+-- What a watcher sees of compiled code as it runs.
+--
+-- The instructions and what each does are Rattle's own, `Inst` and `exec` in `compiler/backend/x86/inst`, on
+-- which the backend's proofs rest. The watcher sees the address of every instruction that runs, the address and
+-- size of every access to memory, and the operands of an instruction whose time may depend on them. This is the
+-- usual leakage model for constant-time code. It leaves out what a processor does on a guess.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use exec, synced
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Micro, Src
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use AluOp, Inst, Op-Type as Op
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, read_all, spread, to_counted, to_gpr, to_mask,
+    to_mem, to_spread, to_vec, to_whole, vec, whole
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub data Event : Type 0 where
+  runs : (address : ℕ) → Event
+  reads writes : (address size : ℕ) → Event
+  prefetches : (address : ℕ) → Event
+  -- All that the instruction reads, if the time that it takes may depend on that.
+  depends_on : Option (List ℕ) → Option Flags → Event
+  -- An access that this file doesn't describe. No instruction for x86 has one, and the checker refuses them.
+  hidden : Event
+
+-- ## One instruction
+
+-- The operations that read the flags to find what to write. That the others don't is proved.
+abbrev pub reads_flags : Op → Bool
+reads_flags (Op.Alu AluOp.Adc _ _ _) = true
+reads_flags (Op.Alu AluOp.Sbb _ _ _) = true
+reads_flags (Op.AluTo AluOp.Adc _ _ _) = true
+reads_flags (Op.AluTo AluOp.Sbb _ _ _) = true
+reads_flags (Op.AluImm AluOp.Adc _ _) = true
+reads_flags (Op.AluImm AluOp.Sbb _ _) = true
+reads_flags (Op.Set _ _) = true
+reads_flags (Op.Cmov _ _ _ _) = true
+reads_flags _ = false
+
+mod _ (c : Core) where
+  abbrev pub reading : List Src → List Event
+  reading [] = []
+  reading (mem m size ∷ rest) = reads (address c.gpr m) size ∷ reading rest
+  reading (counted _ _ ∷ rest) = hidden ∷ reading rest
+  reading (spread _ ∷ rest) = hidden ∷ reading rest
+  reading (gpr _ ∷ rest) = reading rest
+  reading (vec _ ∷ rest) = reading rest
+  reading (mask _ ∷ rest) = reading rest
+  reading (literal _ ∷ rest) = reading rest
+  reading (whole _ _ ∷ rest) = reading rest
+  reading (address_of _ ∷ rest) = reading rest
+
+  abbrev pub writing : List Dst → List Event
+  writing [] = []
+  writing (to_mem m size ∷ rest) = writes (address c.gpr m) size ∷ writing rest
+  writing (to_counted _ _ ∷ rest) = hidden ∷ writing rest
+  writing (to_spread _ ∷ rest) = hidden ∷ writing rest
+  writing (to_gpr _ ∷ rest) = writing rest
+  writing (to_vec _ ∷ rest) = writing rest
+  writing (to_whole _ ∷ rest) = writing rest
+  writing (to_mask _ ∷ rest) = writing rest
+
+  abbrev pub operands : (is_steady with_flags : Bool) → Micro → List Event
+  operands true _ _ = []
+  operands false with_flags row =
+      [ depends_on (read_all c row.reads) (cond with_flags (some c.flags) none) ]
+
+  abbrev pub row_shows : (is_steady with_flags : Bool) → Micro → List Event
+  row_shows is_steady with_flags row =
+      reading row.reads ++ (writing row.writes ++ operands is_steady with_flags row)
+
+  abbrev pub hints : Op → List Event
+  hints (Op.Prefetch m) = [ prefetches (address c.gpr m) ]
+  hints _ = []
+
+  -- Where a push writes.
+  abbrev pub below_top : ℕ
+  below_top = (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64
+
+  -- The next instruction's address shows where a branch, a call or a return went.
+  abbrev pub shows : (steady : Op → Bool) → Inst → List Event
+  shows steady (Inst.Op _ op) = hints op ++ row_shows (steady op) (reads_flags op) (meaning op)
+  shows _ (Inst.Sync op w m r) = row_shows false false (synced op (width w) m r)
+  shows _ (Inst.Call _) = [ writes below_top 8 ]
+  shows _ (Inst.CallTo _) = [ writes below_top 8 ]
+  shows _ (Inst.Push _) = [ writes below_top 8 ]
+  shows _ (Inst.Pop _) = [ reads (c.gpr rsp) 8 ]
+  shows _ Inst.Ret = [ reads (c.gpr rsp) 8 ]
+  shows _ (Inst.Jmp _) = []
+  shows _ (Inst.Jcc _ _) = []
+  shows _ (Inst.JmpTo _) = []
+  shows _ (Inst.LeaRip _ _) = []
+  shows _ Inst.Ud2 = []
+  shows _ Inst.Vzeroupper = []
+  shows _ Inst.Pause = []
+
+-- ## Code
+
+-- Values by number. Nothing rests on the order: a value that is out of place isn't found.
+pub data Tree (A : Type 0) : Type 0 where
+  leaf : Tree A
+  fork : (key : ℕ) → A → (less more : Tree A) → Tree A
+
+abbrev pub look_up : {A : Type 0} → Tree A → ℕ → Option A
+look_up leaf _ = none
+look_up (fork key it less more) n =
+    cond (eqb n key) (some it) (cond (ltb n key) (look_up less n) (look_up more n))
+
+-- An instruction, and where the next one is. Addresses count from where the file is loaded.
+pub record Line : Type 0 where
+  pub inst : Inst
+  pub next : ℕ
+
+abbrev pub Code : Type 0
+Code = Tree Line
+
+-- ## A run
+
+pub data End : Type 0 where
+  -- All the steps are done.
+  goes_on : End
+  -- The instruction has no effect in Rattle's model. The processor may fault, or the model leaves a value open.
+  faults : End
+  -- The next instruction isn't in the code: the function has returned, or gone to an exit. The last event says where.
+  leaves : End
+
+pub record Watched : Type 0 where
+  pub events : List Event
+  pub end : End
+
+abbrev pub ends : End → Watched
+ends it = record { events = []; end = it }
+
+abbrev pub after : List Event → Watched → Watched
+after seen rest = record { events = seen ++ rest.events; end = rest.end }
+
+abbrev pub line_at : Code → (base pc : ℕ) → Option Line
+line_at code base pc = cond (leb base pc) (look_up code (pc - base)) none
+
+-- An address where none of the code is.
+abbrev pub Away : Code → (base pc : ℕ) → Type 0
+Away code base pc = line_at code base pc ≡ none
+
+mod _ (steady : Op → Bool) (code : Code) (base : ℕ) where
+  abbrev pub goes_to : (State → Watched) → Option State → Watched
+  goes_to later (some s) = later s
+  goes_to _ none = ends faults
+
+  abbrev pub watched_line : (State → Watched) → Option Line → State → Watched
+  watched_line _ none s = record { events = [ runs s.pc ]; end = leaves }
+  watched_line later (some line) s =
+      after (runs s.pc ∷ shows s.core steady line.inst)
+        (goes_to later (exec line.inst (base + line.next) s.core))
+
+  -- The first `steps` instructions from the state on, or fewer if the run leaves the code.
+  abbrev pub watched : (steps : ℕ) → State → Watched
+  watched zero _ = ends goes_on
+  watched (suc n) s = watched_line (watched n) (line_at code base s.pc) s

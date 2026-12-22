@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Checks everything that the README claims. Run scripts/setup.sh first.
+
+1. The bytes in the certificate are those of the compiled library.
+2. AnTT accepts the proofs, and they assume nothing.
+3. AnTT refuses three false claims about the same code, so an acceptance means something.
+
+usage: scripts/verify.py
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROOF = ROOT / "proof"
+ANTT = Path(os.environ.get("ANTT", ROOT / "deps/rattle/antt/target/release/antt"))
+STEPS = ("--step-limit", "1000000000")
+
+# What is checked, and the theorem in it that matters.
+MODULES = {
+    "X25519": ("on_the_processor", "X25519 key agreement is constant-time"),
+    "Example": ("is_needed", "a small example, and why the condition on the result is needed"),
+}
+# A change to the certificate, and the declaration that AnTT then has to refuse.
+FALSE_CLAIMS = [
+    ("the code has another first byte", r"(\(fork 45568 \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled"),
+    ("it writes 31 bytes, not 32", r"(\(fork 0 \[ record \{ register = 7; from = 0; to = )32", r"\g<1>31", "pointed"),
+    ("the secret key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){6})public", r"\1secret", "accepted"),
+]
+
+
+def antt(project: Path, *arguments: str) -> tuple[bool, str]:
+    done = subprocess.run([ANTT, *arguments], cwd=project, capture_output=True, text=True)
+    return done.returncode == 0, done.stdout + done.stderr
+
+
+def expect(ok: bool, what: str, detail: str = "") -> None:
+    print(("ok      " if ok else "FAILED  ") + what, flush=True)
+    if not ok:
+        sys.exit(detail)
+
+
+def check(project: Path, module: str) -> tuple[bool, str]:
+    """Whether AnTT accepts all of a module. An empty or unfinished check doesn't count."""
+    # Without --no-cache, AnTT takes what an earlier run checked on trust.
+    ok, said = antt(project, "check", "--no-cache", *STEPS, f"src/{module}.antt")
+    source = (project / f"src/{module}.antt").read_text()
+    counts = re.search(rf"{module}\.antt: (\d+) declaration\(s\) admitted, 0 rejected, 0 with holes", said)
+    declared = len(re.findall(r"^(?:abbrev )?(?:pub )?[\w'-]+ : ", source, re.M))
+    return ok and counts is not None and int(counts[1]) == declared, said
+
+
+def scratch_project() -> Path:
+    """A project beside the proof that can use it, for certificates that have to be refused."""
+    project = ROOT / "deps/false-claims"
+    (project / "src").mkdir(parents=True, exist_ok=True)
+    settings = json.loads((PROOF / "antt-project.json").read_text())
+    mounts = {name: os.path.relpath(PROOF / path, project) for name, path in settings["mounts"].items()}
+    settings.update(name="FalseClaims", mounts=mounts | {"Timing": os.path.relpath(PROOF, project)})
+    (project / "antt-project.json").write_text(json.dumps(settings, indent=2))
+    (project / "src/Lib.antt").write_text("pub mod FalseClaim\n")
+    return project
+
+
+def main() -> None:
+    if not ANTT.exists():
+        sys.exit("verify: AnTT isn't built yet. Run scripts/setup.sh first.")
+    start = time.time()
+
+    audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py"], capture_output=True, text=True)
+    expect(audit.returncode == 0, "the certificate has the bytes of the compiled library", audit.stderr)
+
+    for module, (theorem, what) in MODULES.items():
+        source = (PROOF / f"src/{module}.antt").read_text()
+        accepted, said = check(PROOF, module)
+        expect(accepted and f"\npub {theorem} : " in source, f"proved: {what}", said)
+        _, report = antt(PROOF, "report", *STEPS, f"src/{module}.antt")
+        if "{" not in report:
+            sys.exit(f"verify: AnTT gave no report on {module}\n{report[:2000]}")
+        found = json.loads(report[report.index("{") : report.rindex("}") + 1])
+        clean = found["verdict"] == "accepted" and not found["trust"]["assumed"] and not any(found["holes"].values())
+        expect(clean, "        with no axioms, no gaps and nothing assumed", report[:2000])
+
+    certificate = (PROOF / "src/X25519.antt").read_text()
+    project = scratch_project()
+    (project / "src/FalseClaim.antt").write_text(certificate)
+    accepted, said = check(project, "FalseClaim")
+    expect(accepted, "the certificate is accepted there too, before it is changed", said[:2000])
+    for what, pattern, change, refused in FALSE_CLAIMS:
+        text, count = re.subn(pattern, change, certificate, count=1, flags=re.M)
+        if count != 1 or text == certificate:
+            sys.exit(f"verify: couldn't make the false claim that {what}")
+        (project / "src/FalseClaim.antt").write_text(text)
+        accepted, said = check(project, "FalseClaim")
+        expect(not accepted and re.search(rf"TypeMismatch: in `{refused}`", said) is not None, f"refused: {what}", said[:2000])
+
+    print(f"All as claimed, in {time.time() - start:.0f} seconds.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,186 @@
+-- A certificate of one function, with no marks, leaves nothing to be shown of the run.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Timing.Checker use Certificate, Node, Part
+from Timing.Known use Layout, Marks, Stretch
+from Timing.Relation use both
+from Timing.Statement use
+    AsMarked, Position, ReadsAsMarked, Spares, Then, Vouched, VouchedLine, VouchedNext, VouchedNode, VouchedOn, WritesAsMarked
+from Timing.Watched use
+    Code, Event, Line, Tree, depends_on, fork, hidden, leaf, line_at, look_up, prefetches, reads, runs, shows, writes
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use exec, synced
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec,
+    to_whole, vec, whole
+from RattleLanguage.Options use is_some
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+never : false ≡ true → ⊥
+never is = grind_qf
+
+abbrev pub no_marks : Marks
+no_marks = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = none }
+
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (c d : Core) where
+  no-reads : (from : List Src) → ReadsAsMarked base low Shared layout no_marks c d from
+  no-reads [] = tt
+  no-reads (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is)), no-reads rest)
+  no-reads (gpr _ ∷ rest) = (tt, no-reads rest)
+  no-reads (vec _ ∷ rest) = (tt, no-reads rest)
+  no-reads (mask _ ∷ rest) = (tt, no-reads rest)
+  no-reads (literal _ ∷ rest) = (tt, no-reads rest)
+  no-reads (whole _ _ ∷ rest) = (tt, no-reads rest)
+  no-reads (counted _ _ ∷ rest) = (tt, no-reads rest)
+  no-reads (spread _ ∷ rest) = (tt, no-reads rest)
+  no-reads (address_of _ ∷ rest) = (tt, no-reads rest)
+
+  no-writes : (to : List Dst) → WritesAsMarked base low Shared layout no_marks c d to
+  no-writes [] = tt
+  no-writes (to_mem _ _ ∷ rest) = (λ _ _. (tt, λ is. absurd (never is)), no-writes rest)
+  no-writes (to_gpr _ ∷ rest) = (tt, no-writes rest)
+  no-writes (to_vec _ ∷ rest) = (tt, no-writes rest)
+  no-writes (to_whole _ ∷ rest) = (tt, no-writes rest)
+  no-writes (to_mask _ ∷ rest) = (tt, no-writes rest)
+  no-writes (to_counted _ _ ∷ rest) = (tt, no-writes rest)
+  no-writes (to_spread _ ∷ rest) = (tt, no-writes rest)
+
+  pub as-unmarked : (inst : Inst) → AsMarked base low Shared layout no_marks c d inst
+  as-unmarked (Inst.Op _ op) = (no-reads (meaning op).reads, no-writes (meaning op).writes)
+  as-unmarked (Inst.Jmp _) = tt
+  as-unmarked (Inst.Jcc _ _) = λ is. absurd (never is)
+  as-unmarked (Inst.JmpTo _) = tt
+  as-unmarked (Inst.Call _) = tt
+  as-unmarked (Inst.CallTo _) = tt
+  as-unmarked Inst.Ret = tt
+  as-unmarked (Inst.LeaRip _ _) = tt
+  as-unmarked Inst.Ud2 = tt
+  as-unmarked Inst.Vzeroupper = tt
+  as-unmarked Inst.Pause = tt
+  as-unmarked (Inst.Sync o w m r) = (no-reads (synced o (width w) m r).reads, no-writes (synced o (width w) m r).writes)
+  as-unmarked (Inst.Push _) = tt
+  as-unmarked (Inst.Pop _) = tt
+
+abbrev pub is_unmarked : Marks → Bool
+is_unmarked marks = not (is_some marks.stray) && (not marks.guarded && (not marks.constant && (not marks.released && (not marks.never && not (is_some marks.jumps)))))
+
+abbrev pub all_unmarked : Tree Node → Bool
+all_unmarked leaf = true
+all_unmarked (fork _ node less more) =
+    (is_unmarked node.marks && not (is_some node.calls)) && (all_unmarked less && all_unmarked more)
+
+abbrev pub is_alone : Certificate → Bool
+is_alone it = is_leaf it.others && all_unmarked it.main.nodes
+  where
+    is_leaf : Tree Part → Bool
+    is_leaf leaf = true
+    is_leaf _ = false
+
+pub no-marks-there : (marks : Marks) → is_unmarked marks ≡ true → marks ≡ no_marks
+no-marks-there marks is = by_parts marks.stray marks.guarded marks.constant marks.released marks.never marks.jumps is
+  where
+    by_parts : (stray : Option Stretch) (guarded constant released no_run : Bool) (jumps : Option (List ℕ))
+        → (not (is_some stray) && (not guarded && (not constant && (not released && (not no_run && not (is_some jumps)))))) ≡ true
+        → record { stray = stray; guarded = guarded; constant = constant; released = released; never = no_run; jumps = jumps } ≡ no_marks
+    by_parts none false false false false none _ = refl
+    by_parts (some _) _ _ _ _ _ never = grind_qf
+    by_parts none true _ _ _ _ never = grind_qf
+    by_parts none false true _ _ _ never = grind_qf
+    by_parts none false false true _ _ never = grind_qf
+    by_parts none false false false true _ never = grind_qf
+    by_parts none false false false false (some _) never = grind_qf
+
+no-calls : (calls : Option ℕ) → not (is_some calls) ≡ true → calls ≡ none
+no-calls none _ = refl
+no-calls (some _) never = grind_qf
+
+unmarked-there : (nodes : Tree Node) (name : ℕ) (node : Node)
+    → all_unmarked nodes ≡ true
+    → look_up nodes name ≡ some node
+    → (node.marks ≡ no_marks) × (node.calls ≡ none)
+unmarked-there leaf _ _ _ never = grind_qf
+unmarked-there (fork key here less more) name node is found =
+    let (this, is) = both (is_unmarked here.marks && not (is_some here.calls)) _ is in
+    let (marks, calls) = both (is_unmarked here.marks) _ this in
+    let (left, right) = both (all_unmarked less) _ is in
+    by_key (eqb name key) (ltb name key) (no-marks-there here.marks marks, no-calls here.calls calls)
+      (unmarked-there less name node left) (unmarked-there more name node right) found
+  where
+    by_key : (at_key below : Bool)
+        → (here.marks ≡ no_marks) × (here.calls ≡ none)
+        → (look_up less name ≡ some node → (node.marks ≡ no_marks) × (node.calls ≡ none))
+        → (look_up more name ≡ some node → (node.marks ≡ no_marks) × (node.calls ≡ none))
+        → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some node
+        → (node.marks ≡ no_marks) × (node.calls ≡ none)
+    by_key true _ this _ _ found = subst (λ (n : Node). (n.marks ≡ no_marks) × (n.calls ≡ none)) (some-injective _ _ found) this
+    by_key false true _ left _ found = left found
+    by_key false false _ _ right found = right found
+
+-- No function waits, so there is nothing to spare.
+pub nothing-waits : (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (seen : List Event)
+    → Spares base low Shared layout [] seen
+nothing-waits _ _ _ _ [] = tt
+nothing-waits base low Shared layout (writes _ _ ∷ rest) = (λ _ _ _ none_of. none_of, nothing-waits base low Shared layout rest)
+nothing-waits base low Shared layout (runs _ ∷ rest) = nothing-waits base low Shared layout rest
+nothing-waits base low Shared layout (reads _ _ ∷ rest) = nothing-waits base low Shared layout rest
+nothing-waits base low Shared layout (prefetches _ ∷ rest) = nothing-waits base low Shared layout rest
+nothing-waits base low Shared layout (depends_on _ _ ∷ rest) = nothing-waits base low Shared layout rest
+nothing-waits base low Shared layout (hidden ∷ rest) = nothing-waits base low Shared layout rest
+
+mod _ (steady : Op → Bool) (base low : ℕ) (Shared : ℕ → Type 0) (code : Code) (it : Certificate)
+    (nothing : all_unmarked it.main.nodes ≡ true) where
+  -- In the function that the certificate is about, with nothing that waits for it.
+  abbrev inside : ℕ → Position
+  inside name = record { part = 0; low = low; name = name; waiting = [] }
+
+  abbrev Fair : (steps : ℕ) → Position → (s t : State) → Type 0
+  Fair = Vouched steady base Shared code it
+
+  pub unmarked : (steps name : ℕ) (s t : State) → Fair steps (inside name) s t
+  unmarked zero _ _ _ = tt
+  unmarked (suc n) name s t = by_node (look_up it.main.nodes name) refl (unmarked n)
+    where
+      by_next : (names : List ℕ)
+          → ((name' : ℕ) (s' t' : State) → Fair n (inside name') s' t')
+          → (s' t' : State)
+          → VouchedOn steady base Shared code it (Fair n) (inside name) it.main names s' t'
+      by_next [] _ _ _ = tt
+      by_next (name' ∷ names) later s' t' = (λ _ _ _. later name' s' t', by_next names later s' t')
+      then_next : (node : Node)
+          → node.calls ≡ none
+          → ((name' : ℕ) (s' t' : State) → Fair n (inside name') s' t')
+          → (next other : Option State)
+          → Then steady base Shared code it (VouchedNext steady base Shared code it (Fair n) (inside name) it.main node node.calls)
+            next other
+      then_next _ _ _ none _ = tt
+      then_next _ _ _ (some _) none = tt
+      then_next node is later (some s') (some t') = rw is (by_next node.ahead later s' t', tt)
+      by_line : (node : Node)
+          → node.marks ≡ no_marks
+          → node.calls ≡ none
+          → (line : Option Line)
+          → ((name' : ℕ) (s' t' : State) → Fair n (inside name') s' t')
+          → VouchedLine steady base Shared code it (Fair n) (inside name) it.main node line s t
+      by_line _ _ _ none _ = tt
+      by_line node is calls (some line) later =
+          (λ e. never (sym (ap (λ (m : Marks). m.never) is) ∙ e),
+            rw is (as-unmarked base low Shared it.main.layout s.core t.core line.inst),
+            nothing-waits base low Shared it.main.layout (shows s.core steady line.inst),
+            then_next node calls later
+              (exec line.inst (base + line.next) s.core) (exec line.inst (base + line.next) t.core))
+      by_node : (found : Option Node)
+          → look_up it.main.nodes name ≡ found
+          → ((name' : ℕ) (s' t' : State) → Fair n (inside name') s' t')
+          → VouchedNode steady base Shared code it (Fair n) (inside name) it.main found s t
+      by_node none _ _ = tt
+      by_node (some node) found later =
+          let (marks, calls) = unmarked-there it.main.nodes name node nothing found in
+          by_line node marks calls (line_at code base s.pc) later

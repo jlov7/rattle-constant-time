@@ -1,0 +1,322 @@
+-- A certificate says, for each way that code can reach a place, what two runs have in common there.
+-- An untrusted tool proposes it. This goes over it once.
+--
+-- Each function in it is followed once, however many places call it. A call that it says nothing of is followed into the
+-- function, and then one that is called from two places is followed twice, each time with what is known there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from Timing.Known use
+    Ahead, Known, Layout, Marks, Slot, Value, code, follow, frame, gone_home, home, is_public, beyond, kept, number, public, public_if, saved,
+    secret, value_of
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.specs.State use rsp
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLanguage.Options use is_some
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+pub record Node : Type 0 where
+  -- Where it is in the code.
+  pub at : ℕ
+  pub known : Known
+  -- What is claimed of the line here, when the run comes this way.
+  pub marks : Marks
+  -- The nodes that it leads to, in the order in which `follow` gives them.
+  pub ahead : List ℕ
+  -- If this calls a function that the certificate has, its number. Then the run comes to the node ahead when that returns.
+  pub calls : Option ℕ
+
+-- What is the same in both runs when a function returns, by register. It says nothing of a function that never returns.
+-- Of rsp, rbx, rbp and r12 to r15 it isn't asked: those are as they were for the caller.
+pub record Left : Type 0 where
+  pub registers : List Bool
+  pub vectors : List Bool
+  pub highs : List Bool
+
+-- A function, from where it begins until it returns.
+pub record Part : Type 0 where
+  pub layout : Layout
+  pub start : ℕ
+  -- What its caller has to know, and which of the arguments on the stack are public, eight bytes each.
+  pub parameters : List Value
+  pub arguments : List Bool
+  pub nodes : Tree Node
+  pub entry : ℕ
+  -- If nothing is said here it can't be called by its number, and how it returns isn't checked.
+  pub left : Option Left
+
+pub record Certificate : Type 0 where
+  pub main : Part
+  pub others : Tree Part
+  -- Places outside the code that is followed, such as where a panic is reported. A run that gets to one ends there.
+  pub exits : Tree (Unit {0})
+
+-- ## Knowing less
+
+abbrev pub gives_value : (have need : Value) → Bool
+gives_value _ secret = true
+gives_value have public = is_public have
+gives_value (frame j) (frame k) = eqb j k
+gives_value (code j) (code k) = eqb j k
+gives_value home home = true
+gives_value (number m) (number n) = eqb m n
+gives_value (saved q) (saved r) = eqb q r
+gives_value (kept q) (saved r) = eqb q r
+gives_value (kept q) (kept r) = eqb q r
+gives_value (beyond q j) (beyond r k) = eqb q r && eqb j k
+gives_value _ _ = false
+
+abbrev pub all_values : (have need : List Value) → Bool
+all_values _ [] = true
+all_values [] (v ∷ need) = gives_value secret v && all_values [] need
+all_values (u ∷ have) (v ∷ need) = gives_value u v && all_values have need
+
+abbrev pub all_bits : (have need : List Bool) → Bool
+all_bits _ [] = true
+all_bits [] (b ∷ need) = not b && all_bits [] need
+all_bits (a ∷ have) (b ∷ need) = (a || not b) && all_bits have need
+
+abbrev pub has_slot : (have : List Slot) (need : Slot) → Bool
+has_slot [] _ = false
+has_slot (s ∷ rest) need =
+    (eqb s.at need.at && (eqb s.size need.size && gives_value s.value need.value))
+    || has_slot rest need
+
+-- Stores cut the stack up in different ways on different paths. So bytes that are the same in both runs may also be
+-- known from several slots that follow each other. This is where such bytes end if they are the same up to `at`.
+abbrev pub on_from : List Slot → (at : ℕ) → ℕ
+on_from [] at = at
+on_from (s ∷ rest) at =
+    on_from rest (cond (is_public s.value && (leb s.at at && leb at (s.at + s.size))) (s.at + s.size) at)
+
+-- The slots are in no order, so it goes over them again until it gets to the end.
+abbrev pub reaches : (passes have : List Slot) → (at end : ℕ) → Bool
+reaches [] _ at end = leb end at
+reaches (_ ∷ passes) have at end = leb end at || reaches passes have (on_from have at) end
+
+abbrev pub is_covered : (have : List Slot) (need : Slot) → Bool
+is_covered have need =
+    gives_value need.value public
+    && (gives_value public need.value
+        && (leb 1 need.size && reaches have have need.at (need.at + need.size)))
+
+abbrev pub has_slots : (have need : List Slot) → Bool
+has_slots _ [] = true
+has_slots have (s ∷ need) = (has_slot have s || is_covered have s) && has_slots have need
+
+abbrev pub same_flag : (a b : Option Bool) → Bool
+same_flag none none = true
+same_flag (some true) (some true) = true
+same_flag (some false) (some false) = true
+same_flag _ _ = false
+
+abbrev pub gives_flags : (have need : Option Flags) → Bool
+gives_flags _ none = true
+gives_flags none (some _) = false
+gives_flags (some f) (some g) =
+    same_flag f.cf g.cf
+    && (same_flag f.pf g.pf && (same_flag f.zf g.zf && (same_flag f.sf g.sf && same_flag f.of g.of)))
+
+abbrev pub covers : (have need : Known) → Bool
+covers have need =
+    all_values have.values need.values
+    && (all_bits have.vectors need.vectors
+      && (all_bits have.highs need.highs
+        && ((have.flags || not need.flags)
+          && ((have.uncarried || not need.uncarried)
+            && (gives_flags have.exact need.exact && has_slots have.slots need.slots)))))
+
+-- ## The certificate
+
+mod _ (nodes : Tree Node) where
+  abbrev pub is_node : Ahead → Option Node → Bool
+  is_node _ none = false
+  is_node there (some node) = eqb node.at there.pc && covers there.known node.known
+
+  abbrev pub all_nodes : List Ahead → List ℕ → Bool
+  all_nodes [] [] = true
+  all_nodes [] (_ ∷ _) = false
+  all_nodes (_ ∷ _) [] = false
+  all_nodes (there ∷ rest) (name ∷ names) =
+      is_node there (look_up nodes name) && all_nodes rest names
+
+  -- One place has one node. With two, the marks of both would be claimed of a run that gets there.
+  abbrev pub is_apart : (pc name : ℕ) → List Ahead → List ℕ → Bool
+  is_apart pc name (there ∷ rest) (other ∷ names) =
+      (eqb name other || not (eqb pc there.pc)) && is_apart pc name rest names
+  is_apart _ _ _ _ = true
+
+  abbrev pub each_apart : List Ahead → List ℕ → Bool
+  each_apart (there ∷ rest) (name ∷ names) = is_apart there.pc name rest names && each_apart rest names
+  each_apart _ _ = true
+
+  abbrev pub leads_on : Option (List Ahead) → List ℕ → Bool
+  leads_on none _ = false
+  leads_on (some there) names = all_nodes there names && each_apart there names
+
+-- A parameter is either secret or public. Nothing else can be claimed of one.
+abbrev pub is_label : Value → Bool
+is_label secret = true
+is_label public = true
+is_label _ = false
+
+abbrev pub are_labels : List Value → Bool
+are_labels [] = true
+are_labels (v ∷ rest) = is_label v && are_labels rest
+
+-- The end of the stack has to be somewhere that a real one can be. Otherwise the theorem would say nothing.
+abbrev pub most_stack : ℕ
+most_stack = 4294967296
+
+-- The public ones of the parameters that are passed on the stack, eight bytes each.
+abbrev pub argument_slots : (at : ℕ) → List Bool → List Slot
+argument_slots _ [] = []
+argument_slots at (true ∷ rest) =
+    record { at = at; size = 8; value = public } ∷ argument_slots (at + 8) rest
+argument_slots at (false ∷ rest) = argument_slots (at + 8) rest
+
+-- By number. The first is the one that the theorem is about.
+abbrev pub part_at : Certificate → ℕ → Option Part
+part_at it zero = some it.main
+part_at it (suc n) = look_up it.others n
+
+-- What each register is known to hold. A function that is called must leave rbx, rbp and r12 to r15 as they were. `v` is for those,
+-- `p` for the others.
+abbrev pub by_register : (p v : ℕ → Value) → (top : Value) → List Value
+by_register p v top = [ p 0, p 1, p 2, v 3, top, v 5, p 6, p 7, p 8, p 9, p 10, p 11, v 12, v 13, v 14, v 15 ]
+
+abbrev pub labels_in : List Bool → ℕ → Value
+labels_in registers r = public_if (get_or registers r false)
+
+abbrev pub known_of : List Value → Left → List Slot → Known
+known_of values left slots = record {
+  values = values;
+  vectors = left.vectors;
+  highs = left.highs;
+  flags = false;
+  uncarried = false;
+  exact = none;
+  slots = slots;
+}
+
+-- When it has returned, its caller still knows what it did of the saved registers, and of the stack above the function's
+-- part.
+abbrev pub known_in_caller : (before : Known) → Left → (top : ℕ) → List Slot → Known
+known_in_caller before left top slots =
+    known_of (by_register (labels_in left.registers) (λ r. get_or before.values r secret) (frame top)) left slots
+
+-- When it returns, nothing of its own part of the stack counts any more.
+abbrev pub known_left : Part → Left → Known
+known_left part left = known_of (by_register (labels_in left.registers) saved (frame (part.layout.depth + 8))) left []
+
+-- What is in a saved register, which the function's caller may say is the same in both runs.
+abbrev pub as_given : List Value → ℕ → Value
+as_given parameters r = cond (is_public (get_or parameters r secret)) (kept r) (saved r)
+
+-- A parameter in a register that is public is also known to be what that register held on entry.
+abbrev pub as_passed : List Value → ℕ → Value
+as_passed parameters r = cond (is_public (get_or parameters r secret)) (kept r) secret
+
+-- What the parameters' labels say, with the stack pointer in its place and the return address there.
+abbrev pub at_entry : Part → Known
+at_entry part = record {
+  values = by_register (as_passed part.parameters) (as_given part.parameters) (frame part.layout.depth);
+  vectors = [];
+  highs = [];
+  flags = false;
+  uncarried = false;
+  exact = none;
+  slots =
+    record { at = part.layout.depth; size = 8; value = home }
+    ∷ argument_slots (part.layout.depth + 8) part.arguments;
+}
+
+abbrev pub all_above : (limit : ℕ) → List Slot → Bool
+all_above _ [] = true
+all_above limit (s ∷ rest) = leb limit s.at && all_above limit rest
+
+-- The instructions after which no run goes on.
+abbrev pub stops : Inst → Bool
+stops Inst.Ud2 = true
+stops _ = false
+
+-- ## A call
+
+-- `there` is what is known in the caller as the function begins, with the stack pointer at `top`. The function's part of
+-- the stack lies inside the caller's. The caller counts on what is above that, if the node `onto` says so.
+abbrev pub enters : (part : Part) (there : Ahead) (g : Part) (left : Left) (top : ℕ) (onto : Node) → Bool
+enters part there g left top onto =
+    let limit = top - g.layout.depth + g.layout.span in
+    eqb there.pc g.start
+    && (leb g.layout.depth top
+    && (leb limit part.layout.span
+    && (eqb g.layout.size part.layout.size
+    && ((not g.layout.frozen || part.layout.frozen)
+    && ((not g.layout.aligned || (part.layout.aligned && eqb ((top - g.layout.depth) % 64) 0))
+    && (all_values there.known.values g.parameters
+    && (has_slot there.known.slots (record { at = top; size = 8; value = code onto.at })
+    && (has_slots there.known.slots (argument_slots (top + 8) g.arguments)
+    && (has_slots there.known.slots onto.known.slots
+    && (all_above limit onto.known.slots
+    && covers (known_in_caller there.known left (top + 8) onto.known.slots)
+      onto.known))))))))))
+
+abbrev pub calls_it : (part : Part) (there : Ahead) (g : Part) → Option Left → (top : Value) → Option Node → Bool
+calls_it part there g (some left) (frame top) (some onto) = enters part there g left top onto
+calls_it _ _ _ _ _ _ = false
+
+abbrev pub calls_on : (part : Part) → List Ahead → (ahead : List ℕ) → Option Part → Bool
+calls_on part (there ∷ []) (name ∷ []) (some g) =
+    calls_it part there g g.left (value_of part.layout there.known rsp) (look_up part.nodes name)
+calls_on _ _ _ _ = false
+
+-- A function that is called returns with the stack pointer and the saved registers as they were. Of one that nothing
+-- calls by its number, this isn't asked.
+abbrev pub returns_as : Part → Option Left → Option Known → Bool
+returns_as _ none _ = true
+returns_as _ (some _) none = false
+returns_as part (some left) (some after) = covers after (known_left part left)
+
+abbrev pub comes_back : Part → Known → Bool
+comes_back part k = returns_as part part.left (gone_home part.layout k)
+
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) where
+  abbrev pub goes_on : Part → Node → Inst → (calls : Option ℕ) → List Ahead → Bool
+  goes_on part node _ (some name) there = calls_on part there node.ahead (part_at it name)
+  goes_on part node inst none [] = leads_on part.nodes (some []) node.ahead && (stops inst || comes_back part node.known)
+  goes_on part node _ none (first ∷ rest) = leads_on part.nodes (some (first ∷ rest)) node.ahead
+
+  abbrev pub steps_on : Part → Node → Inst → Option (List Ahead) → Bool
+  steps_on _ _ _ none = false
+  steps_on part node inst (some there) = goes_on part node inst node.calls there
+
+  abbrev pub holds_at : Part → Node → Option Line → Bool
+  holds_at _ node none = is_some (look_up it.exits node.at)
+  holds_at part node (some line) =
+      node.marks.never
+      || steps_on part node line.inst (follow part.layout steady node.marks line.inst line.next node.known)
+
+  abbrev pub each_holds : Part → Tree Node → Bool
+  each_holds _ leaf = true
+  each_holds part (fork _ node less more) =
+      holds_at part node (look_up lines node.at) && (each_holds part less && each_holds part more)
+
+  abbrev pub part_holds : Part → Bool
+  part_holds part =
+      are_labels part.parameters
+      && (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span
+      && (is_node part.nodes (record { pc = part.start; known = at_entry part }) (look_up part.nodes part.entry)
+        && each_holds part part.nodes))
+
+  abbrev pub others_hold : Tree Part → Bool
+  others_hold leaf = true
+  others_hold (fork _ part less more) = part_holds part && (others_hold less && others_hold more)
+
+  abbrev pub check : Bool
+  check =
+      leb it.main.layout.span most_stack
+      && (leb it.main.layout.size most_stack && (part_holds it.main && others_hold it.others))

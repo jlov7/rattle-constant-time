@@ -1,0 +1,111 @@
+# The proof
+
+For readers who know some formal verification. The [README](../README.md) has the short version.
+
+## The theorem
+
+The last definition of [`X25519.antt`](../proof/src/X25519.antt), `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
+
+**`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
+
+What the watcher sees is in [`Watched.antt`](../proof/src/Watched.antt): the address of each instruction, the address and size of each access to memory, and the operands of each instruction that isn't listed as steady.
+
+**`on_the_processor`.** Two runs of the processor from such states go through the same instruction addresses, one after another, for as long as `exec` has a result. This is about one thread that runs alone, with fixed rights to memory, on a processor with the x86-64-v3 features. It is about the addresses of instructions. The accesses to memory that the watcher sees are those of `exec`.
+
+<details>
+<summary>Both statements, as AnTT reads them</summary>
+
+```
+pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → OffStack base low Shared certificate.main.layout s.core.gpr (reached_by reach 0)
+    → (steps : ℕ)
+    → watched listed lines base steps s ≡ watched listed lines base steps t
+```
+
+```
+pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ → Bool)
+    → IsVersion3 machine
+    → (base low : ℕ) (Shared : ℕ → Type 0)
+    → HasText image base text
+    → base + certificate.main.layout.size < 2 ^ 47
+    → low + certificate.main.layout.span < 2 ^ 64
+    → ((a : ℕ) → Shared a →
+      Elsewhere base low Shared certificate.main.layout a
+      × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
+    → (one other : Cpu Registers)
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters certificate.main.arguments
+      (state_of machine image readable writable one) (state_of machine image readable writable other)
+    → OffStack base low Shared certificate.main.layout (state_of machine image readable writable one).core.gpr (reached_by reach 0)
+    → (count : ℕ) {end_one end_other : Cpu Registers}
+    → (goes_one : Steps machine image readable writable count one end_one) (goes_other : Steps machine image readable writable count other end_other)
+    → let seen = watched listed lines base count (state_of machine image readable writable one) in
+      (seen ≡ watched listed lines base count (state_of machine image readable writable other))
+      × Begins (addresses seen.events) (went machine image readable writable goes_one)
+      × Begins (addresses seen.events) (went machine image readable writable goes_other)
+```
+
+</details>
+
+### What it assumes
+
+| Premise | In words |
+| --- | --- |
+| `Comparable` | the two states agree in what is listed above, and the return address isn't inside these functions |
+| `Placed` | the function's part of the stack fits in the address space |
+| `base + size < 2 ^ 47` | the program lies where user programs do |
+| `OffStack` | the 32 bytes at `rdi` are off the function's part of the stack, which goes from 1,464 bytes below the stack pointer on entry to the end of the return address |
+| `HasText`, `IsVersion3` | for the processor only: the bytes are in memory, and the processor has the features |
+
+`Shared` stands for addresses that hold public constants. This certificate relies on none, so it can be taken as empty.
+
+`OffStack` is needed. [`Example.antt`](../proof/src/Example.antt) has a small function that stores a secret through a pointer. With the pointer elsewhere, the theorem applies to it for any two secrets (`theorem_applies`). With the pointer to its own stack, two runs look different (`is_needed`).
+
+### What it doesn't give
+
+- Neither theorem says that a run gets to the end. Both runs could fault, at the same step.
+- The watch ends when the function returns, or goes to `_overflow`, which is where Rattle's own check of the stack leads. That check compares the stack pointer with `r15`.
+- `all_pointed`, `check` and the other tests in the file are computed by AnTT on this certificate. They say nothing about other code.
+
+## How the proof goes
+
+1. **The checker** (`check`) goes through a certificate. For each instruction the certificate says which registers and stack bytes are the same in both runs, and which addresses are known. The checker computes what is left after the instruction and compares. It refuses if an address, a branch or an operand that shows could depend on a secret.
+2. **Soundness.** If it accepts, two runs that start alike stay alike, by induction on the steps. The certificate has a part for each function, so one that is called a hundred times is checked once.
+3. **Both fault or neither** (`flags_settled`, `are_inside`). `exec` has no result for some steps, for example one that uses a flag that Intel leaves undefined. Runs that use the same addresses, and settled flags, have a result at the same steps. So the theorem needs no premise about faults.
+4. **Stores through pointers** (`all_pointed`). A function writes its result where the caller says. If that were on its own stack, a secret could go over something that it relies on. Each function lists the bytes that it writes through its parameters. At each call AnTT computes that what is handed over is clear of what the calling functions still need. Only the first function's pointers are left as a premise.
+5. **The processor** (`are_real`, `spelled`). Rattle proves that when `exec` has a result, the processor's step agrees with it. This proof uses that theorem as it is.
+
+| Files in `proof/src` | |
+| --- | --- |
+| `Watched`, `Statement`, `Steady` | what a watcher sees, what the theorem says, which instructions count as steady: **read these first** |
+| `Checker`, `Known`, `Text` | the checker, what it knows at each place, and the encoding of the bytes |
+| `Relation`, `Reading`, `Writing`, `Outcomes`, `Steps`, `Moves`, `Weaken`, `Untouched` | each instruction keeps two runs alike |
+| `Calls`, `Sound`, `Discharge`, `Pointed`, `Unmarked` | whole runs, calls, and stores through pointers |
+| `Seen`, `Settled`, `Ready`, `LabelCheck`, `LabelsHold`, `Level`, `Alongside`, `Together` | flags, faults, and the theorem on `exec` |
+| `LinesCheck`, `There`, `Ordinary`, `Lines`, `Addresses`, `Processor` | from `exec` to the processor |
+| `X25519`; `ExampleCode`, `Example` | the result; the example |
+
+## What has to be trusted
+
+- **AnTT**, with its built-in arithmetic. It reports that nothing is assumed.
+- **Rattle's model of the processor**, and that a real one shows no more than the watcher sees.
+- **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. This code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names.
+- **`scripts/audit.py`**, for that comparison and for the one of the bytes with the library. AnTT never sees the library.
+- **The statement itself.** A proof is only as good as what it says, so please read it.
+
+The analysis in the certificate doesn't have to be trusted, nor the tool that wrote it, nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, and where the result goes. `scripts/audit.py` checks that they are what this page says.
+
+## The library
+
+`x25519/library.elf` was compiled by Rattle at the commit in `scripts/setup.sh`, with `--unproved -O3`, from rattle-x25519 at the commit in [NOTICE](../NOTICE). A function was added to the end of each module that mentions the module's functions, so that the compiler keeps them. No function was edited. Compiling needs Rattle's whole toolchain, which takes hours to build, so there is no script for it here. Its SHA-256 is `4dffb912b2e606a4e3c1ca7b9558fba06c71f3bee812112f0fe4329aede702fc`.
+
+## Related work
+
+- [s2n-bignum](https://github.com/awslabs/s2n-bignum) is the closest, and goes further in one way. It has HOL Light proofs that x86 and Arm routines, whole X25519 among them, are constant-time ([paper](https://arxiv.org/abs/2505.14348)) and also correct. The routines are written by hand in assembly, with a proof script for each.
+- [Barthe and others (CCS 2014)](https://inria.hal.science/hal-01101950/document) verify a type system for constant time in Coq, on a language of the CompCert compiler just above assembly.
+- [Barthe and others (POPL 2020)](https://eprint.iacr.org/2019/926) prove that a version of CompCert preserves constant time.
+
+Here one verified checker runs on the bytes that an ordinary optimizing compiler wrote, with no proof script for the function, and on the processor model where that compiler's own proof ends. A search found no earlier work on constant time for Rattle. That isn't proof that there is none.

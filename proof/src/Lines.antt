@@ -1,0 +1,149 @@
+-- An image that has the file's bytes has the certificate's lines. What this takes of the certificate, it computes: that the
+-- bytes are those that Rattle's encoder writes (`spelled`), and that the encoder speaks of such lines (`are_real`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.LinesCheck use are_operands, are_real, each-real, encodable, fits_inst, inst-fits, split
+from Timing.Text use Text, begins, every_line, is_in, skip, spelled
+from Timing.There use HasLines, IsThere
+from Timing.Watched use Code, fork, leaf, look_up
+from Timing.Ordinary use IsVersion3, can_run, is_ordinary
+from Rattle.parts.specs.Lemmas.Rows use encodes
+from Rattle.parts.specs.Spells use bytes_of
+from Rattle.parts.specs.Table use parts_of
+from Rattle.x64.specs.Exec use is_sync
+from Rattle.x64.specs.Needs use always_runs, runs
+from Rattle.x64.specs.Operand use byte
+from Rattle.x64.types use Inst
+from Rattle.x86_processor.specs.Instruction use Host
+from Rattle.x86_processor.specs.Lemmas.Execute use byte_at, same_length
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use in_range
+from RattleLemmas.Tests use Passes
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from X86.Base.Bits use toNat
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (image : Image) (base : ℕ) where
+  abbrev pub HasByte : (address byte : ℕ) → Type 0
+  HasByte address byte = (image.bytes address ≡ some byte) × (in_range image.code address ≡ true) × (byte < 256)
+
+  abbrev pub HasPiece : (start : ℕ) → List ℕ → Type 0
+  HasPiece start piece = (i : ℕ) → i < length piece → HasByte (base + start + i) (get_or piece i 0)
+
+  -- The file is loaded at `base`: its code is in the image, piece by piece.
+  abbrev pub HasText : Text → Type 0
+  HasText leaf = Unit {0}
+  HasText (fork start piece less more) = HasPiece start piece × HasText less × HasText more
+
+begun : (long short : List ℕ) → begins long short ≡ true → (i : ℕ) → i < length short
+    → (i < length long) × (get_or long i 0 ≡ get_or short i 0)
+begun _ [] _ _ never = absurd (omega never)
+begun [] (_ ∷ _) never _ _ = grind_qf
+begun (a ∷ _) (b ∷ _) is zero _ = let (same, _) = split (eqb a b) _ is in (omega, grind_qf)
+begun (a ∷ long) (b ∷ short) is (suc i) below =
+    let (_, is) = split (eqb a b) _ is in
+    let (inside, same) = begun long short is i (omega below) in
+    (omega inside, same)
+
+skipped : (n : ℕ) (list : List ℕ) (i : ℕ) → i < length (skip n list)
+    → (n + i < length list) × (get_or (skip n list) i 0 ≡ get_or list (n + i) 0)
+skipped zero list i below = let e : 0 + i ≡ i = omega in (omega below, ap (λ j. get_or list j 0) (sym e))
+skipped (suc _) [] _ never = absurd (omega never)
+skipped (suc n) (first ∷ rest) i below =
+    let (inside, same) = skipped n rest i below in
+    let e : suc n + i ≡ suc (n + i) = omega in
+    (omega inside, same ∙ ap (λ j. get_or (first ∷ rest) j 0) (sym e))
+
+mod _ (image : Image) (base : ℕ) where
+  in-text : (text : Text) (start : ℕ) (piece : List ℕ) (at : ℕ) (bytes : List ℕ)
+      → HasText image base text
+      → HasPiece image base start piece
+      → is_in text start piece at bytes ≡ true
+      → HasPiece image base at bytes
+  in-text leaf start piece at bytes _ here is = λ i below.
+      let (after, is) = split (leb start at) _ is in
+      let after : start ≤ at = grind_qf in
+      let (inside, same) = begun (skip (at - start) piece) bytes is i below in
+      let (within, same') = skipped (at - start) piece i inside in
+      let e : base + start + (at - start + i) ≡ base + at + i = omega in
+      subst (λ b. HasByte image base (base + at + i) b) (sym same' ∙ same)
+        (subst (λ a. HasByte image base a (get_or piece (at - start + i) 0)) e (here (at - start + i) within))
+  in-text (fork here bytes_here less more) start piece at bytes (own, left, right) before is =
+      by_side (ltb at here) (in-text less start piece at bytes left before) (in-text more here bytes_here at bytes right own) is
+    where
+      by_side : (side : Bool)
+          → (is_in less start piece at bytes ≡ true → HasPiece image base at bytes)
+          → (is_in more here bytes_here at bytes ≡ true → HasPiece image base at bytes)
+          → cond side (is_in less start piece at bytes) (is_in more here bytes_here at bytes) ≡ true
+          → HasPiece image base at bytes
+      by_side true left _ is = left is
+      by_side false _ right is = right is
+
+allowed : (i : Inst) → Passes (is_sync i || runs i)
+allowed (Inst.Sync _ _ _ _) = tt
+allowed i = by_or (is_sync i) _ (always_runs i)
+  where
+    by_or : (a b : Bool) → b ≡ true → Passes (a || b)
+    by_or true _ _ = tt
+    by_or false true _ = tt
+    by_or false false never = grind_qf
+
+-- A file that is loaded at `base`, on a processor with what Rattle asks of one.
+pub lines-are-there : (machine : Host) (image : Image) (base limit : ℕ) (text : Text) (code : Code)
+    → IsVersion3 machine
+    → HasText image base text
+    → spelled text code ≡ true
+    → are_real limit code ≡ true
+    → base + limit < 2 ^ 47
+    → HasLines machine image code base
+lines-are-there machine image base limit text code version loaded spells real room at line at_line =
+    by_place (leb base at) refl at_line
+  where
+    by_place : (after : Bool)
+        → leb base at ≡ after
+        → cond after (look_up code (at - base)) none ≡ some line
+        → IsThere machine image at line.inst (base + line.next)
+    by_place false _ never = grind_qf
+    by_place true after found =
+        let after : base ≤ at = grind_qf in
+        let i = line.inst in
+        let offset : ℕ = at - base in
+        let e : base + offset ≡ at = omega in
+        let (in_file, ends) =
+          split (is_in text 0 [] offset (bytes_of i)) (eqb line.next (offset + length (bytes_of i)))
+            (every_line text code spells offset line found) in
+        let ends : line.next ≡ offset + length (bytes_of i) = grind_qf in
+        let (fits, is) = split (fits_inst i) _ (each-real limit code offset line real found) in
+        let (operands, low) = split (are_operands (parts_of i).operands) _ is in
+        let low : line.next ≤ limit = grind_qf in
+        let fit = inst-fits i fits in
+        let is_real = encodable i operands in
+        let has = in-text image base text 0 [] offset (bytes_of i) loaded (λ _ never. absurd (omega never)) in_file in
+        let runs_it = can_run machine i version (allowed i) in
+        let has_bytes : (j : ℕ) → j < length (bytes_of i) → HasByte image base (at + j) (get_or (bytes_of i) j 0) =
+          λ j below. subst (λ a. HasByte image base (a + j) (get_or (bytes_of i) j 0)) e (has j below) in
+        let next_is : base + line.next ≡ at + length (bytes_of i) = omega in
+        record {
+          is_read = record {
+            bytes = map byte (bytes_of i);
+            in_image = λ j b listed.
+                let (inside, same) = byte_at (bytes_of i) j b listed in
+                let it = has_bytes j inside in
+                (it.0 ∙ ap some (sym (toNat-ofNat_of_lt 8 _ it.2) ∙ ap toNat same), it.1);
+            decodes = λ core. (encodes i fit is_real).0 _ (runs_it.0 core);
+            ends = next_is ∙ ap (λ n. at + n) (same_length (bytes_of i));
+          };
+          is_usual = λ usual. record {
+            bytes = bytes_of i;
+            in_image = has_bytes;
+            ends = (next_is, omega);
+            encodes = ((encodes i fit is_real).0, record { fit = fit; real = is_real });
+            can_run = runs_it;
+            is_simple = is_ordinary i fit is_real usual;
+          };
+        }

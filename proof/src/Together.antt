@@ -1,0 +1,216 @@
+-- Two calls look the same to a watcher, faults and all: if a step of one has no result, that step of the other has none
+-- either. So nothing has to be assumed about faults. This needs the check of flags, that branches go to places in the file,
+-- and that the operands of a division aren't secret.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌
+from Timing.Alongside use alongside, lands, lands_inside, perms
+from Timing.Checker use Certificate, check, others_hold, part_holds
+from Timing.Known use Layout
+from Timing.LabelCheck use Labels, flags_settled, leads_settled, line_settled, seen_at
+from Timing.LabelsHold use Labelled, by_reached, goes-along, labelled-first, node-settled
+from Timing.Level use Level, flip, is_total, level
+from Timing.Relation use both
+from Timing.Seen use Seen, after_inst, reads_known
+from Timing.Settled use inst-knows, ready-by
+from Timing.Sound use
+    Meets, Onward, Stands, certified_by, free, here_is, is_away, meets-first, meets_at, onward, stands
+from Timing.Statement use Comparable, Placed, Position, Vouched
+from Timing.Steady use listed, usual
+from Timing.Unmarked use all_unmarked, unmarked
+from Timing.Watched use
+    Away, Code, Line, Watched, after, faults, fork, goes_to, leaf, leaves, line_at, look_up, runs, shows, watched,
+    watched_line
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use State
+from Rattle.x64.types use Op-Type as Op, WideOp
+from RattleLemmas.Memory use Permission
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some, some-injective, some-ne-none
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What is computed
+
+abbrev pub are_inside : Layout → Code → Bool
+are_inside _ leaf = true
+are_inside layout (fork _ line less more) =
+    lands_inside layout line.inst line.next && (are_inside layout less && are_inside layout more)
+
+inside-there : (layout : Layout) (code : Code) (at : ℕ) (line : Line)
+    → are_inside layout code ≡ true
+    → look_up code at ≡ some line
+    → lands_inside layout line.inst line.next ≡ true
+inside-there _ leaf _ _ _ never = grind_qf
+inside-there layout (fork key here less more) at line is found =
+    let (this, is) = both (lands_inside layout here.inst here.next) _ is in
+    let (left, right) = both (are_inside layout less) _ is in
+    by_key (eqb at key) (ltb at key) this (inside-there layout less at line left) (inside-there layout more at line right) found
+  where
+    by_key : (at_key below : Bool)
+        → lands_inside layout here.inst here.next ≡ true
+        → (look_up less at ≡ some line → lands_inside layout line.inst line.next ≡ true)
+        → (look_up more at ≡ some line → lands_inside layout line.inst line.next ≡ true)
+        → cond at_key (some here) (cond below (look_up less at) (look_up more at)) ≡ some line
+        → lands_inside layout line.inst line.next ≡ true
+    by_key true _ this _ _ found = subst (λ (l : Line). lands_inside layout l.inst l.next ≡ true) (some-injective _ _ found) this
+    by_key false true _ left _ found = left found
+    by_key false false _ _ right found = right found
+
+-- A division shows its operands.
+abbrev pub Careful : (Op → Bool) → Type 0
+Careful steady = (op : Op) → is_total op ≡ false → steady op ≡ false
+
+pub usual-is-careful : Careful usual
+usual-is-careful (Op.Wide WideOp.Div _ _) _ = refl
+usual-is-careful (Op.Wide WideOp.Idiv _ _) _ = refl
+usual-is-careful _ never = grind_qf
+
+pub listed-is-careful : Careful listed
+listed-is-careful (Op.Wide WideOp.Div _ _) _ = refl
+listed-is-careful (Op.Wide WideOp.Idiv _ _) _ = refl
+listed-is-careful _ never = grind_qf
+
+-- ## Both runs
+
+mod _ (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) (careful : Careful steady)
+    (checked : check steady code it ≡ true) (settled : flags_settled labels code it ≡ true)
+    (inside : are_inside it.main.layout code ≡ true) (base : ℕ) (room : base + it.main.layout.size < 2 ^ 47)
+    (Shared : ℕ → Type 0) (permissions : ℕ → Permission) where
+  abbrev certified : (part_holds steady code it it.main && others_hold steady code it it.others) ≡ true
+  certified = certified_by steady code it checked
+
+  abbrev run : ℕ → State → Watched
+  run = watched steady code base
+
+  abbrev line_run : ℕ → Option Line → State → Watched
+  line_run n = watched_line steady code base (run n)
+
+  abbrev Together : ℕ → Type 1
+  Together n =
+      (at : Position) (s t : State)
+      → Meets steady code it certified base Shared permissions (free steady code it base Shared permissions) at s t
+      → Vouched steady base Shared code it n at s t
+      → Labelled labels code it settled at s t
+      → run n s ≡ run n t
+
+  away-too : (n : ℕ) (s t : State) → s.pc ≡ t.pc → Away code base s.pc → run n s ≡ run n t
+  away-too zero _ _ _ _ = refl
+  away-too (suc n) s t same away =
+      ap (λ o. line_run n o s) away
+      ∙ ap (λ a. record { events = [ runs a ]; end = leaves }) same
+      ∙ sym (ap (λ o. line_run n o t) (subst (Away code base) same away))
+
+  together : (n : ℕ) → Together n
+  together zero _ _ _ _ _ _ = refl
+  together (suc n) at s t meet fair labelled = by_line (together n) (look_up code meet.node.at) refl
+    where
+      here : (found : Option Line) → look_up code meet.node.at ≡ found
+          → (line_at code base s.pc ≡ found) × (line_at code base t.pc ≡ found)
+      here _ found =
+          (here_is steady code it certified base Shared permissions (free steady code it base Shared permissions) meet.node.at s.pc meet.places.0 ∙ found,
+            here_is steady code it certified base Shared permissions (free steady code it base Shared permissions) meet.node.at t.pc meet.places.1 ∙ found)
+      by_line : Together n → (found : Option Line) → look_up code meet.node.at ≡ found → run (suc n) s ≡ run (suc n) t
+      by_line _ none found =
+          ap (λ o. line_run n o s) (here none found).0
+          ∙ ap (λ a. record { events = [ runs a ]; end = leaves }) (meet.places.0 ∙ sym meet.places.1)
+          ∙ sym (ap (λ o. line_run n o t) (here none found).1)
+      by_line go_on (some line) found =
+          let (l, r) = here (some line) found in
+          ap (λ o. line_run n o s) l
+          ∙ ap₂ (λ a seen. after (runs a ∷ seen) (goes_to steady code base (run n) (exec line.inst (base + line.next) s.core)))
+              (meet.places.0 ∙ sym meet.places.1) seen
+          ∙ ap (after (runs t.pc ∷ shows t.core steady line.inst)) (by_exec _ _ refl refl)
+          ∙ sym (ap (λ o. line_run n o t) r)
+        where
+          b : Seen
+          b = seen_at labels at.part at.name
+          known : Stands steady code it certified base Shared permissions (free steady code it base Shared permissions) at s t meet.node.marks meet.node.known line
+          known = stands steady code it certified base Shared permissions (free steady code it base Shared permissions) n at s t meet fair line found
+          same_perm : s.core.perm ≡ t.core.perm
+          same_perm =
+              perms base at.low known.outer known.layout known.room known.aligned Shared permissions known.off_stack known.is_frozen
+                meet.node.known meet.node.marks s.core t.core known.alike
+          both-facts : Level s.core t.core same_perm (base + line.next) line.inst
+              × (shows s.core steady line.inst ≡ shows t.core steady line.inst)
+          both-facts =
+              alongside base at.low known.outer known.layout known.room known.aligned Shared permissions known.off_stack known.is_frozen
+                meet.node.known meet.node.marks s.core t.core known.alike steady line.inst line.next known.there careful
+                (lands it.main.layout base line.inst line.next room (inside-there it.main.layout code meet.node.at line inside found))
+                known.marked known.follows
+          seen : shows s.core steady line.inst ≡ shows t.core steady line.inst
+          seen = both-facts.1
+          facts : Level s.core t.core same_perm (base + line.next) line.inst
+          facts = both-facts.0
+          reached : meet.node.marks.never ≡ true → ⊥
+          reached = (onward steady code it certified base Shared permissions (free steady code it base Shared permissions) n at s t meet fair line found).0
+          is_settled : line_settled labels code it at.part at.name meet.node (some line) ≡ true
+          is_settled =
+              subst (λ o. line_settled labels code it at.part at.name meet.node o ≡ true) found
+                (node-settled labels code it settled at.part at.name meet.part meet.node meet.is_part meet.is_there)
+          flags-fine : (reads_known b line.inst ≡ true)
+              × (leads_settled labels code it at.part (after_inst line.inst b) meet.node.calls meet.node.ahead ≡ true)
+          flags-fine = both (reads_known b line.inst) _ (by_reached labels code it settled meet.node.marks.never _ reached is_settled)
+          by_exec : (one other : Option State)
+              → exec line.inst (base + line.next) s.core ≡ one
+              → exec line.inst (base + line.next) t.core ≡ other
+              → goes_to steady code base (run n) one ≡ goes_to steady code base (run n) other
+          by_exec none none _ _ = refl
+          by_exec (some s') none left right =
+              let (_, too) =
+                level s.core t.core same_perm line.inst (base + line.next) s' facts
+                  (ready-by line.inst b t.core.flags labelled.other flags-fine.0) left in
+              absurd (some-ne-none _ (sym too ∙ right))
+          by_exec none (some t') left right =
+              let (_, too) =
+                level t.core s.core (sym same_perm) line.inst (base + line.next) t'
+                  (flip s.core t.core same_perm (base + line.next) line.inst facts)
+                  (ready-by line.inst b s.core.flags labelled.one flags-fine.0) right in
+              absurd (some-ne-none _ (sym too ∙ left))
+          by_exec (some s') (some t') left right =
+              on ((onward steady code it certified base Shared permissions (free steady code it base Shared permissions) n at s t meet fair line found).1 s' t' left right).1
+            where
+              on : Onward steady code it certified base Shared permissions (free steady code it base Shared permissions) (Vouched steady base Shared code it n) at meet.part meet.node s' t' → run n s' ≡ run n t'
+              on (meets_at to led meet' fair') =
+                  go_on to s' t' meet' fair'
+                    (goes-along labels code it settled at to meet.part meet.node (after_inst line.inst b) s' t' led flags-fine.1
+                      labelled.none_counts (inst-knows line.inst _ s.core s' b left labelled.one)
+                      (inst-knows line.inst _ t.core t' b right labelled.other))
+              on (is_away same away) = away-too n s' t' same away
+
+-- ## The theorem
+
+-- Whatever the secrets are, two calls that can be compared show a watcher the same, and if one of them faults, so does the
+-- other, at the same step.
+pub same-to-a-watcher : (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels)
+    → Careful steady
+    → check steady code it ≡ true
+    → flags_settled labels code it ≡ true
+    → are_inside it.main.layout code ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout code it.main.start it.main.parameters it.main.arguments s t
+    → (steps : ℕ)
+    → Vouched steady base Shared code it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+    → watched steady code base steps s ≡ watched steady code base steps t
+same-to-a-watcher steady code it labels careful checked settled inside base low Shared s t room placed same steps fair =
+    together steady code it labels careful checked settled inside base room Shared s.core.perm steps _ s t
+      (meets-first steady code it checked base low Shared s t (free steady code it base Shared s.core.perm) tt placed same) fair (labelled-first labels code it settled low s t)
+
+-- If the certificate has no marks and no calls by contract, nothing is left to be shown of the runs.
+pub same-with-no-marks : (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels)
+    → Careful steady
+    → check steady code it ≡ true
+    → flags_settled labels code it ≡ true
+    → are_inside it.main.layout code ≡ true
+    → all_unmarked it.main.nodes ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout code it.main.start it.main.parameters it.main.arguments s t
+    → (steps : ℕ)
+    → watched steady code base steps s ≡ watched steady code base steps t
+same-with-no-marks steady code it labels careful checked settled inside nothing base low Shared s t room placed same steps =
+    same-to-a-watcher steady code it labels careful checked settled inside base low Shared s t room placed same steps
+      (unmarked steady base low Shared code it nothing steps it.main.entry s t)

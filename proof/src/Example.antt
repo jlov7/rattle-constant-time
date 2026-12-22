@@ -1,0 +1,126 @@
+-- That what the theorem on pointers asks can be met, and that it can't do without it. The function in ExampleCode.antt keeps its
+-- public pointer on the stack, stores the secret in rsi through that pointer, and then branches on what it kept:
+--
+--     mov [rsp - 8], rdi; mov [rdi], rsi; mov rax, [rsp - 8]; test rax, rax; je 1f; pause; 1: ret
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.ExampleCode use accepted, certificate, lines
+from Timing.Known use is_public, secret
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.Pointed use Extent, OffStack, Reach, all_pointed, reached_by, same-with-pointers
+from Timing.Seen use Seen
+from Timing.Statement use Comparable, Placed
+from Timing.Steady use usual
+from Timing.Together use are_inside, usual-is-careful
+from Timing.Watched use Event, Watched, fork, leaf, leaves, runs, watched
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.State use State
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from X86.Arith.Scalar use AluOp-apply, resultFlags
+unfoldable from X86.Base.Bits use bit
+unfoldable from X86.Std.BitVec use ofNat, toNat, ◌&&&◌
+unfoldable from Rattle.x64.specs.Values use alu_flags, alu_val
+unfoldable from RattleLemmas.Instructions use perform
+unfoldable from RattleLemmas.Memory use allowed, load_bytes, store_bytes, update
+from RattleLemmas.Memory use writable
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use none
+from std.Path use ap, refl, ◌≡◌
+
+-- The secret is in rsi, and the pointer in rdi. The top of the stack is at 1048576.
+abbrev start : (pointer secret_value : ℕ) → State
+start pointer secret_value = record {
+  core = record {
+    gpr = λ r. cond (eqb r 6) secret_value (cond (eqb r 7) pointer (cond (eqb r 4) 1048576 0));
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = λ _. 0;
+    perm = λ _. writable;
+  };
+  pc = 4096 + certificate.main.start;
+}
+
+abbrev nothing_shared : ℕ → Type 0
+nothing_shared _ = ⊥
+
+abbrev low : ℕ
+low = 1048568
+
+abbrev reach : Reach
+reach = fork 0 [ record { register = 7; from = 0; to = 8 } ] leaf leaf
+
+pointed : all_pointed usual certificate reach lines ≡ true
+unfolding meaning
+pointed = refl
+
+inside : are_inside certificate.main.layout lines ≡ true
+inside = refl
+
+-- The branch is after a comparison, which leaves every flag known.
+abbrev labels : Labels
+labels = fork 0 (fork 4 (record { cf = true; pf = true; zf = true; sf = true; of = true }) leaf leaf) leaf leaf
+
+settled : flags_settled labels lines certificate ≡ true
+settled = refl
+
+placed : (pointer v : ℕ) → Placed 4096 low nothing_shared certificate.main.layout (start pointer v)
+placed _ _ = record {
+  room = omega; code_room = omega; off_stack = λ _ never. absurd never; frozen = λ _ _ never. absurd never; aligned = λ never. absurd (no never);
+}
+  where
+    no : false ≡ true → ⊥
+    no is = grind_qf
+
+-- Any two calls with the same pointer, whatever the secrets are.
+comparable : (pointer v w : ℕ)
+    → Comparable 4096 low nothing_shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments (start pointer v) (start pointer w)
+unfolding load_bytes
+comparable pointer v w = record {
+  return_address = λ _ _. refl; returns_away = (omega, refl); starts = (refl, refl); public_parameters = agree;
+  public_arguments = λ _ never. grind_qf; stack = (refl, refl); shared = λ _ never. absurd never; permissions = refl;
+}
+  where
+    other : (is_6 : Bool) (else_ : ℕ) → is_6 ≡ false → cond is_6 v else_ ≡ cond is_6 w else_
+    other false _ _ = refl
+    other true _ never = grind_qf
+    agree : (r : ℕ) → is_public (get_or certificate.main.parameters r secret) ≡ true
+        → (start pointer v).core.gpr r ≡ (start pointer w).core.gpr r
+    agree zero _ = refl
+    agree (suc zero) _ = refl
+    agree (suc (suc zero)) _ = refl
+    agree (suc (suc (suc zero))) _ = refl
+    agree (suc (suc (suc (suc zero)))) _ = refl
+    agree (suc (suc (suc (suc (suc zero))))) _ = refl
+    agree (suc (suc (suc (suc (suc (suc zero)))))) never = grind_qf
+    agree (suc (suc (suc (suc (suc (suc (suc n))))))) _ = other (eqb (suc (suc (suc (suc (suc (suc (suc n))))))) 6) _ grind
+
+-- The pointer is to eight bytes at 2048.
+off : (v : ℕ) → OffStack 4096 low nothing_shared certificate.main.layout (start 2048 v).core.gpr (reached_by reach 0)
+off _ = (λ a _ below. inl omega, tt)
+
+pub theorem_applies : (v w steps : ℕ) → watched usual lines 4096 steps (start 2048 v) ≡ watched usual lines 4096 steps (start 2048 w)
+theorem_applies v w steps =
+    same-with-pointers usual lines certificate labels reach usual-is-careful accepted settled inside pointed 4096 low nothing_shared
+      (start 2048 v) (start 2048 w) omega (placed 2048 v) (comparable 2048 v w) (off v) steps
+
+-- The run gets to the end: it goes over a branch and seven lines, and returns.
+gets_there : (watched usual lines 4096 9 (start 2048 1)).end ≡ leaves
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌
+gets_there = refl
+
+-- If the pointer is to what the function keeps on its stack, all else that the theorem asks still holds. But the secret goes
+-- over the pointer that was kept, and then the branch tells whether it is zero.
+pub is_needed : watched usual lines 4096 9 (start 1048568 0) ≢ watched usual lines 4096 9 (start 1048568 1)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit
+is_needed same =
+    let counted : length (watched usual lines 4096 9 (start 1048568 0)).events ≡ length (watched usual lines 4096 9 (start 1048568 1)).events =
+      ap (λ (w : Watched). length w.events) same in
+    grind_qf

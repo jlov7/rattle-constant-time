@@ -1,0 +1,332 @@
+-- What is known at one place gives what a node says is known there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Checker use
+    all_bits, all_values, covers, gives_flags, gives_value, has_slot, has_slots, is_covered, on_from, reaches, same_flag
+from Timing.Known use
+    Known, Layout, Slot, Value, code, frame, home, is_public, beyond, kept, number, public, saved, secret
+from Timing.Relation use Agrees, Alike, Entered, SlotAgrees, SlotsAgree, both, by_test, same_of
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.specs.State use Core
+from RattleLemmas.Memory use Permission
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- ## Knowing less
+
+pub values-give : (have need : List Value)
+    → all_values have need ≡ true
+    → (r : ℕ) → gives_value (get_or have r secret) (get_or need r secret) ≡ true
+values-give _ [] _ _ = refl
+values-give [] (v ∷ need) is zero = (both (gives_value secret v) _ is).0
+values-give [] (v ∷ need) is (suc r) = values-give [] need (both (gives_value secret v) _ is).1 r
+values-give (u ∷ have) (v ∷ need) is zero = (both (gives_value u v) _ is).0
+values-give (u ∷ have) (v ∷ need) is (suc r) = values-give have need (both (gives_value u v) _ is).1 r
+
+bits-give : (have need : List Bool)
+    → all_bits have need ≡ true
+    → (r : ℕ) → get_or need r false ≡ true
+    → get_or have r false ≡ true
+bits-give _ [] _ _ never = grind_qf
+bits-give [] (b ∷ need) is zero known = let (left, _) = both (not b) _ is in grind_qf
+bits-give [] (b ∷ need) is (suc r) known = bits-give [] need (both (not b) _ is).1 r known
+bits-give (a ∷ have) (b ∷ need) is zero known = let (left, _) = both (a || not b) _ is in grind_qf
+bits-give (a ∷ have) (b ∷ need) is (suc r) known = bits-give have need (both (a || not b) _ is).1 r known
+
+same-flag : (a b : Option Bool) → same_flag a b ≡ true → a ≡ b
+same-flag none none _ = refl
+same-flag (some true) (some true) _ = refl
+same-flag (some false) (some false) _ = refl
+same-flag none (some _) never = grind_qf
+same-flag (some true) none never = grind_qf
+same-flag (some false) none never = grind_qf
+same-flag (some true) (some false) never = grind_qf
+same-flag (some false) (some true) never = grind_qf
+
+flags-give : (have need : Option Flags)
+    → gives_flags have need ≡ true
+    → (f : Flags) → need ≡ some f
+    → have ≡ some f
+flags-give _ none _ _ never = grind_qf
+flags-give none (some _) never _ _ = grind_qf
+flags-give (some f) (some g) is h known =
+    let (c, is) = both (same_flag f.cf g.cf) _ is in
+    let (p, is) = both (same_flag f.pf g.pf) _ is in
+    let (z, is) = both (same_flag f.zf g.zf) _ is in
+    let (s, o) = both (same_flag f.sf g.sf) _ is in
+    let same : f ≡ g =
+      rw (same-flag f.cf g.cf c, same-flag f.pf g.pf p, same-flag f.zf g.zf z, same-flag f.sf g.sf s,
+          same-flag f.of g.of o) refl in
+    ap some same ∙ known
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
+  less-agrees : (have need : Value) (a b : ℕ)
+      → gives_value have need ≡ true
+      → Agrees base low outer layout have a b
+      → Agrees base low outer layout need a b
+  less-agrees _ secret _ _ _ _ = tt
+  less-agrees have public a b is agree = same_of base low outer layout have a b is agree
+  less-agrees (saved q) (saved r) a b is agree =
+      let e : q ≡ r = grind_qf in subst (λ n. Agrees base low outer layout (saved n) a b) e agree
+  less-agrees (kept q) (saved r) a b is (_, agree) =
+      let e : q ≡ r = grind_qf in subst (λ n. Agrees base low outer layout (saved n) a b) e agree
+  less-agrees (kept q) (kept r) a b is agree =
+      let e : q ≡ r = grind_qf in subst (λ n. Agrees base low outer layout (kept n) a b) e agree
+  less-agrees (beyond q j) (beyond r k) a b is agree =
+      let (l, m) = both (eqb q r) _ is in
+      let e : q ≡ r = grind_qf in
+      let g : j ≡ k = grind_qf in
+      subst (λ n. Agrees base low outer layout (beyond n k) a b) e (subst (λ n. Agrees base low outer layout (beyond q n) a b) g agree)
+  less-agrees (beyond _ _) (saved _) _ _ never _ = grind_qf
+  less-agrees (saved _) (beyond _ _) _ _ never _ = grind_qf
+  less-agrees (beyond _ _) (kept _) _ _ never _ = grind_qf
+  less-agrees (kept _) (beyond _ _) _ _ never _ = grind_qf
+  less-agrees (beyond _ _) (frame _) _ _ never _ = grind_qf
+  less-agrees (frame _) (beyond _ _) _ _ never _ = grind_qf
+  less-agrees (beyond _ _) (code _) _ _ never _ = grind_qf
+  less-agrees (code _) (beyond _ _) _ _ never _ = grind_qf
+  less-agrees (beyond _ _) (number _) _ _ never _ = grind_qf
+  less-agrees (number _) (beyond _ _) _ _ never _ = grind_qf
+  less-agrees (beyond _ _) home _ _ never _ = grind_qf
+  less-agrees home (beyond _ _) _ _ never _ = grind_qf
+  less-agrees secret (beyond _ _) _ _ never _ = grind_qf
+  less-agrees public (beyond _ _) _ _ never _ = grind_qf
+  less-agrees (kept _) (frame _) _ _ never _ = grind_qf
+  less-agrees (frame _) (kept _) _ _ never _ = grind_qf
+  less-agrees (kept _) (code _) _ _ never _ = grind_qf
+  less-agrees (code _) (kept _) _ _ never _ = grind_qf
+  less-agrees (kept _) (number _) _ _ never _ = grind_qf
+  less-agrees (number _) (kept _) _ _ never _ = grind_qf
+  less-agrees (kept _) home _ _ never _ = grind_qf
+  less-agrees home (kept _) _ _ never _ = grind_qf
+  less-agrees secret (kept _) _ _ never _ = grind_qf
+  less-agrees public (kept _) _ _ never _ = grind_qf
+  less-agrees (saved _) (kept _) _ _ never _ = grind_qf
+  less-agrees (frame j) (frame k) a b is agree =
+      let e : j ≡ k = grind_qf in subst (λ n. Agrees base low outer layout (frame n) a b) e agree
+  less-agrees (code j) (code k) a b is agree =
+      let e : j ≡ k = grind_qf in subst (λ n. Agrees base low outer layout (code n) a b) e agree
+  less-agrees home home _ _ _ agree = agree
+  less-agrees secret home _ _ never _ = grind_qf
+  less-agrees public home _ _ never _ = grind_qf
+  less-agrees (frame _) home _ _ never _ = grind_qf
+  less-agrees (code _) home _ _ never _ = grind_qf
+  less-agrees (number _) home _ _ never _ = grind_qf
+  less-agrees home (frame _) _ _ never _ = grind_qf
+  less-agrees home (code _) _ _ never _ = grind_qf
+  less-agrees home (number _) _ _ never _ = grind_qf
+  less-agrees (number j) (number k) a b is agree =
+      let e : j ≡ k = grind_qf in subst (λ n. Agrees base low outer layout (number n) a b) e agree
+  less-agrees secret (number _) _ _ never _ = grind_qf
+  less-agrees public (number _) _ _ never _ = grind_qf
+  less-agrees (frame _) (number _) _ _ never _ = grind_qf
+  less-agrees (code _) (number _) _ _ never _ = grind_qf
+  less-agrees (number _) (frame _) _ _ never _ = grind_qf
+  less-agrees (number _) (code _) _ _ never _ = grind_qf
+  less-agrees secret (frame _) _ _ never _ = grind_qf
+  less-agrees public (frame _) _ _ never _ = grind_qf
+  less-agrees (code _) (frame _) _ _ never _ = grind_qf
+  less-agrees secret (code _) _ _ never _ = grind_qf
+  less-agrees public (code _) _ _ never _ = grind_qf
+  less-agrees (frame _) (code _) _ _ never _ = grind_qf
+  less-agrees secret (saved _) _ _ never _ = grind_qf
+  less-agrees public (saved _) _ _ never _ = grind_qf
+  less-agrees (frame _) (saved _) _ _ never _ = grind_qf
+  less-agrees (code _) (saved _) _ _ never _ = grind_qf
+  less-agrees home (saved _) _ _ never _ = grind_qf
+  less-agrees (number _) (saved _) _ _ never _ = grind_qf
+  less-agrees (saved _) (frame _) _ _ never _ = grind_qf
+  less-agrees (saved _) (code _) _ _ never _ = grind_qf
+  less-agrees (saved _) home _ _ never _ = grind_qf
+  less-agrees (saved _) (number _) _ _ never _ = grind_qf
+
+  -- What gives something public is public.
+  pub public-before : (have need : Value) → gives_value have need ≡ true → is_public need ≡ true → is_public have ≡ true
+  public-before _ secret _ never = grind_qf
+  public-before _ (saved _) _ never = grind_qf
+  public-before _ public is _ = is
+  public-before (frame _) _ _ _ = refl
+  public-before (code _) _ _ _ = refl
+  public-before home _ _ _ = refl
+  public-before (kept _) _ _ _ = refl
+  public-before (beyond _ _) _ _ _ = refl
+  public-before (number _) _ _ _ = refl
+  public-before public _ _ _ = refl
+  public-before secret (frame _) never _ = grind_qf
+  public-before secret (code _) never _ = grind_qf
+  public-before secret home never _ = grind_qf
+  public-before secret (kept _) never _ = grind_qf
+  public-before secret (beyond _ _) never _ = grind_qf
+  public-before (saved _) (beyond _ _) never _ = grind_qf
+  public-before (saved _) (kept _) never _ = grind_qf
+  public-before secret (number _) never _ = grind_qf
+  public-before (saved _) (frame _) never _ = grind_qf
+  public-before (saved _) (code _) never _ = grind_qf
+  public-before (saved _) home never _ = grind_qf
+  public-before (saved _) (number _) never _ = grind_qf
+
+  pub slot-found : (m n : ℕ → ℕ) (have : List Slot) (need : Slot)
+      → has_slot have need ≡ true
+      → SlotsAgree base low outer layout m n have
+      → SlotAgrees base low outer layout m n need
+  slot-found _ _ [] _ never _ = grind_qf
+  slot-found m n (s ∷ rest) need is (first, others) =
+      by_first (eqb s.at need.at && (eqb s.size need.size && gives_value s.value need.value)) refl is
+        λ later. slot-found m n rest need later others
+    where
+      by_first : (here : Bool)
+          → (eqb s.at need.at && (eqb s.size need.size && gives_value s.value need.value)) ≡ here
+          → (here || has_slot rest need) ≡ true
+          → (has_slot rest need ≡ true → SlotAgrees base low outer layout m n need)
+          → SlotAgrees base low outer layout m n need
+      by_first false _ later further = further later
+      by_first true here _ _ =
+          let (at, more) = both (eqb s.at need.at) _ here in
+          let (size, gives) = both (eqb s.size need.size) _ more in
+          let at : s.at ≡ need.at = grind_qf in
+          let size : s.size ≡ need.size = grind_qf in
+          record {
+            bytes = λ known. rw (← at, ← size) (first.bytes (public-before s.value need.value gives known));
+            inside = rw (← at, ← size) first.inside;
+            value = rw (← at, ← size) (less-agrees s.value need.value _ _ gives first.value);
+          }
+
+  -- The bytes from `from` up to `to` are the same.
+  record Upto (m n : ℕ → ℕ) (from to : ℕ) : Type 0 where
+    grows : from ≤ to
+    bytes : (place : ℕ) → from ≤ place → place < to → m (low + place) ≡ n (low + place)
+    inside : from < to → to ≤ layout.span
+
+  further : (m n : ℕ → ℕ) (slots : List Slot) (from at : ℕ)
+      → SlotsAgree base low outer layout m n slots
+      → Upto m n from at
+      → Upto m n from (on_from slots at)
+  further _ _ [] _ _ _ so_far = so_far
+  further m n (s ∷ rest) from at (first, others) so_far =
+      further m n rest from _ others
+        (by_test (λ e. Upto m n from e) (is_public s.value && (leb s.at at && leb at (s.at + s.size))) (s.at + s.size) at
+          (λ is.
+            let (known, is) = both (is_public s.value) _ is in
+            let (starts, ends) = both (leb s.at at) _ is in
+            let starts : s.at ≤ at = grind_qf in
+            let ends : at ≤ s.at + s.size = grind_qf in
+            let grows = so_far.grows in
+            record {
+              grows = omega;
+              bytes = λ place after before. by_place known place after before (ltb place at) refl starts;
+              inside = λ _. first.inside;
+            })
+          λ _. so_far)
+    where
+      by_place : is_public s.value ≡ true → (place : ℕ) → from ≤ place → place < s.at + s.size
+          → (old : Bool) → ltb place at ≡ old
+          → s.at ≤ at
+          → m (low + place) ≡ n (low + place)
+      by_place _ place after before true is _ =
+          let is : place < at = grind_qf in so_far.bytes place after is
+      by_place known place after before false is starts =
+          let is : at ≤ place = grind_qf in
+          let e : low + s.at + (place - s.at) ≡ low + place = omega in
+          subst (λ p. m p ≡ n p) e (first.bytes known (place - s.at) omega)
+
+  done : (m n : ℕ → ℕ) (from at end : ℕ)
+      → leb end at ≡ true
+      → Upto m n from at
+      → from < end
+      → ((place : ℕ) → from ≤ place → place < end → m (low + place) ≡ n (low + place)) × (end ≤ layout.span)
+  done _ _ from at end is so_far some_left =
+      let is : end ≤ at = grind_qf in
+      let inside = so_far.inside omega in
+      (λ place after before. so_far.bytes place after omega, omega)
+
+  all-reached : (m n : ℕ → ℕ) (passes have : List Slot) (from at end : ℕ)
+      → reaches passes have at end ≡ true
+      → SlotsAgree base low outer layout m n have
+      → Upto m n from at
+      → from < end
+      → ((place : ℕ) → from ≤ place → place < end → m (low + place) ≡ n (low + place)) × (end ≤ layout.span)
+  all-reached m n [] have from at end is agree so_far some_left = done m n from at end is so_far some_left
+  all-reached m n (_ ∷ passes) have from at end is agree so_far some_left =
+      by_end (leb end at) refl is
+        (λ later.
+          all-reached m n passes have from (on_from have at) end later agree (further m n have from at agree so_far)
+            some_left)
+        λ there. done m n from at end there so_far some_left
+    where
+      by_end : {Goal : Type 0} → (there : Bool) → leb end at ≡ there
+          → (there || reaches passes have (on_from have at) end) ≡ true
+          → (reaches passes have (on_from have at) end ≡ true → Goal)
+          → (leb end at ≡ true → Goal)
+          → Goal
+      by_end true there _ _ at_end = at_end there
+      by_end false _ later go_on _ = go_on later
+
+  covered-found : (m n : ℕ → ℕ) (have : List Slot) (need : Slot)
+      → is_covered have need ≡ true
+      → SlotsAgree base low outer layout m n have
+      → SlotAgrees base low outer layout m n need
+  covered-found m n have need is agree =
+      let (_, is) = both (gives_value need.value public) _ is in
+      let (plain, is) = both (gives_value public need.value) _ is in
+      let (some_size, there) = both (leb 1 need.size) _ is in
+      let some_size : 1 ≤ need.size = grind_qf in
+      let (bytes, inside) =
+        all-reached m n have have need.at need.at (need.at + need.size) there agree
+          (record { grows = omega; bytes = λ _ after before. absurd omega; inside = λ never. absurd omega })
+          omega in
+      let same : (offset : ℕ) → offset < need.size → m (low + need.at + offset) ≡ n (low + need.at + offset) =
+        λ offset below.
+          let e : low + (need.at + offset) ≡ low + need.at + offset = omega in
+          subst (λ p. m p ≡ n p) e (bytes (need.at + offset) omega omega) in
+      record {
+        bytes = λ _. same;
+        inside = inside;
+        value =
+          less-agrees public need.value _ _ plain
+            (load_bytes_alike m n need.size (low + need.at) (low + need.at) same);
+      }
+
+  one-found : (m n : ℕ → ℕ) (have : List Slot) (need : Slot) (whole : Bool)
+      → has_slot have need ≡ whole
+      → (whole || is_covered have need) ≡ true
+      → SlotsAgree base low outer layout m n have
+      → SlotAgrees base low outer layout m n need
+  one-found m n have need true is _ agree = slot-found m n have need is agree
+  one-found m n have need false _ is agree = covered-found m n have need is agree
+
+  pub slots-found : (m n : ℕ → ℕ) (have need : List Slot)
+      → has_slots have need ≡ true
+      → SlotsAgree base low outer layout m n have
+      → SlotsAgree base low outer layout m n need
+  slots-found _ _ _ [] _ _ = tt
+  slots-found m n have (s ∷ need) is agree =
+      let (here, there) = both (has_slot have s || is_covered have s) _ is in
+      (one-found m n have s (has_slot have s) refl here agree, slots-found m n have need there agree)
+
+  pub weaken : (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (have need : Known) (c d : Core)
+      → covers have need ≡ true
+      → Alike base low outer layout Shared permissions have c d
+      → Alike base low outer layout Shared permissions need c d
+  weaken _ _ have need c d is alike =
+      let (v, is) = both (all_values have.values need.values) _ is in
+      let (x, is) = both (all_bits have.vectors need.vectors) _ is in
+      let (h, is) = both (all_bits have.highs need.highs) _ is in
+      let (f, is) = both (have.flags || not need.flags) _ is in
+      let (u, is) = both (have.uncarried || not need.uncarried) _ is in
+      let (e, s) = both (gives_flags have.exact need.exact) _ is in
+      record {
+        values = λ r. less-agrees _ _ _ _ (values-give have.values need.values v r) (alike.values r);
+        vectors = λ r known. alike.vectors r (bits-give have.vectors need.vectors x r known);
+        highs = λ r known. alike.highs r (bits-give have.highs need.highs h r known);
+        flags = λ known. alike.flags grind_qf;
+        uncarried = λ known. alike.uncarried grind_qf;
+        exact = λ f known. alike.exact f (flags-give have.exact need.exact e f known);
+        slots = slots-found c.mem d.mem have.slots need.slots s alike.slots;
+        shared = alike.shared;
+        rights = alike.rights;
+      }

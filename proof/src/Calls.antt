@@ -1,0 +1,473 @@
+-- A call of a function that the certificate has. Each function's part of the stack lies inside its caller's, and
+-- nothing that a caller counts on is written before the call returns.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Checker use
+    as_given, as_passed, Certificate, Left, Node, Part, all_above, all_values, are_labels, argument_slots, at_entry, by_register, covers, enters, gives_value,
+    has_slot, has_slots, is_label, known_in_caller, known_left, known_of, labels_in, part_at
+from Timing.Known use
+    Ahead, Known, Layout, Slot, Value, code, frame, home, is_public, beyond, kept, number, public, public_if, saved, secret, value_of
+from Timing.Relation use
+    Agrees, Alike, Entered, Held, SlotAgrees, SlotsAgree, both, by_test, public_agrees, same_of
+from Timing.Statement use Counts, Elsewhere, InSlots, Spares, Waiting
+from Timing.Untouched use Misses
+from Timing.Watched use
+    Away, Code, Event, depends_on, hidden, look_up, prefetches, reads, runs, writes
+from Timing.Weaken use public-before, slot-found, slots-found, values-give, weaken
+from Timing.Writing use slot-kept
+from Rattle.x64.specs.State use Core, rsp
+from RattleLemmas.Memory use Permission, can_write, load_bytes
+from RattleLemmas.Proofs.Tests use by_order
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Registers
+
+-- Two lists by register, side by side.
+by-register : (P : ℕ → (one other : Value) → Type 0) (p v p' v' : ℕ → Value) (top top' : Value)
+    → ((r : ℕ) → P r (p r) (p' r))
+    → ((r : ℕ) → P r (v r) (v' r))
+    → P rsp top top'
+    → ((r : ℕ) → P r secret secret)
+    → (r : ℕ) → P r (get_or (by_register p v top) r secret) (get_or (by_register p' v' top') r secret)
+by-register _ _ _ _ _ _ _ of_p _ _ _ zero = of_p 0
+by-register _ _ _ _ _ _ _ of_p _ _ _ (suc zero) = of_p 1
+by-register _ _ _ _ _ _ _ of_p _ _ _ (suc (suc zero)) = of_p 2
+by-register _ _ _ _ _ _ _ _ of_v _ _ (suc (suc (suc zero))) = of_v 3
+by-register _ _ _ _ _ _ _ _ _ of_top _ (suc (suc (suc (suc zero)))) = of_top
+by-register _ _ _ _ _ _ _ _ of_v _ _ (suc (suc (suc (suc (suc zero))))) = of_v 5
+by-register _ _ _ _ _ _ _ of_p _ _ _ (suc (suc (suc (suc (suc (suc zero)))))) = of_p 6
+by-register _ _ _ _ _ _ _ of_p _ _ _ (suc (suc (suc (suc (suc (suc (suc zero))))))) = of_p 7
+by-register _ _ _ _ _ _ _ of_p _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = of_p 8
+by-register _ _ _ _ _ _ _ of_p _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) = of_p 9
+by-register _ _ _ _ _ _ _ of_p _ _ _
+    (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) =
+    of_p 10
+by-register _ _ _ _ _ _ _ of_p _ _ _
+    (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) =
+    of_p 11
+by-register _ _ _ _ _ _ _ _ of_v _ _
+    (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) =
+    of_v 12
+by-register _ _ _ _ _ _ _ _ of_v _ _
+    (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) =
+    of_v 13
+by-register _ _ _ _ _ _ _ _ of_v _ _
+    (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) =
+    of_v 14
+by-register _ _ _ _ _ _ _ _ of_v _ _
+    (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) =
+    of_v 15
+by-register _ _ _ _ _ _ _ _ _ _ of_secret
+    (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc r)))))))))))))))) =
+    of_secret _
+
+labels-are : (list : List Value) → are_labels list ≡ true → (r : ℕ) → is_label (get_or list r secret) ≡ true
+labels-are [] _ _ = refl
+labels-are (v ∷ rest) is zero = (both (is_label v) _ is).0
+labels-are (v ∷ rest) is (suc r) = labels-are rest (both (is_label v) _ is).1 r
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
+  by-label : {a b : ℕ} (v : Value) → is_label v ≡ true → (is_public v ≡ true → a ≡ b) → Agrees base low outer layout v a b
+  by-label secret _ _ = tt
+  by-label public _ agree = agree refl
+  by-label (frame _) never _ = grind_qf
+  by-label (code _) never _ = grind_qf
+  by-label home never _ = grind_qf
+  by-label (number _) never _ = grind_qf
+  by-label (saved _) never _ = grind_qf
+  by-label (kept _) never _ = grind_qf
+  by-label (beyond _ _) never _ = grind_qf
+
+  -- A register that a function put back, or its last eight bytes, is known as it was before.
+  still-agrees : low + layout.span < 2 ^ 64
+      → (v : Value) (x y a b : ℕ)
+      → Agrees base low outer layout v x y
+      → Held x y a b
+      → Agrees base low outer layout v a b
+  still-agrees _ v x y a b agree (inl (p, q)) = rw (p, q) agree
+  still-agrees _ secret _ _ _ _ _ _ = tt
+  still-agrees _ public x y a b same (inr (p, q)) = p ∙ ap (λ i. i % 2 ^ 64) same ∙ sym q
+  still-agrees _ (saved r) x y a b (inl (p, q)) (inr (g, h)) =
+      inr (g ∙ ap (λ i. i % 2 ^ 64) p, h ∙ ap (λ i. i % 2 ^ 64) q)
+  still-agrees _ (saved r) x y a b (inr (p, q)) (inr (g, h)) = inr (omega, omega)
+  still-agrees room (frame k) x y a b (p, q, inside) (inr (g, h)) = (omega, omega, inside)
+  still-agrees _ (kept r) x y a b (same, inl (p, q)) (inr (g, h)) =
+      (g ∙ ap (λ i. i % 2 ^ 64) same ∙ sym h, inr (g ∙ ap (λ i. i % 2 ^ 64) p, h ∙ ap (λ i. i % 2 ^ 64) q))
+  still-agrees _ (kept r) x y a b (same, inr (p, q)) (inr (g, h)) =
+      (g ∙ ap (λ i. i % 2 ^ 64) same ∙ sym h, inr (omega, omega))
+  still-agrees _ (beyond r k) x y a b (same, p) (inr (g, h)) = (g ∙ ap (λ i. i % 2 ^ 64) same ∙ sym h, omega)
+  still-agrees _ (code k) x y a b (p, q, small) (inr (g, h)) = (omega, omega, small)
+  still-agrees _ (number k) x y a b (p, q, small) (inr (g, h)) = (omega, omega, small)
+  still-agrees _ home x y a b (same, small, away) (inr (g, h)) =
+      let e : a ≡ x = omega in
+      (rw (e, h, ← same) omega, rw e small, rw e away)
+
+  -- What a slot holds stays so if no byte of it changes.
+  pub slots-still : (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (m n m' n' : ℕ → ℕ) (slots : List Slot)
+      → SlotsAgree base low outer layout m n slots
+      → ((a : ℕ) → InSlots low slots a → m' a ≡ m a)
+      → ((a : ℕ) → InSlots low slots a → n' a ≡ n a)
+      → SlotsAgree base low outer layout m' n' slots
+  slots-still _ _ _ _ _ _ [] _ _ _ = tt
+  slots-still Shared permissions m n m' n' (s ∷ rest) (first, others) left right =
+      let e : (offset : ℕ) → low + s.at ≤ low + s.at + offset = λ _. omega in
+      (slot-kept base low outer layout Shared permissions m n m' n' s first
+        (λ offset below. left _ (inl (omega, omega)))
+        (λ offset below. right _ (inl (omega, omega))),
+        slots-still Shared permissions m n m' n' rest others (λ a there. left a (inr there)) λ a there. right a (inr there))
+
+-- Arguments on the stack, counted from the caller's part or from the function's.
+arguments-moved : (base low low' : ℕ) (outer outer' : Entered) (layout layout' : Layout) (m n : ℕ → ℕ) (arguments : List Bool)
+    (at at' : ℕ)
+    → low + at ≡ low' + at'
+    → at' + 8 * length arguments ≤ layout'.span
+    → SlotsAgree base low outer layout m n (argument_slots at arguments)
+    → SlotsAgree base low' outer' layout' m n (argument_slots at' arguments)
+arguments-moved _ _ _ _ _ _ _ _ _ [] _ _ _ _ _ = tt
+arguments-moved base low low' outer outer' layout layout' m n (false ∷ rest) at at' e fits slots =
+    arguments-moved base low low' outer outer' layout layout' m n rest (at + 8) (at' + 8) omega omega slots
+arguments-moved base low low' outer outer' layout layout' m n (true ∷ rest) at at' e fits (first, slots) =
+    (record {
+      bytes = λ is offset below. rw (← e) (first.bytes is offset below);
+      inside = omega;
+      value = rw (← e) first.value;
+    },
+      arguments-moved base low low' outer outer' layout layout' m n rest (at + 8) (at' + 8) omega omega slots)
+
+-- What is promised of a call that is under way: which function it is of, what the registers held when it began, where its part
+-- of the stack begins, and which calls wait for it.
+abbrev pub Promises : Type 1
+Promises = (part : ℕ) → (first : ℕ → ℕ) → (low : ℕ) → List Waiting → Type 0
+
+mod _ (lines : Code) (it : Certificate) (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (Promise : Promises) where
+  -- ## The functions that wait
+
+  -- What has to be so of the address space for a function's part of the stack.
+  pub record Fits (low : ℕ) (layout : Layout) : Type 0 where
+    pub room : low + layout.span < 2 ^ 64
+    pub code_room : base + layout.size < 2 ^ 64
+    pub aligned : layout.aligned ≡ true → low % 64 ≡ 0
+    pub off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a
+    pub is_frozen : layout.frozen ≡ true → (a : ℕ) → Shared a → can_write (permissions a) ≡ false
+
+  abbrev pub AllAbove : (limit low : ℕ) → List Slot → Type 0
+  AllAbove _ _ [] = Unit {0}
+  AllAbove limit low (s ∷ rest) = (limit ≤ low + s.at) × AllAbove limit low rest
+
+  -- `part` was called from here, and its part of the stack ends at `limit`.
+  pub record Suspended (w : Waiting) (Holds : (ℕ → ℕ) → Type 0) (Others : Entered → Part → Type 1) (limit : ℕ) (outer : Entered) (part : Part) (low : ℕ)
+      (m n : ℕ → ℕ) : Type 1 where
+    pub caller : Part
+    pub is_part : part_at it w.part ≡ some caller
+    pub fits : Fits w.low caller.layout
+    pub theirs : Entered
+    pub onto : Node
+    pub is_onto : look_up caller.nodes w.onto ≡ some onto
+    pub away : (a : ℕ) → outer.away a → a ≡ base + onto.at
+    pub inside : limit ≤ w.low + caller.layout.span
+    pub above : AllAbove limit w.low w.slots
+    pub slots : SlotsAgree base w.low theirs caller.layout m n w.slots
+    pub left : Left
+    pub leaves : part.left ≡ some left
+    pub resumes : (c d : Core)
+        → Alike base low outer part.layout Shared permissions (known_left part left) c d
+        → SlotsAgree base w.low theirs caller.layout c.mem d.mem w.slots
+        → Alike base w.low theirs caller.layout Shared permissions onto.known c d
+    pub promised : Holds theirs.one
+    pub others : Others theirs caller
+
+  -- Nothing waits for the function that the theorem is about.
+  pub record Outermost (outer : Entered) : Type 1 where
+    pub away : (a : ℕ) → outer.away a → Away lines base a
+
+  abbrev pub Waits : List Waiting → (limit : ℕ) (outer : Entered) (part : Part) (low : ℕ) (m n : ℕ → ℕ) → Type 1
+  Waits [] _ outer _ _ _ _ = Outermost outer
+  Waits (w ∷ rest) limit outer part low m n =
+      Suspended w (λ first. Promise w.part first w.low rest) (λ theirs caller. Waits rest (w.low + caller.layout.span) theirs caller w.low m n) limit outer part low m n
+
+  in-slots-above : (limit low : ℕ) (slots : List Slot) (a : ℕ) → AllAbove limit low slots → InSlots low slots a → limit ≤ a
+  in-slots-above _ _ [] _ _ never = absurd never
+  in-slots-above limit low (s ∷ rest) a (first, _) (inl (from, _)) = omega
+  in-slots-above limit low (s ∷ rest) a (_, others) (inr there) = in-slots-above limit low rest a others there
+
+  pub counts-above : (waiting : List Waiting) (limit : ℕ) (outer : Entered) (part : Part) (low : ℕ) (m n : ℕ → ℕ) (a : ℕ)
+      → Waits waiting limit outer part low m n
+      → Counts waiting a
+      → limit ≤ a
+  counts-above [] _ _ _ _ _ _ _ _ never = absurd never
+  counts-above (w ∷ _) limit _ _ _ _ _ a waits (inl there) = in-slots-above limit w.low w.slots a waits.above there
+  counts-above (w ∷ rest) limit _ _ _ m n a waits (inr there) =
+      let further : w.low + waits.caller.layout.span ≤ a =
+        counts-above rest _ waits.theirs waits.caller w.low m n a waits.others there in
+      let inside = waits.inside in
+      omega
+
+  pub waits-still : (waiting : List Waiting) (limit : ℕ) (outer : Entered) (part : Part) (low : ℕ) (m n m' n' : ℕ → ℕ)
+      → Waits waiting limit outer part low m n
+      → ((a : ℕ) → Counts waiting a → m' a ≡ m a)
+      → ((a : ℕ) → Counts waiting a → n' a ≡ n a)
+      → Waits waiting limit outer part low m' n'
+  waits-still [] _ _ _ _ _ _ _ _ waits _ _ = waits
+  waits-still (w ∷ rest) limit outer part low m n m' n' waits left right = record {
+    caller = waits.caller;
+    is_part = waits.is_part;
+    fits = waits.fits;
+    theirs = waits.theirs;
+    onto = waits.onto;
+    is_onto = waits.is_onto;
+    away = waits.away;
+    inside = waits.inside;
+    above = waits.above;
+    slots =
+      slots-still base w.low waits.theirs waits.caller.layout Shared permissions m n m' n' w.slots waits.slots (λ a there. left a (inl there))
+        λ a there. right a (inl there);
+    left = waits.left;
+    leaves = waits.leaves;
+    resumes = waits.resumes;
+    promised = waits.promised;
+    others =
+      waits-still rest _ waits.theirs waits.caller w.low m n m' n' waits.others (λ a there. left a (inr there))
+        λ a there. right a (inr there);
+  }
+
+  -- Stores that spare what the callers count on miss each byte of it.
+  pub spared : (low : ℕ) (layout : Layout) (waiting : List Waiting) (a : ℕ) (seen : List Event)
+      → Spares base low Shared layout waiting seen
+      → low + layout.span ≤ a
+      → Counts waiting a
+      → Misses a seen
+  spared _ _ _ _ [] _ _ _ = tt
+  spared low layout waiting a (writes p size ∷ rest) (here, more) above counts =
+      (by_order a p inl λ from.
+        by_order a (p + size)
+          (λ within.
+            let e : p + (a - p) ≡ a = omega in
+            absurd
+              (here (a - p) omega (inr (subst (λ i. low + layout.span ≤ i) (sym e) above)) (subst (Counts waiting) (sym e) counts)))
+          inr,
+        spared low layout waiting a rest more above counts)
+  spared low layout waiting a (runs _ ∷ rest) more above counts = spared low layout waiting a rest more above counts
+  spared low layout waiting a (reads _ _ ∷ rest) more above counts = spared low layout waiting a rest more above counts
+  spared low layout waiting a (prefetches _ ∷ rest) more above counts = spared low layout waiting a rest more above counts
+  spared low layout waiting a (depends_on _ _ ∷ rest) more above counts = spared low layout waiting a rest more above counts
+  spared low layout waiting a (hidden ∷ rest) more above counts = spared low layout waiting a rest more above counts
+
+  -- ## Where a function begins
+
+  pub begins : (part : Part) (low : ℕ) (away : ℕ → Type 0) (c d : Core)
+      → are_labels part.parameters ≡ true
+      → part.layout.depth ≤ part.layout.span
+      → ((r : ℕ) → is_public (get_or part.parameters r secret) ≡ true → c.gpr r ≡ d.gpr r)
+      → (c.gpr rsp ≡ low + part.layout.depth) × (d.gpr rsp ≡ low + part.layout.depth)
+      → SlotsAgree base low (record { away = away; one = c.gpr; other = d.gpr }) part.layout c.mem d.mem (at_entry part).slots
+      → ((a : ℕ) → Shared a → c.mem a ≡ d.mem a)
+      → (c.perm ≡ permissions) × (d.perm ≡ permissions)
+      → Alike base low (record { away = away; one = c.gpr; other = d.gpr }) part.layout Shared permissions (at_entry part) c d
+  begins part low away c d labelled inside same (p, q) slots shared rights = record {
+    values =
+      by-register (λ r _ v. Agrees base low outer part.layout v (c.gpr r) (d.gpr r)) (λ r. get_or part.parameters r secret) (as_given part.parameters)
+        (as_passed part.parameters) (as_given part.parameters) (frame part.layout.depth) (frame part.layout.depth)
+        (λ r.
+          by_test (λ v. Agrees base low outer part.layout v (c.gpr r) (d.gpr r)) (is_public (get_or part.parameters r secret)) _ _
+            (λ is_so. (same r is_so, inl (refl, refl))) λ _. tt)
+        (λ r.
+          by_test (λ v. Agrees base low outer part.layout v (c.gpr r) (d.gpr r)) (is_public (get_or part.parameters r secret)) _ _
+            (λ is_so. (same r is_so, inl (refl, refl))) λ _. inl (refl, refl))
+        (p, q, inside)
+        λ _. tt;
+    vectors = λ _ never. grind_qf;
+    highs = λ _ never. grind_qf;
+    flags = λ never. grind_qf;
+    uncarried = λ never. grind_qf;
+    exact = λ _ never. grind_qf;
+    slots = slots;
+    shared = shared;
+    rights = rights;
+  }
+    where
+      outer : Entered
+      outer = record { away = away; one = c.gpr; other = d.gpr }
+
+  -- ## A call
+
+  -- The caller's registers when the function has returned.
+  back : (low low' : ℕ) (outer outer' : Entered) (layout layout' : Layout) (known : Known) (left : Left) (top : ℕ)
+      (slots : List Slot) (depth : ℕ) (c d c' d' : Core)
+      → low + layout.span < 2 ^ 64
+      → low' + depth ≡ low + top
+      → top + 8 ≤ layout.span
+      → Alike base low outer layout Shared permissions known c d
+      → ((r : ℕ) → outer'.one r ≡ c.gpr r)
+      → ((r : ℕ) → outer'.other r ≡ d.gpr r)
+      → Alike base low' outer' layout' Shared permissions
+        (known_of (by_register (labels_in left.registers) saved (frame (depth + 8))) left []) c' d'
+      → SlotsAgree base low outer layout c'.mem d'.mem slots
+      → Alike base low outer layout Shared permissions (known_in_caller known left (top + 8) slots) c' d'
+  back low low' outer outer' layout layout' known left top slots depth c d c' d' room e fits before one other after kept_slots =
+      record {
+        values = λ r.
+          by-register
+            (λ r v w. Agrees base low' outer' layout' v (c'.gpr r) (d'.gpr r) → Agrees base low outer layout w (c'.gpr r) (d'.gpr r))
+            (labels_in left.registers) saved (labels_in left.registers) (λ r. get_or known.values r secret)
+            (frame (depth + 8)) (frame (top + 8))
+            (λ r. same_label (get_or left.registers r false) _ _)
+            (λ r held.
+              still-agrees base low outer layout room _ (c.gpr r) (d.gpr r) _ _ (before.values r)
+                (subst (λ x. Held x (d.gpr r) (c'.gpr r) (d'.gpr r)) (one r)
+                  (subst (λ y. Held (outer'.one r) y (c'.gpr r) (d'.gpr r)) (other r) held)))
+            (λ (p, q, _). (omega, omega, fits))
+            (λ _ _. tt) r (after.values r);
+        vectors = after.vectors;
+        highs = after.highs;
+        flags = λ never. grind_qf;
+        uncarried = λ never. grind_qf;
+        exact = λ _ never. grind_qf;
+        slots = kept_slots;
+        shared = after.shared;
+        rights = after.rights;
+      }
+    where
+      same_label : (b : Bool) (x y : ℕ)
+          → Agrees base low' outer' layout' (public_if b) x y
+          → Agrees base low outer layout (public_if b) x y
+      same_label true _ _ same = same
+      same_label false _ _ _ = tt
+
+  all-above : (limit limit' low : ℕ) (slots : List Slot)
+      → all_above limit slots ≡ true
+      → limit' ≡ low + limit
+      → AllAbove limit' low slots
+  all-above _ _ _ [] _ _ = tt
+  all-above limit limit' low (s ∷ rest) is e =
+      let (first, others) = both (leb limit s.at) _ is in
+      let first : limit ≤ s.at = grind_qf in
+      (omega, all-above limit limit' low rest others e)
+
+  -- Both runs are where the function begins, and its caller waits.
+  pub record Entering (g : Part) (w : Waiting) (waiting : List Waiting) (low : ℕ) (c d : Core) : Type 1 where
+    pub outer : Entered
+    pub passed : outer.one ≡ c.gpr
+    pub top : c.gpr rsp ≡ low + g.layout.depth
+    pub fits : Fits low g.layout
+    pub alike : Alike base low outer g.layout Shared permissions (at_entry g) c d
+    pub waits : Waits (w ∷ waiting) (low + g.layout.span) outer g low c.mem d.mem
+
+  pub entering : (part : Part) (low name' onto' : ℕ) (outer : Entered) (waiting : List Waiting) (there : Ahead) (g : Part)
+      (left : Left) (top : ℕ) (onto : Node) (c d : Core)
+      → part_at it name' ≡ some part
+      → look_up part.nodes onto' ≡ some onto
+      → g.left ≡ some left
+      → value_of part.layout there.known rsp ≡ frame top
+      → enters part there g left top onto ≡ true
+      → are_labels g.parameters ≡ true
+      → g.layout.depth + 8 + 8 * length g.arguments ≤ g.layout.span
+      → Fits low part.layout
+      → Alike base low outer part.layout Shared permissions there.known c d
+      → Waits waiting (low + part.layout.span) outer part low c.mem d.mem
+      → Promise name' outer.one low waiting
+      → (there.pc ≡ g.start)
+        × Entering g (record { part = name'; low = low; onto = onto'; slots = onto.known.slots }) waiting
+          (low + (top - g.layout.depth)) c d
+  entering part low name' onto' outer waiting there g left top onto c d is_part is_onto leaves at_top is labelled room_for fits alike waits promised =
+      let limit : ℕ = top - g.layout.depth + g.layout.span in
+      let (starts, is) = both (eqb there.pc g.start) _ is in
+      let (deep, is) = both (leb g.layout.depth top) _ is in
+      let (inside, is) = both (leb limit part.layout.span) _ is in
+      let (size, is) = both (eqb g.layout.size part.layout.size) _ is in
+      let (frozen, is) = both (not g.layout.frozen || part.layout.frozen) _ is in
+      let (aligned, is) =
+        both (not g.layout.aligned || (part.layout.aligned && eqb ((top - g.layout.depth) % 64) 0)) _ is in
+      let (parameters, is) = both (all_values there.known.values g.parameters) _ is in
+      let (returns, is) = both (has_slot there.known.slots (record { at = top; size = 8; value = code onto.at })) _ is in
+      let (arguments, is) = both (has_slots there.known.slots (argument_slots (top + 8) g.arguments)) _ is in
+      let (counted, is) = both (has_slots there.known.slots onto.known.slots) _ is in
+      let (above, resumed) = both (all_above limit onto.known.slots) _ is in
+      let starts : there.pc ≡ g.start = grind_qf in
+      let deep : g.layout.depth ≤ top = grind_qf in
+      let inside : top - g.layout.depth + g.layout.span ≤ part.layout.span = grind_qf in
+      let size : g.layout.size ≡ part.layout.size = grind_qf in
+      let room = fits.room in
+      let code_room = fits.code_room in
+      let (p, q, _) = subst (λ v. Agrees base low outer part.layout v (c.gpr rsp) (d.gpr rsp)) at_top (alike.values rsp) in
+      let p : c.gpr rsp ≡ low + (top - g.layout.depth) + g.layout.depth = omega in
+      let q : d.gpr rsp ≡ low + (top - g.layout.depth) + g.layout.depth = omega in
+      let e : low + top ≡ low + (top - g.layout.depth) + g.layout.depth = omega in
+      let back_there = slot-found base low outer part.layout c.mem d.mem there.known.slots _ returns alike.slots in
+      let (l, r, small) = back_there.value in
+      let its : Entered = record { away = λ a. a ≡ base + onto.at; one = c.gpr; other = d.gpr } in
+      (starts, record {
+        outer = its;
+        passed = refl;
+        top = p;
+        fits = record {
+          room = omega;
+          code_room = rw size code_room;
+          aligned = λ asked. lies (g.layout.aligned) part.layout.aligned refl refl aligned asked;
+          off_stack = λ a is_shared. off (fits.off_stack a is_shared) inside;
+          is_frozen = λ asked. fits.is_frozen (stays g.layout.frozen part.layout.frozen frozen asked);
+        };
+        alike =
+          begins g _ (λ a. a ≡ base + onto.at) c d labelled omega
+            (λ r is_so.
+              same_of base low outer part.layout _ _ _
+                (public-before base low outer part.layout (value_of part.layout there.known r) (get_or g.parameters r secret)
+                  (values-give there.known.values g.parameters parameters r) is_so)
+                (alike.values r))
+            (p, q)
+            (record {
+              bytes = λ _ offset below. rw (← e) (back_there.bytes refl offset below);
+              inside = omega;
+              value = rw (← e) (l ∙ sym r, rw l small, l);
+            },
+              arguments-moved base low _ outer its part.layout g.layout c.mem d.mem g.arguments (top + 8) (g.layout.depth + 8)
+                omega room_for
+                (slots-found base low outer part.layout c.mem d.mem there.known.slots _ arguments alike.slots))
+            alike.shared alike.rights;
+        waits = record {
+          caller = part;
+          is_part = is_part;
+          fits = fits;
+          theirs = outer;
+          onto = onto;
+          is_onto = is_onto;
+          away = λ _ away. away;
+          inside = omega;
+          above = all-above _ _ low onto.known.slots above omega;
+          slots = slots-found base low outer part.layout c.mem d.mem there.known.slots onto.known.slots counted alike.slots;
+          left = left;
+          leaves = leaves;
+          resumes = λ c' d' after kept_slots.
+            weaken base low outer part.layout Shared permissions _ onto.known c' d' resumed
+              (back low _ outer its part.layout g.layout there.known left top onto.known.slots g.layout.depth c d c' d' room
+                (sym e) omega alike (λ _. refl) (λ _. refl) after kept_slots);
+          promised = promised;
+          others = waits;
+        };
+      })
+    where
+      stays : (asked given : Bool) → (not asked || given) ≡ true → asked ≡ true → given ≡ true
+      stays true true _ _ = refl
+      stays true false never _ = grind_qf
+      stays false _ _ never = grind_qf
+      lies : (asked given : Bool) → g.layout.aligned ≡ asked → part.layout.aligned ≡ given
+          → (not asked || (given && eqb ((top - g.layout.depth) % 64) 0)) ≡ true
+          → asked ≡ true
+          → (low + (top - g.layout.depth)) % 64 ≡ 0
+      lies true true _ is_so is _ =
+          let there : (top - g.layout.depth) % 64 ≡ 0 = grind_qf in
+          let here = fits.aligned is_so in
+          omega
+      lies true false _ _ never _ = grind_qf
+      lies false _ _ _ _ never = grind_qf
+      off : {a : ℕ}
+          → Elsewhere base low Shared part.layout a
+          → top - g.layout.depth + g.layout.span ≤ part.layout.span
+          → Elsewhere base (low + (top - g.layout.depth)) Shared g.layout a
+      off (inl lower) _ = inl omega
+      off (inr upper) inside = inr omega

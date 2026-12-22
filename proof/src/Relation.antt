@@ -1,0 +1,159 @@
+-- Two runs that agree on all that is known at a point in the code.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Known use
+    Known, Layout, Slot, Value, code, frame, home, is_public, locate, moved, beyond, kept, number, numbered, public, public_if, saved, secret, value_of
+from Rattle.x64.specs.Flags use Flags, without
+from Rattle.x64.specs.State use Core, address
+from Rattle.x64.types use Mem-Type as Mem
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLanguage.Options use only_if
+from RattleLemmas.Memory use Permission, load_bytes
+from RattleLemmas.Words use displace
+from X86.State.Control use Flag
+from native.Bool use leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Tests
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false never = grind_qf
+both false _ never = grind_qf
+
+-- What holds in either case holds of the choice.
+pub by_test {ℓ} : {A : Type 0} (Goal : A → Type ℓ) (test : Bool) (a b : A)
+    → (test ≡ true → Goal a)
+    → (test ≡ false → Goal b)
+    → Goal (cond test a b)
+by_test _ true _ _ holds _ = holds refl
+by_test _ false _ _ _ fails = fails refl
+
+pub found_value : {A : Type 0} (test : Bool) (a b : A) → only_if test a ≡ some b → a ≡ b
+found_value true a b found = grind_qf
+found_value false a b never = grind_qf
+
+-- ## The relation
+
+-- What was so when the function was called, which it doesn't know.
+pub record Entered : Type 1 where
+  -- That it returns there is possible.
+  pub away : ℕ → Type 0
+  -- What each register held, in one run and in the other.
+  pub one : ℕ → ℕ
+  pub other : ℕ → ℕ
+
+-- The same, or what is left of it after eight bytes of memory held it.
+abbrev pub Held : (x y a b : ℕ) → Type 0
+Held x y a b = ((a ≡ x) × (b ≡ y)) ⊎ ((a ≡ x % 2 ^ 64) × (b ≡ y % 2 ^ 64))
+
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
+  abbrev pub Agrees : Value → (a b : ℕ) → Type 0
+  Agrees secret _ _ = Unit {0}
+  Agrees public a b = a ≡ b
+  Agrees (saved r) a b = Held (outer.one r) (outer.other r) a b
+  Agrees (kept r) a b = (a ≡ b) × Held (outer.one r) (outer.other r) a b
+  Agrees (beyond r k) a b = (a ≡ b) × (a ≡ (outer.one r + k) % 2 ^ 64)
+  Agrees (frame k) a b = (a ≡ low + k) × (b ≡ low + k) × (k ≤ layout.span)
+  Agrees (code k) a b = (a ≡ base + k) × (b ≡ base + k) × (base + k < 2 ^ 64)
+  Agrees home a b = (a ≡ b) × (a < 2 ^ 64) × outer.away a
+  Agrees (number n) a b = (a ≡ n) × (b ≡ n) × (n < 2 ^ 64)
+
+  pub record SlotAgrees (m n : ℕ → ℕ) (s : Slot) : Type 0 where
+    pub bytes : is_public s.value ≡ true → (offset : ℕ) → offset < s.size → m (low + s.at + offset) ≡ n (low + s.at + offset)
+    pub inside : s.at + s.size ≤ layout.span
+    pub value : Agrees s.value (load_bytes m s.size (low + s.at)) (load_bytes n s.size (low + s.at))
+
+  abbrev pub SlotsAgree : (m n : ℕ → ℕ) → List Slot → Type 0
+  SlotsAgree _ _ [] = Unit {0}
+  SlotsAgree m n (s ∷ rest) = SlotAgrees m n s × SlotsAgree m n rest
+
+  mod _ (Shared : ℕ → Type 0) (permissions : ℕ → Permission) where
+    pub record Alike (k : Known) (c d : Core) : Type 0 where
+      pub values : (r : ℕ) → Agrees (value_of layout k r) (c.gpr r) (d.gpr r)
+      pub vectors : (r : ℕ) → get_or k.vectors r false ≡ true → c.vec r ≡ d.vec r
+      pub highs : (r : ℕ) → get_or k.highs r false ≡ true → c.high r ≡ d.high r
+      pub flags : k.flags ≡ true → c.flags ≡ d.flags
+      pub uncarried : k.uncarried ≡ true → without Flag.cf c.flags ≡ without Flag.cf d.flags
+      pub exact : (f : Flags) → k.exact ≡ some f → (c.flags ≡ f) × (d.flags ≡ f)
+      pub slots : SlotsAgree c.mem d.mem k.slots
+      pub shared : (a : ℕ) → Shared a → c.mem a ≡ d.mem a
+      pub rights : (c.perm ≡ permissions) × (d.perm ≡ permissions)
+
+  -- ## Values
+
+  pub same_of : (v : Value) (a b : ℕ) → is_public v ≡ true → Agrees v a b → a ≡ b
+  same_of public _ _ _ same = same
+  same_of (frame _) _ _ _ (p, q, _) = p ∙ sym q
+  same_of (code _) _ _ _ (p, q, _) = p ∙ sym q
+  same_of home _ _ _ (same, _, _) = same
+  same_of (kept _) _ _ _ (same, _) = same
+  same_of (beyond _ _) _ _ _ (same, _) = same
+  same_of (number _) _ _ _ (p, q, _) = p ∙ sym q
+  same_of secret _ _ never _ = grind_qf
+  same_of (saved _) _ _ never _ = grind_qf
+
+  pub numbered_agrees : (n : ℕ) → Agrees (numbered n) n n
+  numbered_agrees n =
+      by_test (λ v. Agrees v n n) (ltb n (2 ^ 64)) (number n) public
+        (λ is. let small : n < 2 ^ 64 = grind_qf in (refl, refl, small)) λ _. refl
+
+  pub public_agrees : (test : Bool) (a b : ℕ) → (test ≡ true → a ≡ b) → Agrees (public_if test) a b
+  public_agrees true _ _ same = same refl
+  public_agrees false _ _ _ = tt
+
+  mod _ (room : low + layout.span < 2 ^ 64) where
+    pub moved-agrees : (v : Value) (a b : ℕ) (z : ℤ)
+        → Agrees v a b
+        → Agrees (moved layout v z) (displace a z) (displace b z)
+    moved-agrees secret _ _ _ _ = tt
+    moved-agrees (saved _) _ _ _ _ = tt
+    moved-agrees public a b z same = ap (λ x. displace x z) same
+    moved-agrees home a b z (same, _, _) = ap (λ x. displace x z) same
+    moved-agrees (kept _) a b (pos n) (same, inl (p, _)) = (ap (λ x. displace x (pos n)) same, rw p refl)
+    moved-agrees (kept _) a b (pos n) (same, inr (p, _)) = (ap (λ x. displace x (pos n)) same, rw p omega)
+    moved-agrees (kept _) a b (negsuc n) (same, _) = ap (λ x. displace x (negsuc n)) same
+    moved-agrees (beyond _ k) a b (pos n) (same, p) = (ap (λ x. displace x (pos n)) same, rw p omega)
+    moved-agrees (beyond _ _) a b (negsuc n) (same, _) = ap (λ x. displace x (negsuc n)) same
+    moved-agrees (code k) a b z agree = ap (λ x. displace x z) (same_of (code k) a b refl agree)
+    moved-agrees (number n) a b z agree = ap (λ x. displace x z) (same_of (number n) a b refl agree)
+    moved-agrees (frame k) a b (pos n) (p, q, _) =
+        by_test (λ v. Agrees v (displace a (pos n)) (displace b (pos n))) (leb (k + n) layout.span) _ _
+          (λ fits.
+            let fits : k + n ≤ layout.span = grind_qf in
+            (rw p omega, rw q omega, fits))
+          λ _. rw (p, q)
+    moved-agrees (frame k) a b (negsuc n) (p, q, inside) =
+        by_test (λ v. Agrees v (displace a (negsuc n)) (displace b (negsuc n))) (leb (suc n) k) _ _
+          (λ fits.
+            let fits : suc n ≤ k = grind_qf in
+            (rw p omega, rw q omega, omega))
+          λ _. rw (p, q)
+
+    mod _ (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
+        (alike : Alike Shared permissions k c d) where
+      pub same_register : (r : ℕ)
+          → is_public (value_of layout k r) ≡ true
+          → c.gpr r ≡ d.gpr r
+      same_register r is = same_of (value_of layout k r) _ _ is (alike.values r)
+
+      pub locate-agrees :
+          (m : Mem) → Agrees (locate layout k m) (address c.gpr m) (address d.gpr m)
+      locate-agrees (Mem.Base b z) = moved-agrees (value_of layout k b.n) _ _ z (alike.values b.n)
+      locate-agrees (Mem.Indexed b i scale z) =
+          public_agrees _ _ _ λ known.
+            let (left, right) = both (is_public (value_of layout k b.n)) _ known in
+            rw (same_register b.n left, same_register i.n right)
+      locate-agrees (Mem.Scaled i scale z) =
+          public_agrees _ _ _ λ known. rw (same_register i.n known)
+
+      pub same_address : (m : Mem)
+          → is_public (locate layout k m) ≡ true
+          → address c.gpr m ≡ address d.gpr m
+      same_address m is = same_of (locate layout k m) _ _ is (locate-agrees m)

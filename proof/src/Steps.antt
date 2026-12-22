@@ -1,0 +1,692 @@
+-- One operation, in two runs that agree on what is known.
+
+from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Known use
+    carried, Known, Layout, Leaves, Marks, Value, after_op, after_sync, all_public, clears, code, counts, exact_after, flags_after, frame, home, is_public, keeps,
+    leaves, locate, may_hint, may_read, mixes, moved, precise, public, beyond, kept, saved, secret, sets, source, stored, taken_off,
+    uncarried_after, is_simple, number, numbers, result_of, rounded, sets_flags, worked_out, written, zero_for
+from Timing.Outcomes use Both, Matches, SameUncarried, clearing, counting, free, gives-zero, keeping
+from Timing.Reading use AllAgree, all-agree, all-same, reading-same
+from Timing.Relation use Agrees, Alike, Entered, both, by_test, moved-agrees, numbered_agrees, same_address, same_of
+from Timing.Statement use Elsewhere, ReadsAsMarked, WritesAsMarked
+from Timing.Watched use depends_on, hints, operands, prefetches, reads_flags, row_shows, writes, writing
+from Timing.Writing use AllAre, all-are, nothing-known, written-alike
+from Rattle.machine.types use Reg, Size, Width
+from Rattle.x64.specs.Exec use synced
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Flags use Flags, undefined, without
+from Rattle.x64.specs.Places use Dst
+from Rattle.x64.specs.State use Core
+from Rattle.x64.specs.Values use alu_val
+from Rattle.x64.types use AluOp, Imm, Mem-Type as Mem, Op-Type as Op, SyncOp, ThreeOp
+from Rattle.x64_theory.specs.Lemmas.Alu use add_is, and_is, sub_is
+from RattleIntegers.Integer use ℤ, negsuc, pos
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Instructions use read_all, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole
+from RattleLemmas.Memory use Permission, can_write
+from RattleLemmas.Options use IfSome
+from RattleLemmas.Processor use set_flags
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Widths use Width as Bits, of_ℤ, w64
+from RattleLemmas.Words use displace, wrapping_sub
+from X86.State.Control use Flag
+from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_not
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.span < 2 ^ 64)
+    (aligned : layout.aligned ≡ true → low % 64 ≡ 0) where
+  -- ## Addresses that an operation computes
+
+  added : (x : ℕ) (z : ℤ) → alu_val AluOp.Add 0 w64 x (of_ℤ w64 z % 2 ^ 64) ≡ displace x z
+  added x z = add_is w64 x (of_ℤ w64 z % 2 ^ 64) ∙ omega
+
+  abbrev less : ℕ → ℤ → ℕ
+  less x z = wrapping_sub w64 x (of_ℤ w64 z % 2 ^ 64)
+
+  subtracted : (x : ℕ) (z : ℤ) → alu_val AluOp.Sub 0 w64 x (of_ℤ w64 z % 2 ^ 64) ≡ less x z
+  subtracted x z = sub_is w64 x (of_ℤ w64 z % 2 ^ 64) omega
+
+  taken-agrees : (v : Value) (a b : ℕ) (z : ℤ)
+      → Agrees base low outer layout v a b
+      → Agrees base low outer layout (taken_off layout v z) (less a z) (less b z)
+  taken-agrees secret _ _ _ _ = tt
+  taken-agrees public a b z same = ap (λ x. less x z) same
+  taken-agrees (saved _) _ _ _ _ = tt
+  taken-agrees home a b z (same, _, _) = ap (λ x. less x z) same
+  taken-agrees (kept _) a b z (same, _) = ap (λ x. less x z) same
+  taken-agrees (beyond _ _) a b z (same, _) = ap (λ x. less x z) same
+  taken-agrees (code k) a b z agree = ap (λ x. less x z) (same_of base low outer layout (code k) a b refl agree)
+  taken-agrees (number k) a b z agree = ap (λ x. less x z) (same_of base low outer layout (number k) a b refl agree)
+  taken-agrees (frame k) a b (pos n) (p, q, inside) =
+      by_test (λ v. Agrees base low outer layout v (less a (pos n)) (less b (pos n))) (leb n k) _ _
+        (λ fits.
+          let fits : n ≤ k = grind_qf in
+          (rw p omega, rw q omega, omega))
+        λ _. rw (p, q)
+  taken-agrees (frame k) a b (negsuc n) (p, q, inside) =
+      by_test (λ v. Agrees base low outer layout v (less a (negsuc n)) (less b (negsuc n)))
+        (leb (k + suc n) layout.span) _ _
+        (λ fits.
+          let fits : k + suc n ≤ layout.span = grind_qf in
+          (rw p omega, rw q omega, fits))
+        λ _. rw (p, q)
+
+  -- Rounding down is the same for both, and stays on the stack.
+  masked : (x j : ℕ) → x < 2 ^ 64 → bit_and x (bit_not 64 (2 ^ j - 1)) ≡ x / 2 ^ j * 2 ^ j
+  masked x j is_word = bit_and-bit_not-two-pow-sub-one 64 j x is_word
+
+  abbrev cut : ℕ → ℤ → ℕ
+  cut x z = alu_val AluOp.And 0 w64 x (of_ℤ w64 z % 2 ^ 64)
+
+  cut-64 : (k : ℕ) → k ≤ layout.span → low % 64 ≡ 0 → cut (low + k) (negsuc 63) ≡ low + (k - k % 64)
+  cut-64 k inside even =
+      and_is w64 (low + k) (of_ℤ w64 (negsuc 63) % 2 ^ 64) omega
+      ∙ masked (low + k) 6 (omega only (room, inside))
+      ∙ omega only even
+
+  cut-32 : (k : ℕ) → k ≤ layout.span → low % 64 ≡ 0 → cut (low + k) (negsuc 31) ≡ low + (k - k % 32)
+  cut-32 k inside even =
+      and_is w64 (low + k) (of_ℤ w64 (negsuc 31) % 2 ^ 64) omega
+      ∙ masked (low + k) 5 (omega only (room, inside))
+      ∙ omega only even
+
+  rounded-agrees : (v : Value) (a b : ℕ) (z : ℤ)
+      → Agrees base low outer layout v a b
+      → Agrees base low outer layout (rounded layout v z) (cut a z) (cut b z)
+  rounded-agrees secret _ _ _ _ = tt
+  rounded-agrees public a b z same = ap (λ x. cut x z) same
+  rounded-agrees (saved _) _ _ _ _ = tt
+  rounded-agrees home a b z (same, _, _) = ap (λ x. cut x z) same
+  rounded-agrees (kept _) a b z (same, _) = ap (λ x. cut x z) same
+  rounded-agrees (beyond _ _) a b z (same, _) = ap (λ x. cut x z) same
+  rounded-agrees (code k) a b z agree = ap (λ x. cut x z) (same_of base low outer layout (code k) a b refl agree)
+  rounded-agrees (number k) a b z agree = ap (λ x. cut x z) (same_of base low outer layout (number k) a b refl agree)
+  rounded-agrees (frame k) a b (pos n) agree = ap (λ x. cut x (pos n)) (same_of base low outer layout (frame k) a b refl agree)
+  rounded-agrees (frame k) a b (negsuc n) (p, q, inside) =
+      by_test (λ v. Agrees base low outer layout v (cut a (negsuc n)) (cut b (negsuc n))) (layout.aligned && eqb n 63) _ _
+        (λ is.
+          let even : low % 64 ≡ 0 = aligned (grind_qf only is) in
+          let e : n ≡ 63 = grind_qf only is in
+          (rw (p, e) (cut-64 k inside even), rw (q, e) (cut-64 k inside even), omega only inside))
+        λ _. by_test (λ v. Agrees base low outer layout v (cut a (negsuc n)) (cut b (negsuc n))) (layout.aligned && eqb n 31) _ _
+          (λ is.
+            let even : low % 64 ≡ 0 = aligned (grind_qf only is) in
+            let e : n ≡ 31 = grind_qf only is in
+            (rw (p, e) (cut-32 k inside even), rw (q, e) (cut-32 k inside even), omega only inside))
+          λ _. rw (p, q)
+
+  mod _ (Shared : ℕ → Type 0) (permissions : ℕ → Permission)
+      (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a)
+      (is_frozen : layout.frozen ≡ true → (a : ℕ) → Shared a → can_write (permissions a) ≡ false)
+      (k : Known) (marks : Marks) (c d : Core) (alike : Alike base low outer layout Shared permissions k c d) where
+    abbrev Same : Known → (c d : Core) → Type 0
+    Same = Alike base low outer layout Shared permissions
+
+    abbrev Results : Value → (xs ys : List ℕ) → Type 0
+    Results = AllAre base low outer layout Shared permissions room off_stack is_frozen
+
+    -- ## What a result is known to be
+
+    abbrev known_of : Op → List Value
+    known_of op = map (source layout k marks) (meaning op).reads
+
+    numbers-are : (values : List Value) (xs ys ns : List ℕ)
+        → AllAgree base low outer layout Shared permissions k c d alike room marks values xs ys
+        → numbers values ≡ some ns
+        → (xs ≡ ns) × (ys ≡ ns)
+    numbers-are [] [] [] _ _ is = (some-injective _ _ is, some-injective _ _ is)
+    numbers-are (number n ∷ rest) (x ∷ xs) (y ∷ ys) ns ((p, q, _), agree) is =
+        by_bind (numbers rest) _ is λ ms at_ms is.
+          let (l, r) = numbers-are rest xs ys ms agree at_ms in
+          let e : n ∷ ms ≡ ns = some-injective _ _ is in
+          (ap₂ ◌∷◌ p l ∙ e, ap₂ ◌∷◌ q r ∙ e)
+    numbers-are (secret ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are (public ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are (frame _ ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are (home ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are (saved _ ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are (kept _ ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are (beyond _ _ ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are (code _ ∷ _) (_ ∷ _) (_ ∷ _) _ _ never = grind_qf
+    numbers-are [] (_ ∷ _) _ _ never _ = absurd never
+    numbers-are [] [] (_ ∷ _) _ never _ = absurd never
+    numbers-are (_ ∷ _) [] _ _ never _ = absurd never
+    numbers-are (_ ∷ _) (_ ∷ _) [] _ never _ = absurd never
+
+    zero_only : (op : Op) (n : ℕ) → zero_for op ≡ number n → n ≡ 0
+    zero_only (Op.Alu _ _ _ _) n is = grind_qf
+    zero_only _ _ never = grind_qf
+
+    no_place : {n : ℕ} (op : Op) → zero_for op ≡ frame n → ⊥
+    no_place (Op.Alu _ _ _ _) never = grind_qf
+    no_place _ never = grind_qf
+
+    not_saved : {r : ℕ} (op : Op) → zero_for op ≡ saved r → ⊥
+    not_saved (Op.Alu _ _ _ _) never = grind_qf
+    not_saved _ never = grind_qf
+
+    not_kept : {r : ℕ} (op : Op) → zero_for op ≡ kept r → ⊥
+    not_kept (Op.Alu _ _ _ _) never = grind_qf
+    not_kept _ never = grind_qf
+
+    not_beyond : {r k : ℕ} (op : Op) → zero_for op ≡ beyond r k → ⊥
+    not_beyond (Op.Alu _ _ _ _) never = grind_qf
+    not_beyond _ never = grind_qf
+
+    not_home : (op : Op) → zero_for op ≡ home → ⊥
+    not_home (Op.Alu _ _ _ _) never = grind_qf
+    not_home _ never = grind_qf
+
+    no_code : {n : ℕ} (op : Op) → zero_for op ≡ code n → ⊥
+    no_code (Op.Alu _ _ _ _) never = grind_qf
+    no_code _ never = grind_qf
+
+    single : (v : Value) (rest : List Value) (xs ys : List ℕ) (f g : ℕ → ℕ) (w : Value)
+        → AllAgree base low outer layout Shared permissions k c d alike room marks (v ∷ rest) xs ys
+        → ((x y : ℕ) → Agrees base low outer layout v x y → Agrees base low outer layout w (f x) (g y))
+        → Results w [ f (get_or xs 0 0) ] [ g (get_or ys 0 0) ]
+    single _ _ [] _ _ _ _ never _ = absurd never
+    single _ _ (_ ∷ _) [] _ _ _ never _ = absurd never
+    single _ _ (x ∷ _) (y ∷ _) _ _ _ (first, _) each = (each x y first, tt)
+
+    pub precise-agrees : (op : Op) (values : List Value) (xs ys us ws : List ℕ) (f g fl gl : Flags)
+        → AllAgree base low outer layout Shared permissions k c d alike room marks values xs ys
+        → us ≡ ws
+        → (meaning op).run xs f ≡ some (us, fl)
+        → (meaning op).run ys g ≡ some (ws, gl)
+        → Results (precise layout op values) us ws
+    unfolding meaning
+    precise-agrees (Op.Mov Size.S64 _ _) (v ∷ rest) xs ys us ws f g fl gl agree _ p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. x) (λ x. x) v agree λ _ _ same. same)
+    precise-agrees (Op.Store Width.W64 _ _) (v ∷ rest) xs ys us ws f g fl gl agree _ p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. x) (λ x. x) v agree λ _ _ same. same)
+    precise-agrees (Op.Lea Size.S64 _ _) (v ∷ rest) xs ys us ws f g fl gl agree _ p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. x) (λ x. x) v agree λ _ _ same. same)
+    precise-agrees (Op.AluImm AluOp.Add _ (Imm.I64 z)) (v ∷ rest) xs ys us ws f g fl gl agree _ p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. alu_val AluOp.Add 0 w64 x (of_ℤ w64 z % 2 ^ 64))
+            (λ x. alu_val AluOp.Add 0 w64 x (of_ℤ w64 z % 2 ^ 64)) (moved layout v z) agree λ x y same.
+            rw (added x z, added y z) (moved-agrees base low outer layout room v x y z same))
+    precise-agrees (Op.AluImm AluOp.Sub _ (Imm.I64 z)) (v ∷ rest) xs ys us ws f g fl gl agree _ p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. alu_val AluOp.Sub 0 w64 x (of_ℤ w64 z % 2 ^ 64))
+            (λ x. alu_val AluOp.Sub 0 w64 x (of_ℤ w64 z % 2 ^ 64)) (taken_off layout v z) agree λ x y same.
+            rw (subtracted x z, subtracted y z) (taken-agrees v x y z same))
+    precise-agrees (Op.AluImm AluOp.And _ (Imm.I64 z)) (v ∷ rest) xs ys us ws f g fl gl agree _ p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. cut x z) (λ x. cut x z) (rounded layout v z) agree λ x y same.
+            rounded-agrees v x y z same)
+    precise-agrees _ _ _ _ us ws _ _ _ _ _ same _ _ =
+        all-are base low outer layout Shared permissions room off_stack is_frozen us ws same
+
+    carried-agrees : (op : Op) (values : List Value) (xs ys us ws : List ℕ) (f g fl gl : Flags)
+        → AllAgree base low outer layout Shared permissions k c d alike room marks values xs ys
+        → (meaning op).run xs f ≡ some (us, fl)
+        → (meaning op).run ys g ≡ some (ws, gl)
+        → Results (carried layout op values) us ws
+    unfolding meaning
+    carried-agrees (Op.Mov Size.S64 _ _) (v ∷ rest) xs ys us ws f g fl gl agree p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. x) (λ x. x) v agree λ _ _ same. same)
+    carried-agrees (Op.Store Width.W64 _ _) (v ∷ rest) xs ys us ws f g fl gl agree p q =
+        rw (← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p),
+            ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
+          (single v rest xs ys (λ x. x) (λ x. x) v agree λ _ _ same. same)
+    carried-agrees _ _ _ _ us ws _ _ _ _ _ _ _ =
+        nothing-known base low outer layout Shared permissions room off_stack is_frozen us ws
+
+    -- ## What a watcher sees of it
+
+    pub writing-same : (writes : List Dst) (k1 k' : Known) (v : Value)
+        → written layout k k1 marks writes v ≡ some k'
+        → writing c writes ≡ writing d writes
+    writing-same [] _ _ _ _ = refl
+    writing-same (to_gpr _ ∷ rest) _ k' v is = writing-same rest _ k' v is
+    writing-same (to_vec _ ∷ rest) _ k' v is = writing-same rest _ k' v is
+    writing-same (to_whole _ ∷ rest) _ k' v is = writing-same rest _ k' v is
+    writing-same (to_mem m size ∷ rest) k1 k' v is =
+        by_bind (stored layout k1 marks (locate layout k m) size v) _ is λ k2 fits is.
+          ap₂ (λ a l. writes a size ∷ l)
+            (same_address base low outer layout room Shared permissions k c d alike m
+              (placed (locate layout k m) k2 fits))
+            (writing-same rest k2 k' v is)
+      where
+        placed : (place : Value) (k2 : Known) → stored layout k1 marks place size v ≡ some k2 → is_public place ≡ true
+        placed secret _ never = grind_qf
+        placed public _ _ = refl
+        placed (frame _) _ _ = refl
+        placed (code _) _ _ = refl
+        placed (kept _) _ _ = refl
+        placed (beyond _ _) _ _ = refl
+        placed home _ _ = refl
+        placed (saved _) _ never = grind_qf
+        placed (number _) _ _ = refl
+    writing-same (to_mask _ ∷ _) _ _ _ never = grind_qf
+    writing-same (to_counted _ _ ∷ _) _ _ _ never = grind_qf
+    writing-same (to_spread _ ∷ _) _ _ _ never = grind_qf
+
+    hints-same : (op : Op) → may_hint layout k op ≡ true → hints c op ≡ hints d op
+    hints-same (Op.Prefetch m) is =
+        ap (λ a. [ prefetches a ]) (same_address base low outer layout room Shared permissions k c d alike m is)
+    hints-same _ _ = refl
+
+    -- ## What it writes
+
+    -- Whatever is known of `Both`, for outcomes that are there.
+    abbrev Ran : Op → (xs : List ℕ) → Flags → (us : List ℕ) → Flags → Type 0
+    Ran op xs f us fl = (meaning op).run xs f ≡ some (us, fl)
+
+    of_both : (kind : Leaves) (one other : Option (List ℕ × Flags)) (us ws : List ℕ) (fl gl : Flags)
+        → Both (Matches kind) one other
+        → one ≡ some (us, fl)
+        → other ≡ some (ws, gl)
+        → Matches kind (us, fl) (ws, gl)
+    of_both _ none _ _ _ _ _ _ never _ = grind_qf
+    of_both _ (some _) none _ _ _ _ _ _ never = grind_qf
+    of_both kind (some a) (some b) us ws fl gl is p q =
+        subst (λ o. Matches kind o (ws, gl)) (some-injective _ _ p)
+          (subst (λ o. Matches kind a o) (some-injective _ _ q) is)
+
+    both-given : (Related : (o p : List ℕ × Flags) → Type 0) (one other : Option (List ℕ × Flags))
+        (us ws : List ℕ) (fl gl : Flags)
+        → Both Related one other
+        → one ≡ some (us, fl)
+        → other ≡ some (ws, gl)
+        → Related (us, fl) (ws, gl)
+    both-given _ none _ _ _ _ _ _ never _ = grind_qf
+    both-given _ (some _) none _ _ _ _ _ _ never = grind_qf
+    both-given Related (some a) (some b) us ws fl gl is p q =
+        subst (λ o. Related o (ws, gl)) (some-injective _ _ p)
+          (subst (λ o. Related a o) (some-injective _ _ q) is)
+
+    of_if_some : (Fact : List ℕ × Flags → Type 0) (one : Option (List ℕ × Flags)) (us : List ℕ) (fl : Flags)
+        → IfSome one Fact
+        → one ≡ some (us, fl)
+        → Fact (us, fl)
+    of_if_some _ none _ _ _ never = grind_qf
+    of_if_some Fact (some a) us fl is p = subst Fact (some-injective _ _ p) is
+
+    -- No operation that gives zero needs the flags, and each settles or keeps them.
+    zero_settles : (op : Op) → clears op ≡ true → leaves op ≡ mixes → ⊥
+    zero_settles (Op.Unary _ _ _) never _ = grind_qf
+    zero_settles (Op.Shift _ _ _ _) never _ = grind_qf
+    zero_settles (Op.ShiftCl _ _ _) never _ = grind_qf
+    zero_settles (Op.Alu _ _ _ _) _ never = grind_qf
+    zero_settles (Op.AluTo _ _ _ _) _ never = grind_qf
+    zero_settles (Op.AluImm _ _ _) _ never = grind_qf
+    zero_settles (Op.Test _ _ _) _ never = grind_qf
+    zero_settles (Op.TestImm _ _) _ never = grind_qf
+    zero_settles (Op.Imul _ _ _) _ never = grind_qf
+    zero_settles (Op.ImulImm _ _ _ _) _ never = grind_qf
+    zero_settles (Op.Wide _ _ _) _ never = grind_qf
+    zero_settles (Op.Bits _ _ _ _) _ never = grind_qf
+    zero_settles (Op.Bit _ _ _ _) _ never = grind_qf
+    zero_settles (Op.Ucomis _ _ _) _ never = grind_qf
+    zero_settles (Op.Three ThreeOp.Andn _ _ _ _) _ never = grind_qf
+    zero_settles _ _ never = grind_qf
+
+    mod _ (op : Op) (xs ys us ws : List ℕ) (fl gl : Flags)
+        (marked : ReadsAsMarked base low Shared layout marks c d (meaning op).reads)
+        (reads_c : read_all c (meaning op).reads ≡ some xs) (reads_d : read_all d (meaning op).reads ≡ some ys)
+        (runs_c : Ran op xs c.flags us fl) (runs_d : Ran op ys d.flags ws gl) where
+      agree : AllAgree base low outer layout Shared permissions k c d alike room marks (known_of op) xs ys
+      agree =
+          all-agree base low outer layout Shared permissions k c d alike room marks (meaning op).reads xs ys marked
+            reads_c reads_d
+
+      abbrev serve : Bool
+      serve = not (reads_flags op) || k.flags
+
+      operands-same : all_public (known_of op) ≡ true → xs ≡ ys
+      operands-same = all-same base low outer layout Shared permissions k c d alike room marks (known_of op) xs ys agree
+
+      from-same : xs ≡ ys → (reading : Bool) → reads_flags op ≡ reading → (not reading || k.flags) ≡ true
+          → Matches (leaves op) (us, fl) (ws, gl)
+      from-same same false is _ =
+          of_both (leaves op) _ _ us ws fl gl (free op xs c.flags d.flags is) runs_c
+            (ap (λ l. (meaning op).run l d.flags) same ∙ runs_d)
+      from-same same true _ known =
+          let f : c.flags ≡ d.flags = alike.flags known in
+          let e : some (us, fl) ≡ some (ws, gl) = sym runs_c ∙ ap₂ (meaning op).run same f ∙ runs_d in
+          let e = some-injective _ _ e in
+          (ap (λ (o : List ℕ × Flags). o.0) e, λ _. ap (λ (o : List ℕ × Flags). o.1) e)
+
+      settled : (zero : Bool) → clears op ≡ zero
+          → (zero || all_public (known_of op)) ≡ true
+          → serve ≡ true
+          → Matches (leaves op) (us, fl) (ws, gl)
+      settled true is _ _ =
+          of_both (leaves op) _ _ us ws fl gl (clearing op c d xs ys c.flags d.flags is reads_c reads_d) runs_c runs_d
+      settled false _ known served = from-same (operands-same known) (reads_flags op) refl served
+
+      abbrev all_the_same : Bool
+      all_the_same = (clears op || all_public (known_of op)) && serve
+
+      set-flags : leaves op ≡ sets → all_the_same ≡ true → fl ≡ gl
+      set-flags is known =
+          let (left, right) = both (clears op || all_public (known_of op)) serve known in
+          (settled (clears op) refl left right).1 is
+
+      mixed-operands : leaves op ≡ mixes → all_the_same ≡ true → xs ≡ ys
+      mixed-operands is known =
+          let (left, _) = both (clears op || all_public (known_of op)) serve known in by_zero (clears op) refl left
+        where
+          by_zero : (zero : Bool) → clears op ≡ zero → (zero || all_public (known_of op)) ≡ true → xs ≡ ys
+          by_zero true gives_zero _ = absurd (zero_settles op gives_zero is)
+          by_zero false _ known = operands-same known
+
+      mixed-flags : leaves op ≡ mixes → all_the_same ≡ true → k.flags ≡ true → fl ≡ gl
+      mixed-flags is known flags =
+          let e : some (us, fl) ≡ some (ws, gl) =
+            sym runs_c ∙ ap₂ (meaning op).run (mixed-operands is known) (alike.flags flags) ∙ runs_d in
+          ap (λ (o : List ℕ × Flags). o.1) (some-injective _ _ e)
+
+      pub flags-agree : flags_after (leaves op) all_the_same k.flags ≡ true → fl ≡ gl
+      flags-agree = by_kind (leaves op) refl
+        where
+          by_kind : (kind : Leaves) → leaves op ≡ kind → flags_after kind all_the_same k.flags ≡ true → fl ≡ gl
+          by_kind keeps is known =
+              of_if_some (λ o. o.1 ≡ c.flags) _ us fl (keeping op xs c.flags is) runs_c
+              ∙ alike.flags known
+              ∙ sym (of_if_some (λ o. o.1 ≡ d.flags) _ ws gl (keeping op ys d.flags is) runs_d)
+          by_kind sets is known = set-flags is known
+          by_kind mixes is known =
+              let (left, flags) = both all_the_same k.flags known in mixed-flags is left flags
+
+      pub uncarried-agree :
+          uncarried_after (leaves op) (counts op) all_the_same k.flags k.uncarried ≡ true
+          → without Flag.cf fl ≡ without Flag.cf gl
+      uncarried-agree = by_kind (leaves op) refl
+        where
+          by_kind : (kind : Leaves) → leaves op ≡ kind
+              → uncarried_after kind (counts op) all_the_same k.flags k.uncarried ≡ true
+              → without Flag.cf fl ≡ without Flag.cf gl
+          by_kind keeps is known =
+              ap (without Flag.cf) (of_if_some (λ o. o.1 ≡ c.flags) _ us fl (keeping op xs c.flags is) runs_c)
+              ∙ alike.uncarried known
+              ∙ sym (ap (without Flag.cf) (of_if_some (λ o. o.1 ≡ d.flags) _ ws gl (keeping op ys d.flags is) runs_d))
+          by_kind sets is known = ap (without Flag.cf) (set-flags is known)
+          by_kind mixes is known =
+              let (left, either) = both all_the_same _ known in by_one (counts op) refl is left either
+            where
+              by_one : (one : Bool) → counts op ≡ one
+                  → leaves op ≡ mixes
+                  → all_the_same ≡ true
+                  → (one || k.flags) ≡ true
+                  → without Flag.cf fl ≡ without Flag.cf gl
+              by_one false _ is left flags = ap (without Flag.cf) (mixed-flags is left flags)
+              by_one true one is left _ =
+                  both-given SameUncarried _ _ us ws fl gl (counting op ys c.flags d.flags one)
+                    (ap (λ l. (meaning op).run l c.flags) (sym (mixed-operands is left)) ∙ runs_c) runs_d
+
+      zero-agrees : clears op ≡ true → us ≡ ws → Results (zero_for op) us ws
+      zero-agrees clear same = by_kind (zero_for op) refl
+        where
+          by_kind : (v : Value) → zero_for op ≡ v → Results v us ws
+          by_kind secret _ = nothing-known base low outer layout Shared permissions room off_stack is_frozen us ws
+          by_kind public _ = all-are base low outer layout Shared permissions room off_stack is_frozen us ws same
+          by_kind (number n) is =
+              let e : n ≡ 0 = zero_only op n is in
+              let is : zero_for op ≡ number 0 = is ∙ ap number e in
+              let p : us ≡ [ 0 ] =
+                of_if_some (λ o. o.0 ≡ [ 0 ]) _ us fl (gives-zero op c xs c.flags clear is reads_c) runs_c in
+              let q : ws ≡ [ 0 ] =
+                of_if_some (λ o. o.0 ≡ [ 0 ]) _ ws gl (gives-zero op d ys d.flags clear is reads_d) runs_d in
+              rw (e, p, q) ((refl, refl, omega), tt)
+          by_kind (frame _) never = absurd (no_place op never)
+          by_kind (code _) never = absurd (no_code op never)
+          by_kind home never = absurd (not_home op never)
+          by_kind (saved _) never = absurd (not_saved op never)
+          by_kind (kept _) never = absurd (not_kept op never)
+          by_kind (beyond _ _) never = absurd (not_beyond op never)
+
+      -- The model's run on the known numbers is what both did.
+      both-ran : (u : List ℕ) (f : Flags)
+          → worked_out op (known_of op) ≡ some (u, f)
+          → Matches (leaves op) (us, fl) (u, f) × Matches (leaves op) (ws, gl) (u, f)
+      both-ran u f is =
+          let (allowed, is) = found_test (is_simple op && not (reads_flags op)) _ is in
+          let (_, unread) = both (is_simple op) _ allowed in
+          let unread : reads_flags op ≡ false = grind_qf in
+          by_bind (numbers (known_of op)) _ is λ ns at_ns is.
+            let (p, q) = numbers-are (known_of op) xs ys ns agree at_ns in
+            (of_both (leaves op) _ _ us u fl f (free op ns c.flags undefined unread)
+                (ap (λ l. (meaning op).run l c.flags) (sym p) ∙ runs_c) is,
+              of_both (leaves op) _ _ ws u gl f (free op ns d.flags undefined unread)
+                (ap (λ l. (meaning op).run l d.flags) (sym q) ∙ runs_d) is)
+        where
+          found_test : (test : Bool) (it : Option (List ℕ × Flags)) → cond test it none ≡ some (u, f)
+              → (test ≡ true) × (it ≡ some (u, f))
+          found_test true _ is = (refl, is)
+          found_test false _ never = grind_qf
+
+      ran-agrees : (v : Value) → Results v us ws → Results (result_of (worked_out op (known_of op)) v) us ws
+      ran-agrees v otherwise = by_ran (worked_out op (known_of op)) refl
+        where
+          by_ran : (ran : Option (List ℕ × Flags)) → worked_out op (known_of op) ≡ ran → Results (result_of ran v) us ws
+          by_ran none _ = otherwise
+          by_ran (some ([], _)) _ = otherwise
+          by_ran (some ((_ ∷ (_ ∷ _)), _)) _ = otherwise
+          by_ran (some ((u ∷ []), f)) is =
+              let (p, q) = both-ran [ u ] f is in rw (p.0, q.0) (numbered_agrees base low outer layout u, tt)
+
+      pub exact-agree : (f : Flags)
+          → exact_after (leaves op) (worked_out op (known_of op)) k.exact ≡ some f
+          → (fl ≡ f) × (gl ≡ f)
+      exact-agree f = by_kind (leaves op) refl (worked_out op (known_of op)) refl
+        where
+          by_kind : (kind : Leaves) → leaves op ≡ kind
+              → (ran : Option (List ℕ × Flags)) → worked_out op (known_of op) ≡ ran
+              → exact_after kind ran k.exact ≡ some f
+              → (fl ≡ f) × (gl ≡ f)
+          by_kind keeps is _ _ known =
+              let (p, q) = alike.exact f known in
+              (of_if_some (λ o. o.1 ≡ c.flags) _ us fl (keeping op xs c.flags is) runs_c ∙ p,
+                of_if_some (λ o. o.1 ≡ d.flags) _ ws gl (keeping op ys d.flags is) runs_d ∙ q)
+          by_kind sets is (some (u, g)) ran known =
+              let (p, q) = both-ran u g ran in
+              let e : g ≡ f = some-injective _ _ known in
+              (p.1 is ∙ e, q.1 is ∙ e)
+          by_kind sets _ none _ never = grind_qf
+          by_kind mixes _ _ _ never = grind_qf
+
+      pub results-agree :
+          Results
+            (cond all_the_same
+              (cond (clears op) (zero_for op)
+                (result_of (worked_out op (known_of op)) (precise layout op (known_of op))))
+              (carried layout op (known_of op)))
+            us ws
+      results-agree =
+          by_test (λ v. Results v us ws) all_the_same _ (carried layout op (known_of op))
+            (λ known.
+              let (left, right) = both (clears op || all_public (known_of op)) serve known in
+              let same : us ≡ ws = (settled (clears op) refl left right).0 in
+              by_test (λ v. Results v us ws) (clears op) (zero_for op) _
+                (λ clear. zero-agrees clear same)
+                λ _. ran-agrees (precise layout op (known_of op)) (precise-agrees op (known_of op) xs ys us ws c.flags d.flags fl gl agree same runs_c runs_d))
+            λ _. carried-agrees op (known_of op) xs ys us ws c.flags d.flags fl gl agree runs_c runs_d
+
+    -- ## All of it
+
+    row_shows-same : (op : Op) (is_steady : Bool) (xs ys : List ℕ)
+        → may_read layout k (meaning op).reads ≡ true
+        → writing c (meaning op).writes ≡ writing d (meaning op).writes
+        → ReadsAsMarked base low Shared layout marks c d (meaning op).reads
+        → read_all c (meaning op).reads ≡ some xs
+        → read_all d (meaning op).reads ≡ some ys
+        → (is_steady || (all_public (known_of op) && (not (reads_flags op) || k.flags))) ≡ true
+        → row_shows c is_steady (reads_flags op) (meaning op) ≡ row_shows d is_steady (reads_flags op) (meaning op)
+    row_shows-same op is_steady xs ys readable writes_same marked p q steady_or =
+        ap₂ ◌++◌
+          (reading-same base low outer layout Shared permissions k c d alike room marks (meaning op).reads readable)
+          (ap₂ ◌++◌ writes_same (by_steady is_steady steady_or))
+      where
+        by_steady : (b : Bool)
+            → (b || (all_public (known_of op) && (not (reads_flags op) || k.flags))) ≡ true
+            → operands c b (reads_flags op) (meaning op) ≡ operands d b (reads_flags op) (meaning op)
+        by_steady true _ = refl
+        by_steady false known =
+            let (left, right) = both (all_public (known_of op)) _ known in
+            let same : xs ≡ ys =
+              all-same base low outer layout Shared permissions k c d alike room marks (known_of op) xs ys
+                (all-agree base low outer layout Shared permissions k c d alike room marks (meaning op).reads xs ys marked p q)
+                left in
+            ap₂ (λ v f. [ depends_on v f ]) (p ∙ ap some same ∙ sym q) (flags_shown (reads_flags op) right)
+          where
+            flags_shown : (b : Bool) → (not b || k.flags) ≡ true → cond b (some c.flags) none ≡ cond b (some d.flags) none
+            flags_shown true is = ap some (alike.flags is)
+            flags_shown false _ = refl
+
+    -- Neither run faults here, so both read and write.
+    pub op-step : (op : Op) (is_steady : Bool) (k' : Known) (c' d' : Core)
+        → ReadsAsMarked base low Shared layout marks c d (meaning op).reads
+        → WritesAsMarked base low Shared layout marks c d (meaning op).writes
+        → after_op layout is_steady marks op k ≡ some k'
+        → perform (meaning op) c ≡ some c'
+        → perform (meaning op) d ≡ some d'
+        → Same k' c' d'
+          × (hints c op ++ row_shows c is_steady (reads_flags op) (meaning op)
+            ≡ hints d op ++ row_shows d is_steady (reads_flags op) (meaning op))
+    unfolding perform
+    op-step op is_steady k' c' d' reads_marked writes_marked is left right =
+        by_bind (read_all c (meaning op).reads) _ left λ xs at_xs left.
+          by_bind (read_all d (meaning op).reads) _ right λ ys at_ys right.
+            by_bind ((meaning op).run xs c.flags) _ left λ one runs_c left.
+              by_bind ((meaning op).run ys d.flags) _ right λ other runs_d right.
+                let (allowed, is) = guarded _ _ k' is in
+                let (hinted, allowed) = both (may_hint layout k op) _ allowed in
+                let (readable, steady_or) = both (may_read layout k (meaning op).reads) _ allowed in
+                let flags = flags-agree op xs ys one.0 other.0 one.1 other.1 reads_marked at_xs at_ys runs_c runs_d in
+                let uncarried =
+                  uncarried-agree op xs ys one.0 other.0 one.1 other.1 reads_marked at_xs at_ys runs_c runs_d in
+                let exact =
+                  exact-agree op xs ys one.0 other.0 one.1 other.1 reads_marked at_xs at_ys runs_c runs_d in
+                let results = results-agree op xs ys one.0 other.0 one.1 other.1 reads_marked at_xs at_ys runs_c runs_d in
+                (written-alike base low outer layout Shared permissions room off_stack is_frozen marks k c d alike _
+                    (meaning op).writes _ k' (set_flags c one.1) (set_flags d other.1) c' d' one.0 other.0
+                    (record {
+                      values = alike.values;
+                      vectors = alike.vectors;
+                      highs = alike.highs;
+                      flags = flags;
+                      uncarried = uncarried;
+                      exact = exact;
+                      slots = alike.slots;
+                      shared = alike.shared;
+                      rights = alike.rights;
+                    })
+                    results writes_marked is left right,
+                  ap₂ ◌++◌ (hints-same op hinted)
+                    (row_shows-same op is_steady xs ys readable (writing-same (meaning op).writes _ k' _ is) reads_marked
+                      at_xs at_ys steady_or))
+      where
+        guarded : (test : Bool) (one : Option Known) (k' : Known)
+            → cond test one none ≡ some k'
+            → (test ≡ true) × (one ≡ some k')
+        guarded true _ _ is = (refl, is)
+        guarded false _ _ never = grind_qf
+
+    -- ## An access that other threads see
+
+    abbrev AfterFlags : (sets : Bool) (f g fl gl : Flags) → Type 0
+    AfterFlags true _ _ fl gl = fl ≡ gl
+    AfterFlags false f g fl gl = (fl ≡ f) × (gl ≡ g)
+
+    sync-ran : (o : SyncOp) (w : Bits) (m : Mem) (r : Reg) (xs us ws : List ℕ) (f g fl gl : Flags)
+        → (synced o w m r).run xs f ≡ some (us, fl)
+        → (synced o w m r).run xs g ≡ some (ws, gl)
+        → (us ≡ ws) × AfterFlags (sets_flags layout o) f g fl gl
+    sync-ran SyncOp.Load _ _ _ xs us ws f g fl gl left right =
+        let p = some-injective _ _ left in
+        let q = some-injective _ _ right in
+        (sym (ap (λ (o : List ℕ × Flags). o.0) p) ∙ ap (λ (o : List ℕ × Flags). o.0) q,
+          (sym (ap (λ (o : List ℕ × Flags). o.1) p), sym (ap (λ (o : List ℕ × Flags). o.1) q)))
+    sync-ran SyncOp.Swap _ _ _ xs us ws f g fl gl left right =
+        let p = some-injective _ _ left in
+        let q = some-injective _ _ right in
+        (sym (ap (λ (o : List ℕ × Flags). o.0) p) ∙ ap (λ (o : List ℕ × Flags). o.0) q,
+          (sym (ap (λ (o : List ℕ × Flags). o.1) p), sym (ap (λ (o : List ℕ × Flags). o.1) q)))
+    sync-ran SyncOp.Add _ _ _ xs us ws f g fl gl left right =
+        let e = some-injective _ _ (sym left ∙ right) in
+        (ap (λ (o : List ℕ × Flags). o.0) e, ap (λ (o : List ℕ × Flags). o.1) e)
+    sync-ran SyncOp.CompareSwap _ _ _ xs us ws f g fl gl left right =
+        let e = some-injective _ _ (sym left ∙ right) in
+        (ap (λ (o : List ℕ × Flags). o.0) e, ap (λ (o : List ℕ × Flags). o.1) e)
+
+    -- What was the same of the flags still is, and so are flags that were set.
+    flags-after : {Seen : Type 0} (seen : Flags → Seen) (sets was : Bool) (f g fl gl : Flags)
+        → AfterFlags sets f g fl gl
+        → (was ≡ true → seen f ≡ seen g)
+        → (sets || was) ≡ true
+        → seen fl ≡ seen gl
+    flags-after seen true _ _ _ _ _ same _ _ = ap seen same
+    flags-after seen false _ _ _ _ _ (p, q) before is = ap seen p ∙ before is ∙ sym (ap seen q)
+
+    pub sync-step : (o : SyncOp) (w : Bits) (m : Mem) (r : Reg) (k' : Known) (c' d' : Core)
+        → ReadsAsMarked base low Shared layout marks c d (synced o w m r).reads
+        → WritesAsMarked base low Shared layout marks c d (synced o w m r).writes
+        → after_sync layout marks o (synced o w m r) k ≡ some k'
+        → perform (synced o w m r) c ≡ some c'
+        → perform (synced o w m r) d ≡ some d'
+        → Same k' c' d' × (row_shows c false false (synced o w m r) ≡ row_shows d false false (synced o w m r))
+    unfolding perform
+    sync-step o w m r k' c' d' reads_marked writes_marked is left right =
+        let row = synced o w m r in
+        by_bind (read_all c row.reads) _ left λ xs at_xs left.
+          by_bind (read_all d row.reads) _ right λ ys at_ys right.
+            by_bind (row.run xs c.flags) _ left λ one runs_c left.
+              by_bind (row.run ys d.flags) _ right λ other runs_d right.
+                let (allowed, is) = guarded _ _ k' is in
+                let (readable, known) = both (may_read layout k row.reads) _ allowed in
+                let same : xs ≡ ys =
+                  all-same base low outer layout Shared permissions k c d alike room marks
+                    (map (source layout k marks) row.reads) xs ys
+                    (all-agree base low outer layout Shared permissions k c d alike room marks row.reads xs ys reads_marked
+                      at_xs at_ys)
+                    known in
+                let (results, flags) =
+                  sync-ran o w m r ys one.0 other.0 c.flags d.flags one.1 other.1
+                    (ap (λ l. row.run l c.flags) (sym same) ∙ runs_c) runs_d in
+                (written-alike base low outer layout Shared permissions room off_stack is_frozen marks k c d alike _
+                    row.writes _ k' (set_flags c one.1) (set_flags d other.1) c' d' one.0 other.0
+                    (record {
+                      values = alike.values;
+                      vectors = alike.vectors;
+                      highs = alike.highs;
+                      flags = flags-after (λ f. f) _ _ _ _ _ _ flags alike.flags;
+                      uncarried = flags-after (without Flag.cf) _ _ _ _ _ _ flags alike.uncarried;
+                      exact = λ _ never. absurd (nothing never);
+                      slots = alike.slots;
+                      shared = alike.shared;
+                      rights = alike.rights;
+                    })
+                    (all-are base low outer layout Shared permissions room off_stack is_frozen one.0 other.0 results)
+                    writes_marked is left right,
+                  ap₂ ◌++◌
+                    (reading-same base low outer layout Shared permissions k c d alike room marks row.reads readable)
+                    (ap₂ ◌++◌ (writing-same row.writes _ k' _ is)
+                      (ap (λ v. [ depends_on v none ]) (at_xs ∙ ap some same ∙ sym at_ys))))
+      where
+        guarded : (test : Bool) (one : Option Known) (k' : Known)
+            → cond test one none ≡ some k'
+            → (test ≡ true) × (one ≡ some k')
+        guarded true _ _ is = (refl, is)
+        guarded false _ _ never = grind_qf
+        nothing : {f : Flags} → none ≡ some f → ⊥
+        nothing never = grind_qf

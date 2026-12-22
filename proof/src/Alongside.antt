@@ -1,0 +1,289 @@
+-- At a line that the checker has accepted, two runs that agree on what is known have the same addresses and permissions. So
+-- `exec` has a result for both or for neither, and either way a watcher sees the same of the line.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Known use
+    Ahead, Known, Layout, Marks, Popped, Value, after_op, after_sync, aim, all_public, code, follow, frame, home,
+    is_public, beyond, kept, locate, may_hint, may_read, number, popped, public, pushed, returned, saved, secret, source,
+    value_of, written
+from Timing.Level use Level, SameReads, SameWrites, is_total, same-reading
+from Timing.Reading use all-agree, all-same, in_slots-agrees, reading-same
+from Timing.Relation use Agrees, Alike, Entered, both, same_address, same_of
+from Timing.Statement use AsMarked, Elsewhere, ReadsAsMarked
+from Timing.Steps use writing-same
+from Timing.Watched use
+    Event, hints, operands, prefetches, reads, reads_flags, row_shows, shows, writes, writing
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use synced
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src, distance
+from Rattle.x64.specs.State use Core, address, rsp
+from Rattle.x64.types use Inst, Op-Type as Op, SyncOp
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLanguage.Options use is_some
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, read_all, spread, to_counted, to_gpr, to_mask, to_mem, to_spread,
+    to_vec, to_whole, vec, whole
+from RattleLemmas.Memory use Permission, can_write, load_bytes
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Words use displace
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A place in the file, which is where a jump goes.
+aim-lands : (layout : Layout) (base next : ℕ) (z : ℤ)
+    → base + layout.size < 2 ^ 47
+    → is_some (aim layout next z) ≡ true
+    → displace (base + next) z < 2 ^ 47
+aim-lands layout base next (pos n) room is =
+    let fits : next + n ≤ layout.size = grind_qf in omega
+aim-lands layout base next (negsuc n) room is =
+    let fits : (suc n ≤ next) × (next ≤ layout.size) = grind_qf in omega
+
+-- A branch goes to a place in the file, if it is taken.
+abbrev pub lands_inside : Layout → Inst → (next : ℕ) → Bool
+lands_inside layout (Inst.Jcc _ to) next = is_some (aim layout next (distance to))
+lands_inside _ _ _ = true
+
+abbrev pub Lands : (base : ℕ) → Inst → (next : ℕ) → Type 0
+Lands base (Inst.Jcc _ to) next = displace (base + next) (distance to) < 2 ^ 47
+Lands _ _ _ = Unit {0}
+
+pub lands : (layout : Layout) (base : ℕ) (inst : Inst) (next : ℕ)
+    → base + layout.size < 2 ^ 47
+    → lands_inside layout inst next ≡ true
+    → Lands base inst next
+lands layout base (Inst.Jcc _ to) next room is = aim-lands layout base next (distance to) room is
+lands _ _ (Inst.Op _ _) _ _ _ = tt
+lands _ _ (Inst.Jmp _) _ _ _ = tt
+lands _ _ (Inst.JmpTo _) _ _ _ = tt
+lands _ _ (Inst.Call _) _ _ _ = tt
+lands _ _ (Inst.CallTo _) _ _ _ = tt
+lands _ _ Inst.Ret _ _ _ = tt
+lands _ _ (Inst.LeaRip _ _) _ _ _ = tt
+lands _ _ Inst.Ud2 _ _ _ = tt
+lands _ _ Inst.Vzeroupper _ _ _ = tt
+lands _ _ Inst.Pause _ _ _ = tt
+lands _ _ (Inst.Sync _ _ _ _) _ _ _ = tt
+lands _ _ (Inst.Push _) _ _ _ = tt
+lands _ _ (Inst.Pop _) _ _ _ = tt
+
+cond-some : {A : Type 0} (test : Bool) (it : Option A) (a : A) → cond test it none ≡ some a → (test ≡ true) × (it ≡ some a)
+cond-some true _ _ is = (refl, is)
+cond-some false _ _ never = grind_qf
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.span < 2 ^ 64)
+    (aligned : layout.aligned ≡ true → low % 64 ≡ 0) (Shared : ℕ → Type 0) (permissions : ℕ → Permission)
+    (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a)
+    (is_frozen : layout.frozen ≡ true → (a : ℕ) → Shared a → can_write (permissions a) ≡ false)
+    (k : Known) (marks : Marks) (c d : Core) (alike : Alike base low outer layout Shared permissions k c d) where
+  pub perms : c.perm ≡ d.perm
+  perms = alike.rights.0 ∙ sym alike.rights.1
+
+  same-reads : (from : List Src) → may_read layout k from ≡ true → SameReads c d from
+  same-reads [] _ = tt
+  same-reads (mem m _ ∷ rest) is =
+      let (here, others) = both (is_public (locate layout k m)) _ is in
+      (same_address base low outer layout room Shared permissions k c d alike m here, same-reads rest others)
+  same-reads (gpr _ ∷ rest) is = (tt, same-reads rest is)
+  same-reads (vec _ ∷ rest) is = (tt, same-reads rest is)
+  same-reads (mask _ ∷ rest) is = (tt, same-reads rest is)
+  same-reads (literal _ ∷ rest) is = (tt, same-reads rest is)
+  same-reads (whole _ _ ∷ rest) is = (tt, same-reads rest is)
+  same-reads (address_of _ ∷ rest) is = (tt, same-reads rest is)
+  same-reads (counted _ _ ∷ _) never = grind_qf
+  same-reads (spread _ ∷ _) never = grind_qf
+
+  first-of : {a b : ℕ} {p q : List Event} (n m : ℕ) → writes a n ∷ p ≡ writes b m ∷ q → (a ≡ b) × (p ≡ q)
+  first-of _ _ is = grind_qf only is
+
+  same-writes : (to : List Dst) (k1 k' : Known) (v : Value)
+      → written layout k k1 marks to v ≡ some k'
+      → writing c to ≡ writing d to
+      → SameWrites c d to
+  same-writes [] _ _ _ _ _ = tt
+  same-writes (to_gpr _ ∷ rest) _ k' v is same = (tt, same-writes rest _ k' v is same)
+  same-writes (to_vec _ ∷ rest) _ k' v is same = (tt, same-writes rest _ k' v is same)
+  same-writes (to_whole _ ∷ rest) _ k' v is same = (tt, same-writes rest _ k' v is same)
+  same-writes (to_mem m size ∷ rest) k1 k' v is same =
+      let (here, others) = first-of size size same in
+      by_bind _ _ is λ k2 _ is. (here, same-writes rest k2 k' v is others)
+  same-writes (to_mask _ ∷ _) _ _ _ never _ = grind_qf
+  same-writes (to_counted _ _ ∷ _) _ _ _ never _ = grind_qf
+  same-writes (to_spread _ ∷ _) _ _ _ never _ = grind_qf
+
+  -- ## An operation
+
+  mod _ (op : Op) (is_steady : Bool) (k' : Known)
+      (marked : ReadsAsMarked base low Shared layout marks c d (meaning op).reads)
+      (is : after_op layout is_steady marks op k ≡ some k') where
+    abbrev values : List Value
+    values = map (source layout k marks) (meaning op).reads
+
+    abbrev serve : Bool
+    serve = not (reads_flags op) || k.flags
+
+    allowed : (may_hint layout k op ≡ true) × (may_read layout k (meaning op).reads ≡ true)
+        × ((is_steady || (all_public values && serve)) ≡ true)
+    allowed =
+        let (all, _) = cond-some _ _ _ is in
+        let (hint, all) = both (may_hint layout k op) _ all in
+        let (read, rest) = both (may_read layout k (meaning op).reads) _ all in (hint, read, rest)
+
+    writes-seen : writing c (meaning op).writes ≡ writing d (meaning op).writes
+    writes-seen =
+        writing-same base low outer layout room aligned Shared permissions off_stack is_frozen k marks c d alike
+          (meaning op).writes _ k' _ (cond-some _ _ _ is).1
+
+    op-reads : SameReads c d (meaning op).reads
+    op-reads = same-reads (meaning op).reads allowed.1
+
+    op-writes : SameWrites c d (meaning op).writes
+    op-writes = same-writes (meaning op).writes _ k' _ (cond-some _ _ _ is).1 writes-seen
+
+    same-values : all_public values ≡ true → (xs ys : List ℕ)
+        → read_all c (meaning op).reads ≡ some xs → read_all d (meaning op).reads ≡ some ys → xs ≡ ys
+    same-values known xs ys p q =
+        all-same base low outer layout Shared permissions k c d alike room marks values xs ys
+          (all-agree base low outer layout Shared permissions k c d alike room marks (meaning op).reads xs ys marked p q) known
+
+    -- What isn't steady has its operands shown, so they are the same.
+    unsteady : is_steady ≡ false → (all_public values ≡ true) × (serve ≡ true)
+    unsteady is =
+        both (all_public values) _ (subst (λ b. (b || (all_public values && serve)) ≡ true) is allowed.2)
+
+    hinted : (op : Op) → may_hint layout k op ≡ true → hints c op ≡ hints d op
+    hinted (Op.Prefetch m) is =
+        ap (λ a. [ prefetches a ]) (same_address base low outer layout room Shared permissions k c d alike m is)
+    hinted _ _ = grind_qf
+
+    pub op-shows : hints c op ++ row_shows c is_steady (reads_flags op) (meaning op)
+        ≡ hints d op ++ row_shows d is_steady (reads_flags op) (meaning op)
+    op-shows =
+        ap₂ ◌++◌ (hinted op allowed.0)
+          (ap₂ ◌++◌ (reading-same base low outer layout Shared permissions k c d alike room marks (meaning op).reads allowed.1)
+            (ap₂ ◌++◌ writes-seen (by is_steady refl)))
+      where
+        with-flags : (b : Bool) → (not b || k.flags) ≡ true → cond b (some c.flags) none ≡ cond b (some d.flags) none
+        with-flags true is = ap some (alike.flags is)
+        with-flags false _ = refl
+        by : (b : Bool) → is_steady ≡ b → operands c b (reads_flags op) (meaning op) ≡ operands d b (reads_flags op) (meaning op)
+        by true _ = refl
+        by false is =
+            let (known, served) = unsteady is in
+            ap₂ (λ v f. [ Event.depends_on v f ]) (same-reading c d perms (meaning op).reads op-reads (same-values known))
+              (with-flags (reads_flags op) served)
+
+  -- ## The stack
+
+  -- A push and a pop need a known place on the stack.
+  top-of-push : (top v : Value) (k' : Known) → pushed layout top v k ≡ some k' → is_public top ≡ true
+  top-of-push (frame _) _ _ _ = refl
+  top-of-push secret _ _ never = grind_qf
+  top-of-push public _ _ never = grind_qf
+  top-of-push home _ _ never = grind_qf
+  top-of-push (saved _) _ _ never = grind_qf
+  top-of-push (kept _) _ _ never = grind_qf
+  top-of-push (beyond _ _) _ _ never = grind_qf
+  top-of-push (code _) _ _ never = grind_qf
+  top-of-push (number _) _ _ never = grind_qf
+
+  same-top : (top : Value) → value_of layout k rsp ≡ top → is_public top ≡ true → c.gpr rsp ≡ d.gpr rsp
+  same-top top at known =
+      same_of base low outer layout top _ _ known (subst (λ v. Agrees base low outer layout v _ _) at (alike.values rsp))
+
+  -- What is popped, as far as it is known.
+  popped-same : (top : Value) (p : Popped)
+      → value_of layout k rsp ≡ top
+      → popped layout top k ≡ some p
+      → (c.gpr rsp ≡ d.gpr rsp)
+        × Agrees base low outer layout p.value (load_bytes c.mem 8 (c.gpr rsp)) (load_bytes d.mem 8 (d.gpr rsp))
+  popped-same (frame top) p at is =
+      let (_, e) = cond-some _ _ _ is in
+      let (l, r, _) = subst (λ v. Agrees base low outer layout v (c.gpr rsp) (d.gpr rsp)) at (alike.values rsp) in
+      (l ∙ sym r,
+        rw (← some-injective _ _ e, l, r) (in_slots-agrees base low outer layout c.mem d.mem k.slots top 8 alike.slots))
+  popped-same secret _ _ never = grind_qf
+  popped-same public _ _ never = grind_qf
+  popped-same home _ _ never = grind_qf
+  popped-same (saved _) _ _ never = grind_qf
+  popped-same (kept _) _ _ never = grind_qf
+  popped-same (beyond _ _) _ _ never = grind_qf
+  popped-same (code _) _ _ never = grind_qf
+  popped-same (number _) _ _ never = grind_qf
+
+  -- A return goes to an address that is the same in both.
+  returns-known : (v : Value) (k' : Known) (there : List Ahead) → returned layout v k' ≡ some there → is_public v ≡ true
+  returns-known (code _) _ _ _ = refl
+  returns-known home _ _ _ = refl
+  returns-known secret _ _ never = grind_qf
+  returns-known (saved _) _ _ never = grind_qf
+  returns-known (kept _) _ _ never = grind_qf
+  returns-known (beyond _ _) _ _ never = grind_qf
+  returns-known public _ _ never = grind_qf
+  returns-known (frame _) _ _ never = grind_qf
+  returns-known (number _) _ _ never = grind_qf
+
+  -- ## Any instruction
+
+  pub alongside : (steady : Op → Bool) (inst : Inst) (next : ℕ) (there : List Ahead)
+      → ((op : Op) → is_total op ≡ false → steady op ≡ false)
+      → Lands base inst next
+      → AsMarked base low Shared layout marks c d inst
+      → follow layout steady marks inst next k ≡ some there
+      → Level c d perms (base + next) inst × (shows c steady inst ≡ shows d steady inst)
+  alongside steady (Inst.Op _ op) next there careful _ (marked, _) is =
+      by_bind (after_op layout (steady op) marks op k) _ is λ k' at_k _.
+        ((op-reads op (steady op) k' marked at_k, op-writes op (steady op) k' marked at_k,
+            λ partial. same-values op (steady op) k' marked at_k (unsteady op (steady op) k' marked at_k (careful op partial)).0),
+          op-shows op (steady op) k' marked at_k)
+  alongside _ (Inst.Sync o w m r) next there _ _ (marked, _) is =
+      by_bind (after_sync layout marks o (synced o (width w) m r) k) _ is λ k' at_k _.
+        let row = synced o (width w) m r in
+        let (guard, writes_are) = cond-some _ _ _ at_k in
+        let (readable, known) = both (may_read layout k row.reads) _ guard in
+        let reads_same = same-reads row.reads readable in
+        let values = λ (xs ys : List ℕ) (p : read_all c row.reads ≡ some xs) (q : read_all d row.reads ≡ some ys).
+          all-same base low outer layout Shared permissions k c d alike room marks (map (source layout k marks) row.reads) xs ys
+            (all-agree base low outer layout Shared permissions k c d alike room marks row.reads xs ys marked p q) known in
+        (at_place o (reads_same),
+          ap₂ ◌++◌ (reading-same base low outer layout Shared permissions k c d alike room marks row.reads readable)
+            (ap₂ ◌++◌
+              (writing-same base low outer layout room aligned Shared permissions off_stack is_frozen k marks c d alike row.writes _ k' _
+                writes_are)
+              (ap (λ v. [ Event.depends_on v none ]) (same-reading c d perms row.reads reads_same values))))
+    where
+      at_place : (o : SyncOp) → SameReads c d (synced o (width w) m r).reads → address c.gpr m ≡ address d.gpr m
+      at_place SyncOp.Load (same, _) = same
+      at_place SyncOp.Swap (same, _) = same
+      at_place SyncOp.Add (same, _) = same
+      at_place SyncOp.CompareSwap (_, (same, _)) = same
+  alongside _ (Inst.Jmp _) _ _ _ _ _ _ = (tt, refl)
+  alongside _ (Inst.Jcc _ to) next _ _ low_place _ _ = (low_place, refl)
+  alongside _ (Inst.JmpTo r) _ _ _ _ _ is =
+      by_bind marks.jumps _ is λ places _ is.
+        let (known, _) = both (is_public (value_of layout k r.n)) _ (cond-some _ _ _ is).0 in
+        (same_of base low outer layout (value_of layout k r.n) _ _ known (alike.values r.n), refl)
+  alongside _ (Inst.Call _) next _ _ _ _ is =
+      by_bind (pushed layout (value_of layout k rsp) (code next) k) _ (cond-some _ _ _ is).1 λ k' at_k _.
+        let same = same-top _ refl (top-of-push _ (code next) k' at_k) in
+        (same, ap (λ a. [ writes ((a + (2 ^ 64 - 8)) % 2 ^ 64) 8 ]) same)
+  alongside _ (Inst.CallTo _) _ _ _ _ _ never = grind_qf
+  alongside _ Inst.Ret _ there _ _ _ is =
+      by_bind (popped layout (value_of layout k rsp) k) _ is λ p at_p is.
+        let (same, agree) = popped-same _ p refl at_p in
+        ((same, same_of base low outer layout p.value _ _ (returns-known p.value p.known there is) agree),
+          ap (λ a. [ reads a 8 ]) same)
+  alongside _ (Inst.Push r) _ _ _ _ _ is =
+      by_bind (pushed layout (value_of layout k rsp) (value_of layout k r.n) k) _ is λ k' at_k _.
+        let same = same-top _ refl (top-of-push _ (value_of layout k r.n) k' at_k) in
+        (same, ap (λ a. [ writes ((a + (2 ^ 64 - 8)) % 2 ^ 64) 8 ]) same)
+  alongside _ (Inst.Pop _) _ _ _ _ _ is =
+      by_bind (popped layout (value_of layout k rsp) k) _ is λ p at_p _.
+        let (same, _) = popped-same _ p refl at_p in (same, ap (λ a. [ reads a 8 ]) same)
+  alongside _ (Inst.LeaRip _ _) _ _ _ _ _ _ = (tt, refl)
+  alongside _ Inst.Ud2 _ _ _ _ _ _ = (tt, refl)
+  alongside _ Inst.Vzeroupper _ _ _ _ _ _ = (tt, refl)
+  alongside _ Inst.Pause _ _ _ _ _ _ = (tt, refl)

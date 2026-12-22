@@ -1,0 +1,163 @@
+-- Labels that pass the check hold where both runs are, and go on holding after each line.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Timing.Checker use Certificate, Node, Part, part_at
+from Timing.LabelCheck use
+    Labels, enters_open, flags_settled, gives, gives_each, leads_settled, line_settled, nodes_settled, parts_settled,
+    seen_at
+from Timing.Relation use both
+from Timing.Seen use Seen, nothing
+from Timing.Settled use Has, Knows, knows-nothing
+from Timing.Sound use IsOneOf, Leads, back_to, into_call, is_first, is_later, onto_node
+from Timing.Statement use Position, Waiting
+from Timing.Watched use Code, Tree, fork, leaf, look_up
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.specs.State use State
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, some, some-injective
+from std.Path use refl, subst, ◌≡◌
+
+-- ## What is found in a tree holds there
+
+found-at : {A : Type 0} (Holds : ℕ → A → Type 0) (All : Tree A → Type 0)
+    → ((key : ℕ) (a : A) (less more : Tree A) → All (fork key a less more) → Holds key a × All less × All more)
+    → (tree : Tree A) (name : ℕ) (a : A)
+    → All tree
+    → look_up tree name ≡ some a
+    → Holds name a
+found-at _ _ _ leaf _ _ _ never = grind_qf
+found-at Holds All apart (fork key here less more) name a is found =
+    let (this, left, right) = apart key here less more is in
+    by_key (eqb name key) refl (ltb name key) this (found-at Holds All apart less name a left) (found-at Holds All apart more name a right) found
+  where
+    by_key : (at_key : Bool)
+        → eqb name key ≡ at_key
+        → (below : Bool)
+        → Holds key here
+        → (look_up less name ≡ some a → Holds name a)
+        → (look_up more name ≡ some a → Holds name a)
+        → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some a
+        → Holds name a
+    by_key true same _ this _ _ found =
+        let e : key ≡ name = grind_qf in
+        subst (λ n. Holds n a) e (subst (Holds key) (some-injective _ _ found) this)
+    by_key false _ true _ left _ found = left found
+    by_key false _ false _ _ right found = right found
+
+weaker : (have need : Bool) (o : Option Bool) → (not need || have) ≡ true → Has have o → Has need o
+weaker _ false _ _ _ = tt
+weaker true true _ _ is = is
+weaker false true _ never _ = grind_qf
+
+gives-less : (have need : Seen) (f : Flags) → gives have need ≡ true → Knows have f → Knows need f
+gives-less have need f is known =
+    let (c, is) = both (not need.cf || have.cf) _ is in
+    let (p, is) = both (not need.pf || have.pf) _ is in
+    let (z, is) = both (not need.zf || have.zf) _ is in
+    let (s, o) = both (not need.sf || have.sf) _ is in
+    record {
+      cf = weaker have.cf need.cf f.cf c known.cf;
+      pf = weaker have.pf need.pf f.pf p known.pf;
+      zf = weaker have.zf need.zf f.zf z known.zf;
+      sf = weaker have.sf need.sf f.sf s known.sf;
+      of = weaker have.of need.of f.of o known.of;
+    }
+
+mod _ (labels : Labels) (lines : Code) (it : Certificate) (settled : flags_settled labels lines it ≡ true) where
+  nodes-settled : (name : ℕ) (part : Part) → part_at it name ≡ some part → nodes_settled labels lines it name part.nodes ≡ true
+  nodes-settled zero part found =
+      let (_, is) = both (gives nothing (seen_at labels 0 it.main.entry)) _ settled in
+      let (main, _) = both (nodes_settled labels lines it 0 it.main.nodes) _ is in
+      subst (λ (p : Part). nodes_settled labels lines it 0 p.nodes ≡ true) (some-injective _ _ found) main
+  nodes-settled (suc name) part found =
+      let (_, is) = both (gives nothing (seen_at labels 0 it.main.entry)) _ settled in
+      let (_, others) = both (nodes_settled labels lines it 0 it.main.nodes) _ is in
+      found-at (λ n (p : Part). nodes_settled labels lines it (suc n) p.nodes ≡ true) (λ tree. parts_settled labels lines it tree ≡ true)
+        (λ n p less more is.
+          let (here, is) = both (nodes_settled labels lines it (suc n) p.nodes) _ is in
+          let (left, right) = both (parts_settled labels lines it less) _ is in
+          (here, left, right))
+        it.others name part others found
+
+  pub node-settled : (number name : ℕ) (part : Part) (node : Node)
+      → part_at it number ≡ some part
+      → look_up part.nodes name ≡ some node
+      → line_settled labels lines it number name node (look_up lines node.at) ≡ true
+  node-settled number name part node is_part =
+      found-at (λ n (m : Node). line_settled labels lines it number n m (look_up lines m.at) ≡ true)
+        (λ tree. nodes_settled labels lines it number tree ≡ true)
+        (λ n m less more is.
+          let (here, is) = both (line_settled labels lines it number n m (look_up lines m.at)) _ is in
+          let (left, right) = both (nodes_settled labels lines it number less) _ is in
+          (here, left, right))
+        part.nodes name node (nodes-settled number part is_part)
+
+  -- ## Where the runs are, the labels hold
+
+  -- No function that waits counts on a flag.
+  abbrev pub Open : List Waiting → Type 0
+  Open [] = Unit {0}
+  Open (w ∷ rest) = (gives nothing (seen_at labels w.part w.onto) ≡ true) × Open rest
+
+  pub record Labelled (at : Position) (s t : State) : Type 0 where
+    pub one : Knows (seen_at labels at.part at.name) s.core.flags
+    pub other : Knows (seen_at labels at.part at.name) t.core.flags
+    pub none_counts : Open at.waiting
+
+  one-of : (part : ℕ) (have : Seen) (name : ℕ) (names : List ℕ)
+      → IsOneOf name names
+      → gives_each labels lines it part have names ≡ true
+      → gives have (seen_at labels part name) ≡ true
+  one-of _ _ _ [] never _ = elim never [ ]
+  one-of part have name (first ∷ _) is_first is = (both (gives have (seen_at labels part first)) _ is).0
+  one-of part have name (first ∷ rest) (is_later among) is =
+      one-of part have name rest among (both (gives have (seen_at labels part first)) _ is).1
+
+  pub goes-along : (at to : Position) (part : Part) (node : Node) (have : Seen) (s t : State)
+      → Leads it at part node to
+      → leads_settled labels lines it at.part have node.calls node.ahead ≡ true
+      → Open at.waiting
+      → Knows have s.core.flags
+      → Knows have t.core.flags
+      → Labelled to s t
+  goes-along at _ _ node have s t (onto_node name no_call among) is still one other =
+      let is = subst (λ c. leads_settled labels lines it at.part have c node.ahead ≡ true) no_call is in
+      let enough = one-of at.part have name node.ahead among is in
+      record { one = gives-less have _ _ enough one; other = gives-less have _ _ enough other; none_counts = still }
+  goes-along at _ _ node have s t (into_call name onto low g slots a_call ahead is_g) is still _ _ =
+      let is : leads_settled labels lines it at.part have (some name) [ onto ] ≡ true =
+        subst (λ l. leads_settled labels lines it at.part have (some name) l ≡ true) ahead
+          (subst (λ c. leads_settled labels lines it at.part have c node.ahead ≡ true) a_call is) in
+      let (back, enters) = both (gives_each labels lines it at.part nothing [ onto ]) _ is in
+      let enters : gives nothing (seen_at labels name g.entry) ≡ true =
+        subst (λ p. enters_open labels lines it name p ≡ true) is_g enters in
+      record {
+        one = gives-less nothing _ _ enters (knows-nothing s.core.flags);
+        other = gives-less nothing _ _ enters (knows-nothing t.core.flags);
+        none_counts = (one-of at.part nothing onto [ onto ] is_first back, still);
+      }
+  goes-along _ _ _ _ _ s t (back_to w rest waits _ _) _ still _ _ =
+      let (here, others) = subst Open waits still in
+      record {
+        one = gives-less nothing _ _ here (knows-nothing s.core.flags);
+        other = gives-less nothing _ _ here (knows-nothing t.core.flags);
+        none_counts = others;
+      }
+
+  pub by_reached : (a b : Bool) → a ≢ true → (a || b) ≡ true → b ≡ true
+  by_reached true _ not_so _ = absurd (not_so refl)
+  by_reached false _ _ is = is
+
+  -- Nothing is asked of the flags where the function starts.
+  pub labelled-first : (low : ℕ) (s t : State)
+      → Labelled (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+  labelled-first low s t =
+      let entry = (both (gives nothing (seen_at labels 0 it.main.entry)) _ settled).0 in
+      record {
+        one = gives-less nothing _ _ entry (knows-nothing s.core.flags);
+        other = gives-less nothing _ _ entry (knows-nothing t.core.flags);
+        none_counts = tt;
+      }

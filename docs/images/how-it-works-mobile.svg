@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 1092" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">From source code to a checked claim</title>
+<desc id="d">The source is compiled to 28,244 bytes. A certificate says for each instruction what must be the same whatever the key is. A script compares the bytes with the compiled code, and the proof checker AnTT goes over every step. Together they give the claim that two calls with different keys look the same.</desc>
+<rect x="1" y="1" width="398" height="1090" rx="20" fill="#ffffff" stroke="#d5dbe1" stroke-width="1.5"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#5b6875"/></marker></defs>
+<text x="24" y="48" font-size="18" font-weight="650" fill="#1d2733" text-anchor="start">From source code to a checked claim</text>
+<rect x="24" y="72" width="352" height="122" rx="14" fill="#f3f5f7" stroke="#d5dbe1" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="44" y="106" font-size="19" font-weight="650" fill="#1d2733" text-anchor="start">X25519 source</text>
+<text x="44" y="133" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">written in Rattle, and</text>
+<text x="44" y="156" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">proved to give the right</text>
+<text x="44" y="179" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">answer, by Mike Kelly</text>
+<rect x="24" y="226" width="352" height="122" rx="14" fill="#f3f5f7" stroke="#d5dbe1" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="44" y="260" font-size="19" font-weight="650" fill="#1d2733" text-anchor="start">Compiled code</text>
+<text x="44" y="287" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">28,244 bytes, 15 functions,</text>
+<text x="44" y="310" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">as Rattle’s compiler</text>
+<text x="44" y="333" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">wrote them</text>
+<rect x="24" y="380" width="352" height="122" rx="14" fill="#f3f5f7" stroke="#d5dbe1" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="44" y="414" font-size="19" font-weight="650" fill="#1d2733" text-anchor="start">Certificate</text>
+<text x="44" y="441" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">for each instruction, what</text>
+<text x="44" y="464" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">must be the same whatever</text>
+<text x="44" y="487" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">the key is</text>
+<rect x="24" y="534" width="352" height="122" rx="14" fill="#e9f0f7" stroke="#bcd0e4" stroke-width="1.5"/>
+<text x="44" y="568" font-size="19" font-weight="650" fill="#2f5d8a" text-anchor="start">Byte comparison</text>
+<text x="44" y="595" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">a short script: the bytes</text>
+<text x="44" y="618" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">in the certificate are those</text>
+<text x="44" y="641" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">of the compiled code</text>
+<rect x="24" y="688" width="352" height="122" rx="14" fill="#e9f0f7" stroke="#bcd0e4" stroke-width="1.5"/>
+<text x="44" y="722" font-size="19" font-weight="650" fill="#2f5d8a" text-anchor="start">AnTT, a proof checker</text>
+<text x="44" y="749" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">goes over every step, with</text>
+<text x="44" y="772" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">Rattle’s own description of</text>
+<text x="44" y="795" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">the instructions</text>
+<rect x="24" y="842" width="352" height="122" rx="14" fill="#e7f3ee" stroke="#bcdccf" stroke-width="1.5"/>
+<text x="44" y="876" font-size="19" font-weight="650" fill="#1f7a5c" text-anchor="start">The claim</text>
+<text x="44" y="903" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">Two calls with different secret keys look</text>
+<text x="44" y="926" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">the same to someone who sees the address</text>
+<text x="44" y="949" font-size="16" font-weight="400" fill="#1d2733" text-anchor="start">of every instruction and memory access.</text>
+<path d="M200 194V222" fill="none" stroke="#5b6875" stroke-width="2" marker-end="url(#a)"/>
+<path d="M200 348V376" fill="none" stroke="#5b6875" stroke-width="2" marker-end="url(#a)"/>
+<path d="M200 502V530" fill="none" stroke="#5b6875" stroke-width="2" marker-end="url(#a)"/>
+<path d="M200 656V684" fill="none" stroke="#5b6875" stroke-width="2" marker-end="url(#a)"/>
+<path d="M200 810V838" fill="none" stroke="#5b6875" stroke-width="2" marker-end="url(#a)"/>
+<rect x="24" y="988" width="18" height="18" rx="4" fill="#f3f5f7" stroke="#d5dbe1" stroke-width="1.5" stroke-dasharray="3 2"/>
+<text x="52" y="1003" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">needn’t be trusted</text>
+<rect x="24" y="1018" width="18" height="18" rx="4" fill="#e9f0f7" stroke="#bcd0e4" stroke-width="1.5"/>
+<text x="52" y="1033" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">checks; you rely on it</text>
+<rect x="24" y="1048" width="18" height="18" rx="4" fill="#e7f3ee" stroke="#bcdccf" stroke-width="1.5"/>
+<text x="52" y="1063" font-size="16" font-weight="400" fill="#5b6875" text-anchor="start">what comes out</text>
+</svg>

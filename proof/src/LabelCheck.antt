@@ -1,0 +1,70 @@
+-- A check that no line of a certificate reads a flag that `exec` leaves open. `Labels` proves that it does what it says.
+--
+-- An untrusted tool says which flags are known at each node. This goes over that once. Where a function returns to, the
+-- certificate knows already, so nothing has to be taken as given about it.
+
+from Prim.Native.Nat use suc, ℕ
+from Timing.Checker use Certificate, Node, Part, part_at
+from Timing.Seen use Seen, after_inst, nothing, reads_known
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
+from std.Bool use Bool, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- ## The labels
+
+-- By part, then by node.
+abbrev pub Labels : Type 0
+Labels = Tree (Tree Seen)
+
+abbrev in_part : Option (Tree Seen) → ℕ → Option Seen
+in_part none _ = none
+in_part (some tree) name = look_up tree name
+
+abbrev or_nothing : Option Seen → Seen
+or_nothing none = nothing
+or_nothing (some b) = b
+
+abbrev pub seen_at : Labels → (part name : ℕ) → Seen
+seen_at labels part name = or_nothing (in_part (look_up labels part) name)
+
+-- Whatever is needed, there is.
+abbrev pub gives : (have need : Seen) → Bool
+gives have need =
+    (not need.cf || have.cf)
+    && ((not need.pf || have.pf) && ((not need.zf || have.zf) && ((not need.sf || have.sf) && (not need.of || have.of))))
+
+mod _ (labels : Labels) (lines : Code) (it : Certificate) where
+  abbrev pub gives_each : (part : ℕ) → Seen → List ℕ → Bool
+  gives_each _ _ [] = true
+  gives_each part have (name ∷ rest) = gives have (seen_at labels part name) && gives_each part have rest
+
+  abbrev pub enters_open : (part : ℕ) → Option Part → Bool
+  enters_open _ none = true
+  enters_open part (some g) = gives nothing (seen_at labels part g.entry)
+
+  -- A function that is called, and its caller when that returns, count on no flag.
+  abbrev pub leads_settled : (part : ℕ) → Seen → (calls : Option ℕ) → List ℕ → Bool
+  leads_settled part have none ahead = gives_each part have ahead
+  leads_settled part _ (some name) ahead = gives_each part nothing ahead && enters_open name (part_at it name)
+
+  abbrev pub line_settled : (part name : ℕ) → Node → Option Line → Bool
+  line_settled _ _ _ none = true
+  line_settled part name node (some line) =
+      node.marks.never
+      || (reads_known (seen_at labels part name) line.inst
+        && leads_settled part (after_inst line.inst (seen_at labels part name)) node.calls node.ahead)
+
+  abbrev pub nodes_settled : (part : ℕ) → Tree Node → Bool
+  nodes_settled _ leaf = true
+  nodes_settled part (fork name node less more) =
+      line_settled part name node (look_up lines node.at) && (nodes_settled part less && nodes_settled part more)
+
+  abbrev pub parts_settled : Tree Part → Bool
+  parts_settled leaf = true
+  parts_settled (fork name part less more) =
+      nodes_settled (suc name) part.nodes && (parts_settled less && parts_settled more)
+
+  abbrev pub flags_settled : Bool
+  flags_settled =
+      gives nothing (seen_at labels 0 it.main.entry) && (nodes_settled 0 it.main.nodes && parts_settled it.others)

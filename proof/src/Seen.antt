@@ -1,0 +1,101 @@
+-- Which flags are known after an instruction, as something to compute. `Settled` proves that it is so.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌
+from Timing.Known use Leaves, keeps, leaves
+from Rattle.machine.specs.Sizes use size
+from Rattle.x64.specs.Flags use tested
+from Rattle.x64.types use AluOp, BitsOp, Inst, Op-Type as Op, ShiftOp, SyncOp, ThreeOp, UnaryOp, WideOp
+from RattleLemmas.Widths use bits
+from X86.State.Control use Flag
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+pub record Seen : Type 0 where
+  pub cf : Bool
+  pub pf : Bool
+  pub zf : Bool
+  pub sf : Bool
+  pub of : Bool
+
+abbrev pub nothing : Seen
+nothing = record { cf = false; pf = false; zf = false; sf = false; of = false }
+
+abbrev pub all : Seen
+all = record { cf = true; pf = true; zf = true; sf = true; of = true }
+
+-- ## What an instruction reads
+
+abbrev pub is_seen : Seen → Flag → Bool
+is_seen b Flag.cf = b.cf
+is_seen b Flag.pf = b.pf
+is_seen b Flag.af = false
+is_seen b Flag.zf = b.zf
+is_seen b Flag.sf = b.sf
+is_seen b Flag.of = b.of
+
+abbrev pub are_seen : Seen → List Flag → Bool
+are_seen _ [] = true
+are_seen b (x ∷ rest) = is_seen b x && are_seen b rest
+
+abbrev pub carry_seen : Seen → AluOp → Bool
+carry_seen b AluOp.Adc = b.cf
+carry_seen b AluOp.Sbb = b.cf
+carry_seen _ _ = true
+
+-- All that it reads of the flags is known.
+abbrev pub reads_known : Seen → Inst → Bool
+reads_known b (Inst.Op _ (Op.Alu op _ _ _)) = carry_seen b op
+reads_known b (Inst.Op _ (Op.AluTo op _ _ _)) = carry_seen b op
+reads_known b (Inst.Op _ (Op.AluImm op _ _)) = carry_seen b op
+reads_known b (Inst.Op _ (Op.Set k _)) = are_seen b (tested k)
+reads_known b (Inst.Op _ (Op.Cmov k _ _ _)) = are_seen b (tested k)
+reads_known b (Inst.Jcc k _) = are_seen b (tested k)
+reads_known _ _ = true
+
+-- ## What an instruction leaves
+
+abbrev pub spill_only : Seen
+spill_only = record nothing { cf = true; of = true }
+
+abbrev pub not_parity : Seen
+not_parity = record all { pf = false }
+
+abbrev pub shifted_by : ShiftOp → ℕ → Seen → Seen
+shifted_by _ zero b = b
+shifted_by ShiftOp.Rol (suc _) b = record b { cf = true; of = false }
+shifted_by _ (suc _) _ = record all { of = false }
+
+abbrev pub if_kept : Leaves → Seen → Seen
+if_kept keeps b = b
+if_kept _ _ = nothing
+
+abbrev pub after_op : Op → Seen → Seen
+after_op (Op.Alu _ _ _ _) _ = all
+after_op (Op.AluTo _ _ _ _) _ = all
+after_op (Op.AluImm _ _ _) _ = all
+after_op (Op.Test _ _ _) _ = all
+after_op (Op.TestImm _ _) _ = all
+after_op (Op.Ucomis _ _ _) _ = all
+after_op (Op.Unary UnaryOp.Neg _ _) _ = all
+after_op (Op.Unary UnaryOp.Inc _ _) b = record all { cf = b.cf }
+after_op (Op.Unary UnaryOp.Dec _ _) b = record all { cf = b.cf }
+after_op (Op.Shift op s _ n) b = shifted_by op (n % bits (size s)) b
+-- The count may be nothing, and then all stays as it was.
+after_op (Op.ShiftCl _ _ _) b = record b { of = false }
+after_op (Op.Imul _ _ _) _ = spill_only
+after_op (Op.ImulImm _ _ _ _) _ = spill_only
+after_op (Op.Wide WideOp.Mul _ _) _ = spill_only
+after_op (Op.Wide WideOp.Imul _ _) _ = spill_only
+after_op (Op.Bits BitsOp.Popcnt _ _ _) _ = all
+after_op (Op.Bits BitsOp.Lzcnt _ _ _) _ = record nothing { cf = true; zf = true }
+after_op (Op.Bits BitsOp.Tzcnt _ _ _) _ = record nothing { cf = true; zf = true }
+after_op (Op.Bits _ _ _ _) _ = not_parity
+after_op (Op.Three ThreeOp.Andn _ _ _ _) _ = not_parity
+after_op (Op.Bit _ _ _ _) _ = record nothing { cf = true }
+after_op op b = if_kept (leaves op) b
+
+abbrev pub after_inst : Inst → Seen → Seen
+after_inst (Inst.Op _ op) b = after_op op b
+after_inst (Inst.Sync SyncOp.Add _ _ _) _ = all
+after_inst (Inst.Sync SyncOp.CompareSwap _ _ _) _ = all
+after_inst _ b = b
