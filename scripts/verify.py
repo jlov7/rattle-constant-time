@@ -3,7 +3,7 @@
 
 1. The bytes in the certificates are those of the compiled library.
 2. AnTT accepts the proofs, and they assume nothing.
-3. AnTT refuses the certificate when one thing in it is made false, three times over, so an acceptance means something.
+3. AnTT refuses each certificate when one thing in it is made false, three times over, so an acceptance means something.
 
 usage: scripts/verify.py
 """
@@ -26,9 +26,11 @@ MODULES = {
     "PublicKey": ("on_the_processor", "making a public key is constant-time"),
     "Example": ("is_needed", "a small example, and why the condition on the result is needed"),
 }
-# A change to the certificate for key agreement, and the declaration that AnTT then has to refuse.
+# The certificates: where the code starts, and a name for the lines below.
+CERTIFICATES = {"X25519": (45568, "key agreement"), "PublicKey": (45504, "public key")}
+# A change to a certificate, and the declaration that AnTT then has to refuse.
 FALSE_CLAIMS = [
-    ("the code has another first byte", r"(\(fork 45568 \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled"),
+    ("the code has another first byte", r"(\(fork START \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled"),
     ("it writes 31 bytes, not 32", r"(\(fork 0 \[ record \{ register = 7; from = 0; to = )32", r"\g<1>31", "pointed"),
     ("the secret key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){6})public", r"\1secret", "accepted"),
 ]
@@ -86,18 +88,20 @@ def main() -> None:
         clean = found["verdict"] == "accepted" and not found["trust"]["assumed"] and not any(found["holes"].values())
         expect(clean, "        with no axioms, no gaps and nothing assumed", report[:2000])
 
-    certificate = (PROOF / "src/X25519.antt").read_text()
     project = scratch_project()
-    (project / "src/FalseClaim.antt").write_text(certificate)
-    accepted, said = check(project, "FalseClaim")
-    expect(accepted, "the certificate is accepted there too, before it is changed", said[:2000])
-    for what, pattern, change, refused in FALSE_CLAIMS:
-        text, count = re.subn(pattern, change, certificate, count=1, flags=re.M)
-        if count != 1 or text == certificate:
-            sys.exit(f"verify: couldn't make the false claim that {what}")
-        (project / "src/FalseClaim.antt").write_text(text)
+    for module, (first, name) in CERTIFICATES.items():
+        certificate = (PROOF / f"src/{module}.antt").read_text()
+        (project / "src/FalseClaim.antt").write_text(certificate)
         accepted, said = check(project, "FalseClaim")
-        expect(not accepted and re.search(rf"TypeMismatch: in `{refused}`", said) is not None, f"refused: {what}", said[:2000])
+        expect(accepted, f"{name}: a copy of the certificate is accepted", said[:2000])
+        for what, pattern, change, refused in FALSE_CLAIMS:
+            text, count = re.subn(pattern.replace("START", str(first)), change, certificate, count=1, flags=re.M)
+            if count != 1 or text == certificate:
+                sys.exit(f"verify: couldn't make the false claim that {what}")
+            (project / "src/FalseClaim.antt").write_text(text)
+            accepted, said = check(project, "FalseClaim")
+            right = not accepted and re.search(rf"TypeMismatch: in `{refused}`", said) is not None
+            expect(right, f"{name}: refused if {what}", said[:2000])
 
     print(f"All as claimed, in {time.time() - start:.0f} seconds.")
 

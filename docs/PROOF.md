@@ -93,10 +93,10 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 - **AnTT**, with its built-in arithmetic. It reports that nothing is assumed.
 - **Rattle's model of the processor**, and that a real one shows no more than the watcher sees.
 - **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. This code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names.
-- **`scripts/audit.py`**, for that comparison and for the one of the bytes with the library. AnTT never sees the library.
+- **`scripts/audit.py`**, which compares the bytes in both certificates with the library, and checks the parts of each that belong to the statement. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), which both files share. AnTT never sees the library.
 - **The statement itself.** A proof is only as good as what it says, so please read it.
 
-The analysis in the certificate doesn't have to be trusted, nor the tool that wrote it, nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, and where the result goes. `scripts/audit.py` checks that they are what this page says.
+The analysis in the certificates doesn't have to be trusted, nor the tool that wrote them, nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, and where the result goes. `scripts/audit.py` checks that they are what this page says.
 
 ## The library
 
@@ -108,4 +108,4 @@ The analysis in the certificate doesn't have to be trusted, nor the tool that wr
 - [Barthe and others (CCS 2014)](https://inria.hal.science/hal-01101950/document) verify a type system for constant time in Coq, on a language of the CompCert compiler just above assembly.
 - [Barthe and others (POPL 2020)](https://eprint.iacr.org/2019/926) prove that a version of CompCert preserves constant time.
 
-Here one verified checker runs on the bytes that an ordinary optimizing compiler wrote, with no proof script for the function, and on the processor model where that compiler's own proof ends (there, for the addresses of instructions only). A search found no earlier work on constant time for Rattle. That isn't proof that there is none.
+Here one verified checker runs on the bytes that an ordinary optimizing compiler wrote, with no proof script for either function, and on the processor model where that compiler's own proof ends (there, for the addresses of instructions only). A search found no earlier work on constant time for Rattle. That isn't proof that there is none.

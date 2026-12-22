@@ -34,7 +34,7 @@ For each of the two, AnTT, Rattle's proof checker, accepts this theorem:
 
 > Call the function twice, from the same place and with the same pointers (where the keys and the result are in memory), but with **different secret keys**. For `ecdh`, the other side's public key may differ too. An observer who sees the address of every instruction, the address and size of every memory access, and the operands (the values worked on) of every instruction whose speed may depend on them, **sees exactly the same both times.**
 
-Two conditions matter to a caller. The 32 bytes of the result must not land on the function's own working memory (its part of the stack), and the program must be laid out in memory in the usual way. The rest are in [docs/PROOF.md](docs/PROOF.md#what-it-assumes).
+Two conditions matter to a caller. The 32 bytes of the result must not land on the function's own working memory (its part of the stack), and the program must be loaded where ordinary programs are (below address 2^47). The rest are in [docs/PROOF.md](docs/PROOF.md#what-it-assumes).
 
 Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorem is about the simple one. For the detailed one, what is proved is that both calls go through the same instruction addresses.
 
@@ -49,7 +49,7 @@ Setup downloads Rattle's repository and compiles its proof checker, inside this 
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
-scripts/verify.py    # runs the checks shown below, in one to six minutes
+scripts/verify.py    # runs the checks shown below, in a few minutes
 ```
 
 ```
@@ -60,23 +60,27 @@ ok      proved: making a public key is constant-time
 ok              with no axioms, no gaps and nothing assumed
 ok      proved: a small example, and why the condition on the result is needed
 ok              with no axioms, no gaps and nothing assumed
-ok      the certificate is accepted there too, before it is changed
-ok      refused: the code has another first byte
-ok      refused: it writes 31 bytes, not 32
-ok      refused: the secret key's address may differ too
-All as claimed, in 81 seconds.
+ok      key agreement: a copy of the certificate is accepted
+ok      key agreement: refused if the code has another first byte
+ok      key agreement: refused if it writes 31 bytes, not 32
+ok      key agreement: refused if the secret key's address may differ too
+ok      public key: a copy of the certificate is accepted
+ok      public key: refused if the code has another first byte
+ok      public key: refused if it writes 31 bytes, not 32
+ok      public key: refused if the secret key's address may differ too
+All as claimed, in 96 seconds.
 ```
 
-"Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each is the certificate with one thing made false.
+"Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each "refused" is a certificate with one thing made false.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
-- **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step that the description of the processor leaves open, so does the other, at the same step. The claim ends there.
+- **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
 - **Only these two functions are covered.** The library's third one, `scalarmult`, is covered where they call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the library.
 - **It stops where the function returns.** `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
-- **It is about these bytes.** They come from my own build of the library, with the proofs of its correctness switched off, and with small extra functions that keep every function in the file. Another build, or the same code inlined into a bigger program, needs its own certificate.
+- **It is about these bytes.** They come from my own build of the library, with the proofs of its correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
 
 ## How it works
@@ -94,10 +98,10 @@ A **certificate** lists, for every instruction, what two calls with different ke
 | [`proof/src/PublicKey.antt`](proof/src/PublicKey.antt) | the same for making a public key |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
 | [`x25519/library.elf`](x25519/library.elf) | the compiled library |
-| [`scripts/`](scripts) | setup, verification, and the comparison of the certificate with the library |
+| [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the library |
 | [`docs/PROOF.md`](docs/PROOF.md) | the theorem as AnTT reads it, a map of the proof, and what has to be trusted |
 
-The tool that searched for the certificate isn't here. The proof doesn't depend on it.
+The tool that searched for the certificates isn't here. The proofs don't depend on it.
 
 ## About this project
 

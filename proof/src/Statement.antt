@@ -235,8 +235,9 @@ mod _ (steady : Op → Bool) (base : ℕ) (Shared : ℕ → Type 0) (code : Code
 
 -- ## Constant time
 
--- An earlier and weaker form of the theorem, for runs that don't fault. The one that X25519.antt ends with is in `Together`,
--- and says that both runs fault or neither. Here: whatever the secrets are, runs that don't fault show a watcher the same events. A step that Rattle's model leaves open
+-- An earlier and weaker form of the theorem, for runs that don't fault. The one that X25519.antt and PublicKey.antt end with is
+-- in `Together`, and says that both runs fault or neither. Here: whatever the secrets are, runs that don't fault show a
+-- watcher the same events. A step that Rattle's model leaves open
 -- counts as a fault, and then nothing is said.
 -- Where the function starts, what has to be public and which exits end the watch are all in the certificate, so whoever
 -- relies on this has to read `it.main` and `it.exits`.

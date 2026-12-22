@@ -4,8 +4,8 @@
 AnTT proves the theorems about the bytes that are written in proof/src/X25519.antt and proof/src/PublicKey.antt. It never sees
 the library itself. This script closes that gap: it reads the functions out of x25519/library.elf and checks that they are the
 ones in each certificate. It also checks the parts of a certificate that belong to the statement: where it starts, what is public, where the watch may
-end, how much stack counts as the function's own, and where the result goes. And the two theorems have to read as they do in
-docs/PROOF.md. What it can't read in full, it refuses.
+end, how much stack counts as the function's own, and where the result goes. All that isn't data, such as where each name
+comes from and what the theorems say, has to be as in scripts/frame.antt. What it can't read in full, it refuses.
 
 usage: scripts/audit.py
 """
@@ -42,6 +42,12 @@ PART = """\
   entry = 0;
   left = none;
 """
+# The definitions that differ from one certificate to another. The rest of the file is the frame.
+DATA = re.compile(
+    r"^abbrev (?:pub )?(lines : Code|text : Text|labels : Labels|reach : Reach|certificate : Certificate|part\d* : Part"
+    r"|nodes\d* : Tree Node|s\d+ : List (?:Value|Slot|Bool))\n(\w+) = .*\n(?:[ }].*\n)*",
+    re.M,
+)
 THEOREMS = ("same_for_all", "on_the_processor")
 RESULT = "record { register = 7; from = 0; to = 32 }"
 
@@ -75,6 +81,30 @@ def one(pattern: str, text: str) -> str:
     return matches[0]
 
 
+def look_up(tree: str, key: int) -> str | None:
+    """What a tree of lists has at a key, found as AnTT's `look_up` finds it."""
+    tokens = re.findall(r"\(fork \d+ \[ [^\[\]]* \]|leaf|\)|\S+", tree)[::-1]
+
+    def read() -> tuple | None:
+        token = tokens.pop() if tokens else ""
+        if token == "leaf":
+            return None
+        fork = re.fullmatch(r"\(fork (\d+) \[ (.*) \]", token)
+        if not fork:
+            sys.exit(f"audit: a tree can't be read at {token!r}")
+        less, more = read(), read()
+        if not tokens or tokens.pop() != ")":
+            sys.exit("audit: a tree doesn't end where it should")
+        return int(fork[1]), fork[2], less, more
+
+    node = read()
+    if tokens:
+        sys.exit("audit: there is more after a tree")
+    while node and node[0] != key:
+        node = node[2] if key < node[0] else node[3]
+    return node[1] if node else None
+
+
 def audit(certificate: str, claim: Claim, library: dict[int, tuple[str, bytes]]) -> dict[int, int]:
     """Stops at the first thing that isn't as claimed. Gives the functions in the certificate: address to length."""
 
@@ -82,6 +112,13 @@ def audit(certificate: str, claim: Claim, library: dict[int, tuple[str, bytes]])
     certificate = re.sub(r"^--.*\n", "", certificate, flags=re.M)
     if "--" in certificate or "{-" in certificate:
         sys.exit("audit: a comment where none is expected")
+
+    data = DATA.findall(certificate)
+    if any(head.split()[0] != name for head, name in data) or len({name for _, name in data}) != len(data):
+        sys.exit("audit: a definition can't be read")
+    frame = re.sub(r"\n{3,}", "\n\n", DATA.sub("", certificate)).strip()
+    if frame != re.sub(r"^--.*\n", "", (ROOT / "scripts/frame.antt").read_text(), flags=re.M).strip():
+        sys.exit("audit: what isn't data is not as in scripts/frame.antt")
 
     # The certificate has the code in pieces, each with its address.
     text = one(r"^abbrev pub text : Text\ntext = (.*?)\n\n", certificate)
@@ -114,7 +151,7 @@ def audit(certificate: str, claim: Claim, library: dict[int, tuple[str, bytes]])
         sys.exit("audit: the theorem is about another part of the certificate")
     if one(r"^  exits = (.*?);$", whole) != f"(fork {named[EXIT]} tt leaf leaf)":
         sys.exit(f"audit: the watch may end elsewhere than at {EXIT}")
-    if one(r"\(fork 0 \[ (.*?) \]", one(r"^reach = (.*?)\n\n", certificate)) != RESULT:
+    if look_up(one(r"^reach = (.*?)\n\n", certificate), 0) != RESULT:
         sys.exit("audit: the function writes something else through its parameters")
 
     page = (ROOT / "docs/PROOF.md").read_text()
