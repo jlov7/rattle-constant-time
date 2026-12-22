@@ -47,7 +47,7 @@ Setup downloads Rattle's repository and compiles its proof checker, inside this 
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
-scripts/verify.py    # runs the checks shown below, in about a minute
+scripts/verify.py    # runs the checks shown below, in one to five minutes
 ```
 
 ```
