@@ -19,6 +19,7 @@ jobs:
           node search/find.mjs x25519/library.elf x25519::curve25519_51::ecdh proof/src/X25519.antt
           node search/find.mjs x25519/library.elf x25519::curve25519_51::secret_to_public proof/src/PublicKey.antt
           git diff --exit-code --stat
+      - run: node search/test.mjs
       - run: scripts/test_audit.py
       - run: sudo apt-get install -y --no-install-recommends gawk
       - run: scripts/setup.sh
