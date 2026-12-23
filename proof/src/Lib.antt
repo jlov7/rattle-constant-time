@@ -1,12 +1,15 @@
 pub mod Addresses
 pub mod Alongside
+pub mod Append
 pub mod AppendByte
 pub mod AppendByteExample
 pub mod AppendBytes
 pub mod AppendBytesExample
+pub mod AppendExample
 pub mod AppendLanes
 pub mod AppendLanesExample
 pub mod Bounds
+pub mod Branch
 pub mod Calls
 pub mod Checker
 pub mod Counted
@@ -15,6 +18,7 @@ pub mod Example
 pub mod ExampleCode
 pub mod ExtractLanes
 pub mod ExtractLanesExample
+pub mod Given
 pub mod Known
 pub mod LabelCheck
 pub mod LabelsHold
@@ -31,6 +35,7 @@ pub mod Ranged
 pub mod Reading
 pub mod Ready
 pub mod Relation
+pub mod Remaining
 pub mod Seen
 pub mod Settled
 pub mod Sound

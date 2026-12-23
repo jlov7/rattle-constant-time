@@ -125,7 +125,7 @@ are_secret _ _ _ = ((omega, λ a from to (above, below). omega), tt)
 -- As long as less than the rate has been taken since the last stir, and in whole words.
 keeps : (words n : ℕ) (secrets : ℕ → ℕ) → n < 136 → n % 8 ≡ 0 → KeepsTo (start words (place_at n) secrets).core.gpr (start words (place_at n) secrets).core.mem rule
 unfolding load_bytes
-keeps _ _ _ below whole = record { below = omega; at_most = omega; whole = omega; limit_whole = refl; enough = tt }
+keeps _ _ _ below whole = record { below = omega; at_most = omega; whole = omega; limit_whole = refl; limit_round = λ never. grind_qf; enough = tt }
 
 -- Whatever the state and the message are, both runs look the same, for any number of words and any number of steps.
 pub theorem_applies : (words n : ℕ) (one other : ℕ → ℕ) (steps : ℕ)

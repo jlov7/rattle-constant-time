@@ -1,0 +1,808 @@
+-- How much of what a function was given is left, while it works through it in more than one loop.
+--
+-- A register that counts what has been taken and one that counts what is left go together, though neither is known by what a
+-- register held when the function was called. Here both are known by one number, how much has been taken. With it there are a few
+-- more, such as how many whole lanes of eight bytes are left. Bounds and Spilled say how a line changes what is known by any numbers
+-- at all, so they are used here once more, with these instead of the function's parameters. When more is taken, that number moves on.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Bounds use
+    Bound, Bounded, Facts, Holds, Test, Tested, Way, Went, against, anything, bound, compared, either, exactly, gone, goes-off, leaves_line, less, not_less,
+    other, sharpened, parameter, past, same, short, under, untested, way, went-by
+from Timing.Branch use branch-goes, way_to
+from Timing.Counted use is_parameter, leaned
+from Timing.Given use facts-give, gives, gives_spills, spills-give
+from Timing.Known use Layout, assign
+from Timing.Relation use both
+from Timing.Spilled use Spill, Spilled, cut-holds, held_at
+from Rattle.machine.types use Reg, Scale, Size, Width as Written
+from Rattle.x64.specs.Exec use goto
+from Rattle.x64.specs.Flags use Flags, holds
+from Rattle.x64.specs.Places use distance
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.specs.Values use alu_flags, alu_val
+from Rattle.x64_theory.specs.Lemmas.Alu use alu_flags_cut, sub_is
+from Rattle.x64_theory.specs.Lemmas.Conds use answer, holds_is
+from Rattle.x64_theory.specs.Lemmas.Shifts use shift_shr, shift_zf
+from Rattle.x64.types use AluOp, Coding, Cond, Inst, Mem-Type as Mem, Op-Type as Op, Rel, Rm, ShiftOp, UnaryOp
+from RattleIntegers.Integer use pos
+from RattleLemmas.Instructions use to_gpr, write_back
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use at, set_flags, set_gpr, set_high
+from RattleLemmas.Proofs.Memory use update_same
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Widths use w64
+from RattleLemmas.Words use displace
+from RattleLanguage.Options use ◌>>=◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The numbers
+
+-- What is left of `len` when so much is taken, as the processor has it.
+abbrev pub left_of : (len taken : ℕ) → ℕ
+left_of len taken = (len + 2 ^ 64 - taken) % 2 ^ 64
+
+abbrev pub TAKEN : ℕ
+TAKEN = 0
+abbrev pub LEFT : ℕ
+LEFT = 1
+-- How many whole lanes are left, and what will have been taken after those.
+abbrev pub LANES : ℕ
+LANES = 2
+abbrev pub AFTER : ℕ
+AFTER = 3
+abbrev pub SEVEN : ℕ
+SEVEN = 4
+abbrev pub ALL : ℕ
+ALL = 5
+
+abbrev pub numbers : (len taken : ℕ) → ℕ → ℕ
+numbers len taken zero = taken
+numbers len taken (suc zero) = left_of len taken
+numbers len taken (suc (suc zero)) = left_of len taken / 8
+numbers len taken (suc (suc (suc zero))) = (taken + left_of len taken / 8 * 8) % 2 ^ 64
+numbers _ _ (suc (suc (suc (suc zero)))) = 7
+numbers len _ (suc (suc (suc (suc (suc zero))))) = len
+numbers _ _ _ = 0
+
+-- What is known of a register, once `by` more is taken.
+abbrev pub moved_on : (by : ℕ) → Bound → Bound
+moved_on zero b = b
+moved_on _ (exactly n) = exactly n
+moved_on _ (under (suc (suc (suc (suc zero)))) c) = under 4 c
+moved_on _ (parameter (suc (suc (suc (suc (suc zero)))))) = parameter 5
+moved_on by (past zero c) = cond (eqb c by) (parameter 0) (cond (leb by c) (past 0 (c - by)) anything)
+moved_on by (past (suc zero) c) = cond (eqb ((c + by) % 2 ^ 64) 0) (parameter 1) (past 1 ((c + by) % 2 ^ 64))
+moved_on _ _ = anything
+
+mod _ (len : ℕ) (len_fits : len < 2 ^ 64) where
+  pub numbers-small : (taken : ℕ) → taken < 2 ^ 64 → (e : ℕ) → numbers len taken e < 2 ^ 64
+  numbers-small taken fits zero = fits
+  numbers-small taken fits (suc zero) = omega
+  numbers-small taken fits (suc (suc zero)) = omega
+  numbers-small taken fits (suc (suc (suc zero))) = omega
+  numbers-small taken fits (suc (suc (suc (suc zero)))) = omega
+  numbers-small taken fits (suc (suc (suc (suc (suc zero))))) = len_fits
+  numbers-small _ _ _ = omega
+
+  -- ## When more is taken
+
+  is-eqb : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+  is-eqb _ _ is = grind_qf
+
+  is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+  is-leb _ _ is = grind_qf
+
+  by-test : {A : Type 0} (P : A → Type 0) (test : Bool) (a b : A) → (test ≡ true → P a) → (test ≡ false → P b) → P (cond test a b)
+  by-test _ true _ _ on _ = on refl
+  by-test _ false _ _ _ off = off refl
+
+  pub moved-on-holds : (by taken : ℕ) → taken < 2 ^ 64 → by < 2 ^ 64 → (b : Bound) (a : ℕ)
+      → Bounded (numbers len taken) b a
+      → Bounded (numbers len ((taken + by) % 2 ^ 64)) (moved_on by b) a
+  moved-on-holds zero taken fits _ b a is = subst (λ t. Bounded (numbers len t) b a) (sym (low taken fits)) is
+    where
+      low : (t : ℕ) → t < 2 ^ 64 → (t + 0) % 2 ^ 64 ≡ t
+      low _ small = omega
+  moved-on-holds (suc _) _ _ _ (exactly n) a is = is
+  moved-on-holds (suc _) _ _ _ (under (suc (suc (suc (suc zero)))) c) a is = is
+  moved-on-holds (suc _) _ _ _ (parameter (suc (suc (suc (suc (suc zero)))))) a is = is
+  moved-on-holds (suc n) taken fits small (past zero c) a is =
+      by-test (λ b. Bounded (numbers len ((taken + suc n) % 2 ^ 64)) b a) (eqb c (suc n)) _ _ (λ same. let same = is-eqb c (suc n) same in omega)
+        λ _. by-test (λ b. Bounded (numbers len ((taken + suc n) % 2 ^ 64)) b a) (leb (suc n) c) _ _ (λ more. let more = is-leb (suc n) c more in omega) λ _. tt
+  moved-on-holds (suc n) taken fits small (past (suc zero) c) a is =
+      let l = len_fits in
+      by-test (λ b. Bounded (numbers len ((taken + suc n) % 2 ^ 64)) b a) (eqb ((c + suc n) % 2 ^ 64) 0) _ _
+        (λ none_over. let none_over = is-eqb ((c + suc n) % 2 ^ 64) 0 none_over in omega) λ _. omega
+  moved-on-holds (suc _) _ _ _ _ _ _ = tt
+
+  -- ## What is left after the lanes
+
+  pub less-than-a-lane : (taken : ℕ) → taken < 2 ^ 64 → left_of len ((taken + left_of len taken / 8 * 8) % 2 ^ 64) ≤ 7
+  less-than-a-lane _ fits = let l = len_fits in omega
+
+  pub no-lanes : (taken : ℕ) → left_of len taken / 8 ≡ 0 → left_of len taken ≤ 7
+  no-lanes _ none_there = omega
+
+-- ## What the zero flag says
+
+-- After these, it says whether what they leave in the register is 0.
+abbrev pub SaysNought : (r : ℕ) → State → Type 0
+SaysNought r s = s.core.flags.zf ≡ some (eqb (s.core.gpr r) 0)
+
+mod _ (c : Core) (onto : ℕ) (s : State) where
+  -- A line that writes one register and the flags.
+  one-written : (r v : ℕ) (g : Flags) (e : Core)
+      → some (set_gpr (set_flags c g) r v) ≡ some e
+      → some (at onto (set_high e c.high)) ≡ some s
+      → (s.core.gpr ≡ update c.gpr r v) × (s.core.flags ≡ g)
+  one-written r v g e is last =
+      let last = sym (some-injective _ _ last) in
+      let is = sym (some-injective _ _ is) in
+      (ap (λ (u : State). u.core.gpr) last ∙ ap (λ (u : Core). u.gpr) is, ap (λ (u : State). u.core.flags) last ∙ ap (λ (u : Core). u.flags) is)
+
+  said-by : (r v : ℕ) (g : Flags) → (s.core.gpr ≡ update c.gpr r v) × (s.core.flags ≡ g) → g.zf ≡ some (eqb v 0) → SaysNought r s
+  said-by r v g (regs, flags) is =
+      ap (λ (f : Flags). f.zf) flags ∙ is ∙ ap (λ n. some (eqb n 0)) (sym (ap (λ (h : ℕ → ℕ). h r) regs ∙ update_same c.gpr r v))
+
+  taken-zf : (a b : ℕ) → (alu_flags AluOp.Sub 0 w64 a b).zf ≡ some (eqb (alu_val AluOp.Sub 0 w64 a (b % 2 ^ 64)) 0)
+  taken-zf a b =
+      ap (λ (f : Flags). f.zf) (alu_flags_cut AluOp.Sub false w64 a b)
+      ∙ ap (λ n. some (eqb n 0)) (same-less a b ∙ sym (sub_is w64 a (b % 2 ^ 64) omega))
+    where
+      same-less : (a b : ℕ) → (a % 2 ^ 64 + 2 ^ 64 - b % 2 ^ 64) % 2 ^ 64 ≡ (a + 2 ^ 64 - b % 2 ^ 64) % 2 ^ 64
+      same-less _ _ = omega
+
+  pub lanes-counted : (r : Reg)
+      → exec (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) 3)) onto c ≡ some s
+      → c.gpr r.n < 2 ^ 64
+      → (s.core.gpr ≡ update c.gpr r.n (c.gpr r.n / 8)) × SaysNought r.n s
+  unfolding exec perform meaning
+  lanes-counted r ran small =
+      by_bind (perform (meaning (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) 3)) c) _ ran λ e did last.
+        let both_are = one-written r.n _ _ e did last in
+        (both_are.0 ∙ ap (update c.gpr r.n) (shift_shr w64 (c.gpr r.n) small 3),
+          said-by r.n _ _ both_are (shift_zf ShiftOp.Shr w64 (c.gpr r.n) 2 c.flags not_rol))
+    where
+      not_rol : ShiftOp.Shr ≢ ShiftOp.Rol
+      not_rol never = grind_qf
+
+  pub taken-off : (d r : Reg)
+      → exec (Inst.Op Coding.Plain (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r))) onto c ≡ some s
+      → c.gpr r.n < 2 ^ 64
+      → (s.core.gpr ≡ update c.gpr d.n ((c.gpr d.n + 2 ^ 64 - c.gpr r.n) % 2 ^ 64)) × SaysNought d.n s
+  unfolding exec perform meaning
+  taken-off d r ran small =
+      by_bind (perform (meaning (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r))) c) _ ran λ e did last.
+        let both_are = one-written d.n _ _ e did last in
+        let low : c.gpr r.n % 2 ^ 64 ≡ c.gpr r.n = omega in
+        (both_are.0 ∙ ap (update c.gpr d.n) (sub_is w64 (c.gpr d.n) (c.gpr r.n) small),
+          said-by d.n _ _ both_are (taken-zf (c.gpr d.n) (c.gpr r.n) ∙ ap (λ n. some (eqb (alu_val AluOp.Sub 0 w64 (c.gpr d.n) n) 0)) low))
+
+  pub one-off : (r : Reg)
+      → exec (Inst.Op Coding.Plain (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r))) onto c ≡ some s
+      → SaysNought r.n s
+  unfolding exec perform meaning
+  one-off r ran =
+      by_bind (perform (meaning (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r))) c) _ ran λ e did last.
+        said-by r.n _ _ (one-written r.n _ _ e did last) (taken-zf (c.gpr r.n) 1)
+
+-- ## What is said at a node
+
+pub record Rest : Type 0 where
+  -- By the numbers above.
+  pub facts : Facts
+  pub spills : List Spill
+  -- That at most so much is left.
+  pub few : Option ℕ
+  -- The register of which the zero flag says whether it is 0.
+  pub nought : Option ℕ
+  -- That nothing has been taken.
+  pub begun : Bool
+
+-- What is left, and its whole lanes, where so little may be left that there are none.
+abbrev pub lanes_of : Option ℕ → Bound
+lanes_of none = parameter 2
+lanes_of (some m) = cond (leb m 7) (exactly 0) (parameter 2)
+
+abbrev pub rest_of : Option ℕ → Bound
+rest_of none = parameter 1
+rest_of (some m) = cond (leb m 7) (under 4 (7 - m)) (parameter 1)
+
+abbrev pub off_all : Option ℕ → (d : ℕ) → Bound → Option (ℕ × Bound)
+off_all few d (parameter zero) = some (d, rest_of few)
+off_all _ d (parameter (suc (suc (suc zero)))) = some (d, under 4 0)
+off_all _ _ _ = none
+
+-- The register in which the line puts one of the numbers, where Bounds doesn't see that.
+abbrev pub worked : Rest → Inst → Option (ℕ × Bound)
+worked st (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)) =
+    cond (eqb k 3 && is_parameter 1 (bound st.facts r.n)) (some (r.n, lanes_of st.few)) none
+worked st (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Indexed b i Scale.X8 (pos zero)))) =
+    cond (is_parameter 0 (bound st.facts b.n) && is_parameter 2 (bound st.facts i.n)) (some (d.n, parameter 3)) none
+worked st (Inst.Op Coding.Plain (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r))) =
+    cond (is_parameter 5 (bound st.facts d.n)) (off_all st.few d.n (bound st.facts r.n)) none
+worked _ _ = none
+
+mod _ (len : ℕ) (len_fits : len < 2 ^ 64) (taken : ℕ) (fits : taken < 2 ^ 64) where
+  abbrev pub AtMost : Option ℕ → Type 0
+  AtMost none = Unit {0}
+  AtMost (some m) = left_of len taken ≤ m
+
+  abbrev pub IfWorked : Option (ℕ × Bound) → (ℕ → ℕ) → Type 0
+  IfWorked none _ = Unit {0}
+  IfWorked (some new) g = Bounded (numbers len taken) new.1 (g new.0)
+
+  -- It is that number.
+  is-number : (e : ℕ) (b : Bound) (a : ℕ) → Bounded (numbers len taken) b a → is_parameter e b ≡ true → a ≡ numbers len taken e
+  is-number e (parameter e') a is alike = is ∙ ap (numbers len taken) (sym (is-eqb len len_fits e e' alike))
+  is-number _ anything _ _ never = grind_qf
+  is-number _ (short _ _) _ _ never = grind_qf
+  is-number _ (under _ _) _ _ never = grind_qf
+  is-number _ (past _ _) _ _ never = grind_qf
+  is-number _ (exactly _) _ _ never = grind_qf
+
+  lanes-are : (few : Option ℕ) (a : ℕ) → AtMost few → a ≡ left_of len taken / 8 → Bounded (numbers len taken) (lanes_of few) a
+  lanes-are none _ _ is = is
+  lanes-are (some m) a low is =
+      by-test len len_fits (λ b. Bounded (numbers len taken) b a) (leb m 7) _ _
+        (λ small. let small = is-leb len len_fits m 7 small in (omega, omega)) λ _. is
+
+  rest-is : (few : Option ℕ) (a : ℕ) → AtMost few → a ≡ left_of len taken → Bounded (numbers len taken) (rest_of few) a
+  rest-is none _ _ is = is
+  rest-is (some m) a low is =
+      by-test len len_fits (λ b. Bounded (numbers len taken) b a) (leb m 7) _ _
+        (λ small. let small = is-leb len len_fits m 7 small in omega) λ _. is
+
+  mod _ (st : Rest) (c : Core) (known : Holds (numbers len taken) st.facts c) (low : AtMost st.few) (onto : ℕ) (s : State) where
+    put : (d x : ℕ) (b : Bound) → s.core.gpr ≡ update c.gpr d x → Bounded (numbers len taken) b x → Bounded (numbers len taken) b (s.core.gpr d)
+    put d x b is so = subst (Bounded (numbers len taken) b) (sym (ap (λ (g : ℕ → ℕ). g d) is ∙ update_same c.gpr d x)) so
+
+    pub worked-holds : (inst : Inst) → exec inst onto c ≡ some s → IfWorked (worked st inst) s.core.gpr
+    worked-holds (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)) ran =
+        by-test len len_fits (λ o. IfWorked o s.core.gpr) (eqb k 3 && is_parameter 1 (bound st.facts r.n)) _ _
+          (λ is.
+            let (three, at_left) = both (eqb k 3) _ is in
+            let ran = subst (λ n. exec (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) n)) onto c ≡ some s) (is-eqb len len_fits k 3 three) ran in
+            let value = is-number 1 (bound st.facts r.n) (c.gpr r.n) (known.regs r.n) at_left in
+            put r.n _ (lanes_of st.few) (lanes-counted c onto s r ran omega).0 (lanes-are st.few _ low (ap (λ n. n / 8) value)))
+          λ _. tt
+    worked-holds (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Indexed b i Scale.X8 (pos zero)))) ran =
+        by-test len len_fits (λ o. IfWorked o s.core.gpr) (is_parameter 0 (bound st.facts b.n) && is_parameter 2 (bound st.facts i.n)) _ _
+          (λ is.
+            let (at_taken, at_lanes) = both (is_parameter 0 (bound st.facts b.n)) _ is in
+            let one = is-number 0 (bound st.facts b.n) (c.gpr b.n) (known.regs b.n) at_taken in
+            let two = is-number 2 (bound st.facts i.n) (c.gpr i.n) (known.regs i.n) at_lanes in
+            put d.n _ (parameter 3) (leaned c onto s d (Mem.Indexed b i Scale.X8 (pos zero)) ran) omega)
+          λ _. tt
+    worked-holds (Inst.Op Coding.Plain (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r))) ran =
+        by-test len len_fits (λ o. IfWorked o s.core.gpr) (is_parameter 5 (bound st.facts d.n)) _ _
+          (λ at_all.
+            let all = is-number 5 (bound st.facts d.n) (c.gpr d.n) (known.regs d.n) at_all in
+            by_other all (bound st.facts r.n) (known.regs r.n))
+          λ _. tt
+      where
+        by_other : c.gpr d.n ≡ len → (b : Bound) → Bounded (numbers len taken) b (c.gpr r.n) → IfWorked (off_all st.few d.n b) s.core.gpr
+        by_other all (parameter zero) is =
+            put d.n _ (rest_of st.few) (taken-off c onto s d r ran omega).0 (rest-is st.few _ low omega)
+        by_other all (parameter (suc (suc (suc zero)))) is =
+            let less = less-than-a-lane len len_fits taken fits in
+            put d.n _ (under 4 0) (taken-off c onto s d r ran omega).0 omega
+        by_other _ _ _ = tt
+    worked-holds _ _ = tt
+
+-- ## What a branch says
+
+-- The register of which the zero flag says whether it is 0.
+abbrev pub compared_with_nought : Option ℕ → Test → Option ℕ
+compared_with_nought (some r) _ = some r
+compared_with_nought none (against r zero) = some r
+compared_with_nought none _ = none
+
+-- What is left at most, where this is 0.
+abbrev pub few_by : Bound → Option ℕ → Option ℕ
+few_by (parameter (suc zero)) _ = some 0
+few_by (parameter (suc (suc zero))) _ = some 7
+few_by (past (suc zero) c) _ = some ((2 ^ 64 - c % 2 ^ 64) % 2 ^ 64)
+few_by _ was = was
+
+-- It can only be 0.
+abbrev pub is_only_nought : Bound → Bool
+is_only_nought (exactly zero) = true
+is_only_nought (under (suc (suc (suc (suc zero)))) c) = leb 7 c
+is_only_nought _ = false
+
+-- What is known of the register that was compared with 0. As long as nothing is taken, all there is is left.
+abbrev pub at_branch : Rest → ℕ → Bound
+at_branch st r = cond (st.begun && is_parameter 5 (bound st.facts r)) (parameter 1) (bound st.facts r)
+
+abbrev pub few_on : Rest → Option ℕ → Way → Option ℕ
+few_on st (some r) same = few_by (at_branch st r) st.few
+few_on st _ _ = st.few
+
+-- That the branch can't go this way.
+abbrev pub is_too_low : Bound → (n : ℕ) → Bool
+is_too_low (under (suc (suc (suc (suc zero)))) c) n = ltb (7 - c) n
+is_too_low _ _ = false
+
+abbrev pub never_goes : Rest → Option ℕ → Test → Way → Bool
+never_goes st (some r) _ other = is_only_nought (bound st.facts r)
+never_goes st _ (against r n) not_less = is_too_low (bound st.facts r) n
+never_goes _ _ _ _ = false
+
+mod _ (len : ℕ) (len_fits : len < 2 ^ 64) (taken : ℕ) (fits : taken < 2 ^ 64) where
+  abbrev pub SaidNought : Option ℕ → Core → Type 0
+  SaidNought none _ = Unit {0}
+  SaidNought (some r) c = c.flags.zf ≡ some (eqb (c.gpr r) 0)
+
+  few-holds : (b : Bound) (was : Option ℕ) (a : ℕ) → Bounded (numbers len taken) b a → a ≡ 0 → AtMost len len_fits taken fits was
+      → AtMost len len_fits taken fits (few_by b was)
+  few-holds (parameter (suc zero)) _ a is nought _ = omega
+  few-holds (parameter (suc (suc zero))) _ a is nought _ = omega
+  few-holds (past (suc zero) c) _ a is nought _ = omega
+  few-holds _ _ _ _ _ low = low
+
+  only-nought : (b : Bound) (a : ℕ) → Bounded (numbers len taken) b a → is_only_nought b ≡ true → a ≡ 0
+  only-nought (exactly zero) _ (is, _) _ = is
+  only-nought (under (suc (suc (suc (suc zero)))) c) a is all = let all = is-leb len len_fits 7 c all in omega
+  only-nought _ _ _ never = grind_qf
+
+-- ## From one node to the next
+
+-- What is left exactly, where this is 0. That is only said on the way to the next node.
+abbrev pub just_by : Bound → Option ℕ
+just_by (parameter (suc zero)) = some 0
+just_by (past (suc zero) c) = some ((2 ^ 64 - c % 2 ^ 64) % 2 ^ 64)
+just_by _ = none
+
+abbrev pub just_on : Rest → Option ℕ → Way → Option ℕ
+just_on st (some r) same = just_by (at_branch st r)
+just_on _ _ _ = none
+
+abbrev pub zero_register : Rest → Option ℕ
+zero_register st = compared_with_nought st.nought st.facts.test
+
+abbrev pub or_worked : Option (ℕ × Bound) → Facts → Facts
+or_worked none f = f
+or_worked (some new) f = record f { regs = assign anything f.regs new.0 new.1 }
+
+abbrev pub register_of : Option (ℕ × Bound) → Option ℕ
+register_of none = none
+register_of (some new) = some new.0
+
+abbrev pub nought_after : Rest → Inst → Option ℕ
+nought_after _ (Inst.Op Coding.Plain (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r))) = some r.n
+nought_after st (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)) =
+    register_of (worked st (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)))
+nought_after st (Inst.Op Coding.Plain (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r))) =
+    register_of (worked st (Inst.Op Coding.Plain (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r))))
+nought_after _ _ = none
+
+abbrev pub few_after : Rest → Inst → (next to : ℕ) → Option ℕ
+few_after st (Inst.Jcc k r) next to = few_on st (zero_register st) (way_to k r next to)
+few_after st _ _ _ = st.few
+
+abbrev pub just_after : Rest → Inst → (next to : ℕ) → Option ℕ
+just_after st (Inst.Jcc k r) next to = just_on st (zero_register st) (way_to k r next to)
+just_after _ _ _ _ = none
+
+abbrev pub never_after : Rest → Inst → (next to : ℕ) → Bool
+never_after st (Inst.Jcc k r) next to = never_goes st (zero_register st) st.facts.test (way_to k r next to)
+never_after _ _ _ _ = false
+
+-- Whether so little may be left that there are no lanes.
+abbrev pub is_few : Option ℕ → Bool
+is_few none = false
+is_few (some m) = leb m 7
+
+-- What is known of a register once `by` more is taken, said in the way that is wanted.
+abbrev pub toward : (begun few : Bool) → (by : ℕ) → (want have : Bound) → Bound
+toward true _ zero (parameter zero) (exactly zero) = parameter 0
+toward true _ zero (parameter (suc zero)) (parameter (suc (suc (suc (suc (suc zero)))))) = parameter 1
+toward _ true zero (parameter zero) (parameter (suc (suc (suc zero)))) = parameter 0
+toward _ _ by _ have = moved_on by have
+
+abbrev pub toward_regs : (begun few : Bool) → (by : ℕ) → Facts → (r : ℕ) → (want : List Bound) → List Bound
+toward_regs _ _ _ _ _ [] = []
+toward_regs begun few by f r (b ∷ rest) = toward begun few by b (bound f r) ∷ toward_regs begun few by f (suc r) rest
+
+abbrev pub toward_spills : (begun few : Bool) → (by : ℕ) → (want have : List Spill) → List Spill
+toward_spills _ _ _ _ [] = []
+toward_spills begun few by want (s ∷ rest) =
+    record { place = s.place; what = toward begun few by (held_at want s.place) s.what } ∷ toward_spills begun few by want rest
+
+-- The one number that is at least something is 7.
+abbrev pub at_leasts : List ℕ
+at_leasts = 0 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []
+
+abbrev pub gives_few : (few just : Option ℕ) → (by : ℕ) → (want : Option ℕ) → Bool
+gives_few _ _ _ none = true
+gives_few _ (some m) by (some m') = leb by m && leb (m - by) m'
+gives_few (some m) none by (some m') = eqb by 0 && leb m m'
+gives_few none none _ (some _) = false
+
+abbrev pub gives_nought : (have want : Option ℕ) → Bool
+gives_nought _ none = true
+gives_nought (some r) (some r') = eqb r r'
+gives_nought none (some _) = false
+
+-- What follows at the next node from what a line leaves: the registers, what is saved, and how much is left.
+abbrev pub leads_by : (span : ℕ) → (base : Facts) → (saved : List Spill) → Rest → Inst → (next to : ℕ) → (want : Rest) → (by : ℕ) → Bool
+leads_by span base saved st inst next to want by =
+    let few = few_after st inst next to in
+    gives (record { regs = toward_regs st.begun (is_few few) by (or_worked (worked st inst) base) 0 want.facts.regs; least = at_leasts; test = base.test }) want.facts
+    && (gives_spills span at_leasts (toward_spills st.begun (is_few few) by want.spills saved) want.spills
+      && (gives_few few (just_after st inst next to) by want.few
+        && (gives_nought (nought_after st inst) want.nought && (not want.begun || (st.begun && eqb by 0)))))
+
+abbrev pub leads_rest : (span : ℕ) → (base : Facts) → (saved : List Spill) → Rest → Inst → (next to : ℕ) → (want : Rest) → Bool
+leads_rest span base saved st inst next to want =
+    never_after st inst next to
+    || (leads_by span base saved st inst next to want 0
+      || (leads_by span base saved st inst next to want 1
+        || (leads_by span base saved st inst next to want 2
+          || (leads_by span base saved st inst next to want 3 || leads_by span base saved st inst next to want 4))))
+
+-- When the function is called nothing is taken, and one register holds how much there is.
+abbrev pub at_beginning : ℕ → Facts
+at_beginning e = record { regs = assign anything [] e (parameter 5); least = at_leasts; test = untested }
+
+abbrev pub begins : (span : ℕ) → ℕ → Rest → Bool
+begins span e st =
+    gives (at_beginning e) st.facts && (gives_spills span at_leasts [] st.spills && (gives_few none none 0 st.few && gives_nought none st.nought))
+
+mod _ (len : ℕ) (len_fits : len < 2 ^ 64) where
+  pub toward-holds : (begun : Bool) (few : Option ℕ) (by taken : ℕ) (fits : taken < 2 ^ 64) → by < 2 ^ 64
+      → (begun ≡ true → taken ≡ 0) → AtMost len len_fits taken fits few
+      → (want have : Bound) (a : ℕ) → Bounded (numbers len taken) have a
+      → Bounded (numbers len ((taken + by) % 2 ^ 64)) (toward begun (is_few few) by want have) a
+  toward-holds begun few by taken fits small nothing low want have a is = by_case begun nothing (is_few few) (at-few few low) by small want have is
+    where
+      at-few : (few : Option ℕ) → AtMost len len_fits taken fits few → is_few few ≡ true → left_of len taken ≤ 7
+      at-few (some m) low is = let is = is-leb len len_fits m 7 is in omega
+      at-few none _ never = grind_qf
+      moved : (by : ℕ) → by < 2 ^ 64 → (have : Bound) → Bounded (numbers len taken) have a
+          → Bounded (numbers len ((taken + by) % 2 ^ 64)) (moved_on by have) a
+      moved by small have is = moved-on-holds len len_fits by taken fits small have a is
+      by_case : (begun : Bool) → (begun ≡ true → taken ≡ 0) → (few : Bool) → (few ≡ true → left_of len taken ≤ 7) → (by : ℕ) → by < 2 ^ 64
+          → (want have : Bound) → Bounded (numbers len taken) have a
+          → Bounded (numbers len ((taken + by) % 2 ^ 64)) (toward begun few by want have) a
+      by_case true nothing _ _ zero _ (parameter zero) (exactly zero) (is, _) = let none_yet = nothing refl in omega
+      by_case true nothing _ _ zero _ (parameter (suc zero)) (parameter (suc (suc (suc (suc (suc zero)))))) is =
+          let none_yet = nothing refl in let l = len_fits in omega
+      by_case _ _ true low zero _ (parameter zero) (parameter (suc (suc (suc zero)))) is = let low = low refl in omega
+      by_case begun _ few _ by small want have is = moved by small have is
+
+  -- ## What is so at a node
+
+  pub record Kept (layout : Layout) (low : ℕ) (st : Rest) (taken : ℕ) (c : Core) : Type 0 where
+    pub fits : taken < 2 ^ 64
+    pub facts : Holds (numbers len taken) st.facts c
+    pub spills : Spilled (numbers len taken) (numbers-small len len_fits taken fits) layout low c.mem st.spills
+    pub few : AtMost len len_fits taken fits st.few
+    pub nought : SaidNought len len_fits taken fits st.nought c
+    pub begun : st.begun ≡ true → taken ≡ 0
+
+  pub record Next (layout : Layout) (low : ℕ) (want : Rest) (c : Core) : Type 0 where
+    pub taken : ℕ
+    pub kept : Kept layout low want taken c
+
+  -- A register of which the zero flag says whether what is known of it is 0.
+  record Zeroed (st : Rest) (taken r : ℕ) (c : Core) : Type 0 where
+    value : ℕ
+    known : Bounded (numbers len taken) (bound st.facts r) value
+    said : c.flags.zf ≡ some (eqb value 0)
+
+  mod _ (layout : Layout) (low : ℕ) (st : Rest) (taken : ℕ) (c : Core) (is_kept : Kept layout low st taken c) where
+    zeroed : (r : ℕ) → zero_register st ≡ some r → Zeroed st taken r c
+    zeroed r is = by_nought st.nought is_kept.nought st.facts.test is_kept.facts.test is
+      where
+        by_nought : (n : Option ℕ) → SaidNought len len_fits taken is_kept.fits n c → (t : Test) → Tested (numbers len taken) t c
+            → compared_with_nought n t ≡ some r → Zeroed st taken r c
+        by_nought (some q) said _ _ is =
+            subst (λ x. Zeroed st taken x c) (some-injective _ _ is) (record { value = c.gpr q; known = is_kept.facts.regs q; said = said })
+        by_nought none _ (against q zero) says is =
+            subst (λ x. Zeroed st taken x c) (some-injective _ _ is)
+              (record {
+                value = c.gpr q % 2 ^ 64;
+                known = cut-holds (numbers len taken) (numbers-small len len_fits taken is_kept.fits) (bound st.facts q) (c.gpr q) (is_kept.facts.regs q);
+                said = says.1;
+              })
+        by_nought none _ (against _ (suc _)) _ never = grind_qf
+        by_nought none _ untested _ never = grind_qf
+        by_nought none _ (compared _ _) _ never = grind_qf
+
+    branch-is : (r a : ℕ) → Bounded (numbers len taken) (bound st.facts r) a → Bounded (numbers len taken) (at_branch st r) a
+    branch-is r a known =
+        by-test len len_fits (λ b. Bounded (numbers len taken) b a) (st.begun && is_parameter 5 (bound st.facts r)) _ _
+          (λ is.
+            let (still, all) = both st.begun _ is in
+            let none_yet = is_kept.begun still in
+            let value = is-number len len_fits taken is_kept.fits 5 (bound st.facts r) a known all in
+            omega)
+          λ _. known
+
+    abbrev JustIs : Option ℕ → Type 0
+    JustIs none = Unit {0}
+    JustIs (some m) = left_of len taken ≡ m
+
+    just-holds : (b : Bound) (a : ℕ) → Bounded (numbers len taken) b a → a ≡ 0 → JustIs (just_by b)
+    just-holds (parameter (suc zero)) a is nought = omega
+    just-holds (past (suc zero) k) a is nought = omega
+    just-holds _ _ _ _ = tt
+
+    -- What a branch says of how much is left, and that it can go this way.
+    record Told (inst : Inst) (next to : ℕ) : Type 0 where
+      few : AtMost len len_fits taken is_kept.fits (few_after st inst next to)
+      just : JustIs (just_after st inst next to)
+      goes : never_after st inst next to ≡ true → ⊥
+
+    told-by : (w : Way)
+        → ((n : ℕ) → c.flags.zf ≡ some (eqb n 0) → (w ≡ same → n ≡ 0) × (w ≡ other → n ≢ 0))
+        → ((a b : ℕ) → (c.flags.cf ≡ some (ltb a b)) × (c.flags.zf ≡ some (eqb a b)) → w ≡ not_less → b ≤ a)
+        → (z : Option ℕ) → zero_register st ≡ z
+        → AtMost len len_fits taken is_kept.fits (few_on st z w) × (JustIs (just_on st z w) × (never_goes st z st.facts.test w ≡ true → ⊥))
+    told-by w zero_says less_says z at_z = by_way w zero_says less_says z at_z
+      where
+        too-low : (t : Test) → Tested (numbers len taken) t c
+            → ((a b : ℕ) → (c.flags.cf ≡ some (ltb a b)) × (c.flags.zf ≡ some (eqb a b)) → b ≤ a)
+            → (z : Option ℕ) → never_goes st z t not_less ≡ true → ⊥
+        too-low (against r n) says below z is = by_bound (bound st.facts r) (is_kept.facts.regs r) (by_either z is)
+          where
+            by_either : (z : Option ℕ) → never_goes st z (against r n) not_less ≡ true → is_too_low (bound st.facts r) n ≡ true
+            by_either (some _) is = is
+            by_either none is = is
+            by_bound : (b : Bound) → Bounded (numbers len taken) b (c.gpr r) → is_too_low b n ≡ true → ⊥
+            by_bound (under (suc (suc (suc (suc zero)))) k) known is =
+                let above = below _ _ says in
+                let is : 7 - k < n = grind_qf in
+                omega
+            by_bound _ _ never = grind_qf
+        too-low untested _ _ (some _) never = grind_qf
+        too-low untested _ _ none never = grind_qf
+        too-low (compared _ _) _ _ (some _) never = grind_qf
+        too-low (compared _ _) _ _ none never = grind_qf
+        by_way : (w : Way)
+            → ((n : ℕ) → c.flags.zf ≡ some (eqb n 0) → (w ≡ same → n ≡ 0) × (w ≡ other → n ≢ 0))
+            → ((a b : ℕ) → (c.flags.cf ≡ some (ltb a b)) × (c.flags.zf ≡ some (eqb a b)) → w ≡ not_less → b ≤ a)
+            → (z : Option ℕ) → zero_register st ≡ z
+            → AtMost len len_fits taken is_kept.fits (few_on st z w) × (JustIs (just_on st z w) × (never_goes st z st.facts.test w ≡ true → ⊥))
+        by_way same zero_says _ (some r) at_z =
+            let z = zeroed r at_z in
+            let nought = (zero_says z.value z.said).0 refl in
+            let known = branch-is r z.value z.known in
+            (few-holds len len_fits taken is_kept.fits (at_branch st r) st.few z.value known nought is_kept.few,
+              (just-holds (at_branch st r) z.value known nought, λ never. grind_qf))
+        by_way other zero_says _ (some r) at_z =
+            let z = zeroed r at_z in
+            (is_kept.few, (tt, λ is. (zero_says z.value z.said).1 refl (only-nought len len_fits taken is_kept.fits (bound st.facts r) z.value z.known is)))
+        by_way not_less _ less_says (some r) _ = (is_kept.few, (tt, too-low st.facts.test is_kept.facts.test (λ a b says. less_says a b says refl) (some r)))
+        by_way not_less _ less_says none _ = (is_kept.few, (tt, too-low st.facts.test is_kept.facts.test (λ a b says. less_says a b says refl) none))
+        by_way same _ _ none _ = (is_kept.few, (tt, λ never. grind_qf))
+        by_way other _ _ none _ = (is_kept.few, (tt, λ never. grind_qf))
+        by_way less _ _ (some _) _ = (is_kept.few, (tt, λ never. grind_qf))
+        by_way less _ _ none _ = (is_kept.few, (tt, λ never. grind_qf))
+        by_way either _ _ (some _) _ = (is_kept.few, (tt, λ never. grind_qf))
+        by_way either _ _ none _ = (is_kept.few, (tt, λ never. grind_qf))
+
+    told : (inst : Inst) (base next to : ℕ) (s : State) → exec inst (base + next) c ≡ some s → s.pc ≡ base + to → Told inst next to
+    told (Inst.Jcc k r) base next to s ran there =
+        let (_, (zero_says, less_says)) = branch-goes k r base next to c s ran there in
+        let (few, (just, goes)) = told-by (way_to k r next to) zero_says less_says (zero_register st) refl in
+        record { few = few; just = just; goes = goes }
+    told _ _ _ _ _ _ _ = record { few = is_kept.few; just = tt; goes = λ never. grind_qf }
+
+    pub cannot-go : (inst : Inst) (base next to : ℕ) (s : State) → exec inst (base + next) c ≡ some s → s.pc ≡ base + to → never_after st inst next to ≡ true → ⊥
+    cannot-go inst base next to s ran there = (told inst base next to s ran there).goes
+
+    -- ## What a line leaves
+
+    mod _ (inst : Inst) (base next to : ℕ) (s : State) (ran : exec inst (base + next) c ≡ some s) (there : s.pc ≡ base + to) where
+      abbrev Said : Option (ℕ × Bound) → Type 0
+      Said o = SaidNought len len_fits taken is_kept.fits (register_of o) s.core
+
+      nought-holds : SaidNought len len_fits taken is_kept.fits (nought_after st inst) s.core
+      nought-holds = by_inst inst ran
+        where
+          by_inst : (i : Inst) → exec i (base + next) c ≡ some s → SaidNought len len_fits taken is_kept.fits (nought_after st i) s.core
+          by_inst (Inst.Op Coding.Plain (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r))) ran = one-off c (base + next) s r ran
+          by_inst (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)) ran =
+              by-test len len_fits Said (eqb k 3 && is_parameter 1 (bound st.facts r.n)) _ _
+                (λ is.
+                  let (three, at_left) = both (eqb k 3) _ is in
+                  let ran = subst (λ n. exec (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) n)) (base + next) c ≡ some s) (is-eqb len len_fits k 3 three) ran in
+                  let value = is-number len len_fits taken is_kept.fits 1 (bound st.facts r.n) (c.gpr r.n) (is_kept.facts.regs r.n) at_left in
+                  (lanes-counted c (base + next) s r ran omega).1)
+                λ _. tt
+          by_inst (Inst.Op Coding.Plain (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r))) ran =
+              by-test len len_fits Said (is_parameter 5 (bound st.facts d.n)) _ _ (λ _. by_other (bound st.facts r.n) (is_kept.facts.regs r.n)) λ _. tt
+            where
+              by_other : (b : Bound) → Bounded (numbers len taken) b (c.gpr r.n) → Said (off_all st.few d.n b)
+              by_other (parameter zero) is = let fits = is_kept.fits in (taken-off c (base + next) s d r ran omega).1
+              by_other (parameter (suc (suc (suc zero)))) is = (taken-off c (base + next) s d r ran omega).1
+              by_other _ _ = tt
+          by_inst _ _ = tt
+
+      mod _ (f : Facts) (saved : List Spill) (now : Holds (numbers len taken) f s.core)
+          (held : Spilled (numbers len taken) (numbers-small len len_fits taken is_kept.fits) layout low s.core.mem saved) where
+        worked-in : Holds (numbers len taken) (or_worked (worked st inst) f) s.core
+        worked-in = by_new (worked st inst) (worked-holds len len_fits taken is_kept.fits st c is_kept.facts is_kept.few (base + next) s inst ran)
+          where
+            by_new : (o : Option (ℕ × Bound)) → IfWorked len len_fits taken is_kept.fits o s.core.gpr → Holds (numbers len taken) (or_worked o f) s.core
+            by_new none _ = now
+            by_new (some new) is =
+                record {
+                  regs = sharpened (numbers len taken) (numbers-small len len_fits taken is_kept.fits) f.regs s.core.gpr new.0 new.1 now.regs is;
+                  least = now.least;
+                  test = now.test;
+                }
+
+        mod _ (by : ℕ) (by_fits : by < 2 ^ 64) where
+          abbrev Turned : (want have : Bound) → Bound
+          Turned = toward st.begun (is_few (few_after st inst next to)) by
+
+          turned : Told inst next to → (want have : Bound) (a : ℕ) → Bounded (numbers len taken) have a
+              → Bounded (numbers len ((taken + by) % 2 ^ 64)) (Turned want have) a
+          turned it want have a is =
+              toward-holds st.begun (few_after st inst next to) by taken is_kept.fits by_fits is_kept.begun it.few want have a is
+
+          turned-regs : Told inst next to → (g : Facts) → Holds (numbers len taken) g s.core → (r : ℕ) (want : List Bound) (q : ℕ)
+              → Bounded (numbers len ((taken + by) % 2 ^ 64))
+                (get_or (toward_regs st.begun (is_few (few_after st inst next to)) by g r want) q anything) (s.core.gpr (r + q))
+          turned-regs _ _ _ _ [] _ = tt
+          turned-regs it g holds r (b ∷ _) zero =
+              let e : r ≡ r + 0 = omega in
+              subst (λ n. Bounded (numbers len ((taken + by) % 2 ^ 64)) (Turned b (bound g r)) (s.core.gpr n)) e
+                (turned it b (bound g r) (s.core.gpr r) (holds.regs r))
+          turned-regs it g holds r (b ∷ rest) (suc q) =
+              let e : suc r + q ≡ r + suc q = omega in
+              subst (λ n. Bounded (numbers len ((taken + by) % 2 ^ 64))
+                  (get_or (toward_regs st.begun (is_few (few_after st inst next to)) by g (suc r) rest) q anything) (s.core.gpr n)) e
+                (turned-regs it g holds (suc r) rest q)
+
+          turned-spills : Told inst next to → (fits' : (taken + by) % 2 ^ 64 < 2 ^ 64) → (want have : List Spill)
+              → Spilled (numbers len taken) (numbers-small len len_fits taken is_kept.fits) layout low s.core.mem have
+              → Spilled (numbers len ((taken + by) % 2 ^ 64)) (numbers-small len len_fits ((taken + by) % 2 ^ 64) fits') layout low s.core.mem
+                (toward_spills st.begun (is_few (few_after st inst next to)) by want have)
+          turned-spills _ _ _ [] _ = tt
+          turned-spills it fits' want (x ∷ rest) ((room, this), more) =
+              ((room, turned it (held_at want x.place) x.what _ this), turned-spills it fits' want rest more)
+
+          still-tested : (t : Test) → Tested (numbers len taken) t s.core → Tested (numbers len ((taken + by) % 2 ^ 64)) t s.core
+          still-tested untested _ = tt
+          still-tested (compared _ _) is = is
+          still-tested (against _ _) is = is
+
+          sevens : (t e : ℕ) → get_or at_leasts e 0 ≤ numbers len t e
+          sevens _ zero = omega
+          sevens _ (suc zero) = omega
+          sevens _ (suc (suc zero)) = omega
+          sevens _ (suc (suc (suc zero))) = omega
+          sevens _ (suc (suc (suc (suc zero)))) = omega
+          sevens _ (suc (suc (suc (suc (suc _))))) = omega
+
+          pub led-by : (want : Rest) → leads_by layout.span f saved st inst next to want by ≡ true → Next layout low want s.core
+          led-by want is =
+              let it = told inst base next to s ran there in
+              let (regs, is) = both (gives (record {
+                  regs = toward_regs st.begun (is_few (few_after st inst next to)) by (or_worked (worked st inst) f) 0 want.facts.regs;
+                  least = at_leasts; test = f.test }) want.facts) _ is in
+              let (stack, is) = both (gives_spills layout.span at_leasts
+                  (toward_spills st.begun (is_few (few_after st inst next to)) by want.spills saved) want.spills) _ is in
+              let (few, is) = both (gives_few (few_after st inst next to) (just_after st inst next to) by want.few) _ is in
+              let (zero_flag, begun) = both (gives_nought (nought_after st inst) want.nought) _ is in
+              let fits' : (taken + by) % 2 ^ 64 < 2 ^ 64 = omega in
+              record {
+                taken = (taken + by) % 2 ^ 64;
+                kept = record {
+                  fits = fits';
+                  facts = facts-give (numbers len ((taken + by) % 2 ^ 64))
+                    (record {
+                      regs = toward_regs st.begun (is_few (few_after st inst next to)) by (or_worked (worked st inst) f) 0 want.facts.regs;
+                      least = at_leasts;
+                      test = f.test;
+                    }) want.facts s.core regs
+                    (record {
+                      regs = λ q. subst (λ n. Bounded (numbers len ((taken + by) % 2 ^ 64))
+                          (get_or (toward_regs st.begun (is_few (few_after st inst next to)) by (or_worked (worked st inst) f) 0 want.facts.regs) q anything) (s.core.gpr n))
+                        (none-more q) (turned-regs it (or_worked (worked st inst) f) worked-in 0 want.facts.regs q);
+                      least = sevens ((taken + by) % 2 ^ 64);
+                      test = still-tested f.test now.test;
+                    });
+                  spills = spills-give (numbers len ((taken + by) % 2 ^ 64)) (numbers-small len len_fits ((taken + by) % 2 ^ 64) fits') layout low s.core.mem
+                    at_leasts _ want.spills (sevens ((taken + by) % 2 ^ 64)) stack (turned-spills it fits' want.spills saved held);
+                  few = by_few (few_after st inst next to) it.few (just_after st inst next to) it.just want.few few fits';
+                  nought = by_nought (nought_after st inst) nought-holds want.nought zero_flag fits';
+                  begun = λ wanted. by_begun want.begun wanted begun;
+                };
+              }
+            where
+              none-more : (q : ℕ) → 0 + q ≡ q
+              none-more _ = omega
+              by_few : (few : Option ℕ) → AtMost len len_fits taken is_kept.fits few → (just : Option ℕ) → JustIs just → (w : Option ℕ)
+                  → gives_few few just by w ≡ true
+                  → (fits' : (taken + by) % 2 ^ 64 < 2 ^ 64) → AtMost len len_fits ((taken + by) % 2 ^ 64) fits' w
+              by_few _ _ _ _ none _ _ = tt
+              by_few _ _ (some m) exact (some m') is _ =
+                  let (one, two) = both (leb by m) _ is in
+                  let one = is-leb len len_fits by m one in
+                  let two = is-leb len len_fits (m - by) m' two in
+                  let l = len_fits in let fits = is_kept.fits in omega
+              by_few (some m) low none _ (some m') is _ =
+                  let (one, two) = both (eqb by 0) _ is in
+                  let one = is-eqb len len_fits by 0 one in
+                  let two = is-leb len len_fits m m' two in
+                  let l = len_fits in let fits = is_kept.fits in omega
+              by_few none _ none _ (some _) never _ = grind_qf
+              by_nought : (have : Option ℕ) → SaidNought len len_fits taken is_kept.fits have s.core → (w : Option ℕ) → gives_nought have w ≡ true
+                  → (fits' : (taken + by) % 2 ^ 64 < 2 ^ 64) → SaidNought len len_fits ((taken + by) % 2 ^ 64) fits' w s.core
+              by_nought _ _ none _ _ = tt
+              by_nought (some r) so (some r') is _ = subst (λ q. s.core.flags.zf ≡ some (eqb (s.core.gpr q) 0)) (is-eqb len len_fits r r' is) so
+              by_nought none _ (some _) never _ = grind_qf
+              by_begun : (w : Bool) → w ≡ true → (not w || (st.begun && eqb by 0)) ≡ true → (taken + by) % 2 ^ 64 ≡ 0
+              by_begun true _ is =
+                  let (still, none_more) = both st.begun _ is in
+                  let one = is_kept.begun still in
+                  let two = is-eqb len len_fits by 0 none_more in
+                  omega
+              by_begun false never _ = grind_qf
+
+        -- What is said at the next node is so there.
+        pub rest-step : (want : Rest) → leads_rest layout.span f saved st inst next to want ≡ true → Next layout low want s.core
+        rest-step want is =
+            by_or (never_after st inst next to) _ is (λ never. absurd ((told inst base next to s ran there).goes never)) λ is.
+              by_or (leads_by layout.span f saved st inst next to want 0) _ is (led-by 0 omega want) λ is.
+                by_or (leads_by layout.span f saved st inst next to want 1) _ is (led-by 1 omega want) λ is.
+                  by_or (leads_by layout.span f saved st inst next to want 2) _ is (led-by 2 omega want) λ is.
+                    by_or (leads_by layout.span f saved st inst next to want 3) _ is (led-by 3 omega want) (led-by 4 omega want)
+          where
+            by_or : (a b : Bool) → (a || b) ≡ true → (a ≡ true → Next layout low want s.core) → (b ≡ true → Next layout low want s.core) → Next layout low want s.core
+            by_or true _ _ one _ = one refl
+            by_or false _ is _ two = two is
+
+  sevens-first : (e : ℕ) → get_or at_leasts e 0 ≤ numbers len 0 e
+  sevens-first zero = omega
+  sevens-first (suc zero) = omega
+  sevens-first (suc (suc zero)) = omega
+  sevens-first (suc (suc (suc zero))) = omega
+  sevens-first (suc (suc (suc (suc zero)))) = omega
+  sevens-first (suc (suc (suc (suc (suc _))))) = omega
+
+  pub rest-first : (layout : Layout) (low e : ℕ) (st : Rest) (c : Core) → c.gpr e ≡ len → begins layout.span e st ≡ true → Next layout low st c
+  rest-first layout low e st c at_e is =
+      let (regs, is) = both (gives (at_beginning e) st.facts) _ is in
+      let (stack, is) = both (gives_spills layout.span at_leasts [] st.spills) _ is in
+      let (few, zero_flag) = both (gives_few none none 0 st.few) _ is in
+      let nothing : 0 < 2 ^ 64 = omega in
+      record {
+        taken = 0;
+        kept = record {
+          fits = nothing;
+          facts = facts-give (numbers len 0) (at_beginning e) st.facts c regs
+            (record {
+              regs = sharpened (numbers len 0) (numbers-small len len_fits 0 nothing) [] c.gpr e (parameter 5) (λ _. tt) at_e;
+              least = sevens-first;
+              test = tt;
+            });
+          spills = spills-give (numbers len 0) (numbers-small len len_fits 0 nothing) layout low c.mem at_leasts [] st.spills sevens-first stack tt;
+          few = by_few st.few few nothing;
+          nought = by_nought st.nought zero_flag nothing;
+          begun = λ _. refl;
+        };
+      }
+    where
+      by_few : (w : Option ℕ) → gives_few none none 0 w ≡ true → (fits : 0 < 2 ^ 64) → AtMost len len_fits 0 fits w
+      by_few none _ _ = tt
+      by_few (some _) never _ = grind_qf
+      by_nought : (w : Option ℕ) → gives_nought none w ≡ true → (fits : 0 < 2 ^ 64) → SaidNought len len_fits 0 fits w c
+      by_nought none _ _ = tt
+      by_nought (some _) never _ = grind_qf

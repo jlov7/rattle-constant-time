@@ -1,0 +1,100 @@
+-- Which way a branch went, and what that says of the flags.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Bounds use Way, Went, either, gone, goes-off, leaves_line, not_less, other, same, way, went-by
+from Rattle.x64.specs.Exec use goto
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use Flags, holds
+from Rattle.x64.specs.Places use distance
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Cond, Inst, Rel
+from Rattle.x64_theory.specs.Lemmas.Conds use answer, holds_is
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Processor use at
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Words use displace
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use ◌≢◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Which way it went, to get to the line at `to`.
+abbrev pub way_to : Cond → Rel → (next to : ℕ) → Way
+way_to k r next to = cond (eqb to next) (cond (leaves_line (distance r)) (way k false) either) (way k true)
+
+is-eqb : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+is-eqb _ _ is = grind_qf
+
+by-test : {A : Type 0} (P : A → Type 0) (test : Bool) (a b : A) → (test ≡ true → P a) → (test ≡ false → P b) → P (cond test a b)
+by-test _ true _ _ on _ = on refl
+by-test _ false _ _ _ off = off refl
+
+zero-only : (k : Cond) (went : Bool) (f : Flags) (a : ℕ) → f.zf ≡ some (eqb a 0) → holds k f ≡ some went
+    → (way k went ≡ same → a ≡ 0) × (way k went ≡ other → a ≢ 0)
+zero-only k went f a zero_flag is = by_cond k went (sym (holds_is k f) ∙ is)
+  where
+    not-zero : (n : ℕ) → eqb n 0 ≡ false → n ≢ 0
+    not-zero _ is = grind_qf
+    flipped : (b : Bool) → not b ≡ true → b ≡ false
+    flipped true never = grind_qf
+    flipped false _ = refl
+    flopped : (b : Bool) → not b ≡ false → b ≡ true
+    flopped true _ = refl
+    flopped false never = grind_qf
+    by_cond : (k : Cond) (went : Bool) → answer k f ≡ some went → (way k went ≡ same → a ≡ 0) × (way k went ≡ other → a ≢ 0)
+    by_cond Cond.E true is = (λ _. is-eqb a 0 (some-injective _ _ (sym zero_flag ∙ is)), λ never. grind_qf)
+    by_cond Cond.E false is = (λ never. grind_qf, λ _. not-zero a (some-injective _ _ (sym zero_flag ∙ is)))
+    by_cond Cond.Ne true is =
+        let no : some (not (eqb a 0)) ≡ some true = subst (λ o. (o >>= λ b. some (not b)) ≡ some true) zero_flag is in
+        (λ never. grind_qf, λ _. not-zero a (flipped _ (some-injective _ _ no)))
+    by_cond Cond.Ne false is =
+        let yes : some (not (eqb a 0)) ≡ some false = subst (λ o. (o >>= λ b. some (not b)) ≡ some false) zero_flag is in
+        (λ _. is-eqb a 0 (flopped _ (some-injective _ _ yes)), λ never. grind_qf)
+    by_cond Cond.B true _ = (λ never. grind_qf, λ never. grind_qf)
+    by_cond Cond.B false _ = (λ never. grind_qf, λ never. grind_qf)
+    by_cond Cond.Ae true _ = (λ never. grind_qf, λ never. grind_qf)
+    by_cond Cond.Ae false _ = (λ never. grind_qf, λ never. grind_qf)
+    by_cond _ _ _ = (λ never. grind_qf, λ never. grind_qf)
+
+-- ## The way that was gone
+
+mod _ (k : Cond) (r : Rel) (base next to : ℕ) (c : Core) (s : State) where
+  abbrev pub Gone : Way → Type 0
+  Gone w = ((n : ℕ) → c.flags.zf ≡ some (eqb n 0) → (w ≡ same → n ≡ 0) × (w ≡ other → n ≢ 0))
+      × ((a b : ℕ) → (c.flags.cf ≡ some (ltb a b)) × (c.flags.zf ≡ some (eqb a b)) → w ≡ not_less → b ≤ a)
+
+  gone-by : (went : Bool) → holds k c.flags ≡ some went → Gone (way k went)
+  gone-by went is =
+      (λ n zero_flag. zero-only k went c.flags n zero_flag is,
+        λ a b says at_way. subst (λ w. Went (λ _. 0) (λ _. omega) w a b) at_way
+          (went-by (λ _. 0) (λ _. omega) k went a b c.flags says is))
+
+  nowhere : Gone either
+  nowhere = (λ _ _. (λ never. grind_qf, λ never. grind_qf), λ _ _ _ never. grind_qf)
+
+  pub branch-goes : exec (Inst.Jcc k r) (base + next) c ≡ some s → s.pc ≡ base + to → (s.core ≡ c) × Gone (way_to k r next to)
+  unfolding exec
+  branch-goes ran there = by_bind (holds k c.flags) _ ran λ went is gone_there. by_way went is gone_there
+    where
+      by_way : (went : Bool) → holds k c.flags ≡ some went
+          → cond went (goto (displace (base + next) (distance r)) c) (some (at (base + next) c)) ≡ some s
+          → (s.core ≡ c) × Gone (way_to k r next to)
+      by_way true is it =
+          let (same_core, (is_pc, low)) = gone (λ _. 0) (λ _. omega) _ c s it in
+          (same_core,
+            by-test Gone (eqb to next) _ _
+              (λ e. by-test Gone (leaves_line (distance r)) _ _
+                (λ off.
+                  let e = is-eqb to next e in
+                  let stays : displace (base + next) (distance r) ≡ base + next = sym is_pc ∙ there ∙ ap (λ n. base + n) e in
+                  absurd (goes-off (λ _. 0) (λ _. omega) (base + next) (distance r) off omega stays))
+                λ _. nowhere)
+              λ _. gone-by true is)
+      by_way false is it =
+          let same_state = some-injective _ _ it in
+          let e : base + to ≡ base + next = sym there ∙ sym (ap (λ (u : State). u.pc) same_state) in
+          let e : eqb to next ≡ true = grind_qf in
+          (sym (ap (λ (u : State). u.core) same_state),
+            subst (λ b. Gone (cond b (cond (leaves_line (distance r)) (way k false) either) (way k true))) (sym e)
+              (by-test Gone (leaves_line (distance r)) _ _ (λ _. gone-by false is) λ _. nowhere))

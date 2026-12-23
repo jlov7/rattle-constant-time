@@ -8,11 +8,14 @@
 --
 -- A caller can also say that there is room for as many more as a parameter asks for. Then the number and an index that is below that
 -- parameter are together below the limit, and so is each place that a loop over so many stores at.
+--
+-- Where the limit is a multiple of 8, what is one more than the number and isn't a multiple of 8 isn't the limit either. And from a
+-- number that is a multiple of 8 there is room for 8 more, so for an index that is at most 7.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Bounds use
-    Bound, Bounded, Facts, Holds, Way, anything, bound, exactly, gone, goes-off, leaves_line, other, parameter, short, under,
-    untested, way
+    Bound, Bounded, Facts, Holds, Way, anything, bound, either, exactly, less, not_less, other, parameter, past, same, short, under, untested
+from Timing.Branch use branch-goes, way_to
 from Timing.Known use Ahead, Known, Layout, Marks, Value, follow, frame, locate, value_of
 from Timing.Relation use both, found_value
 from Timing.Spilled use after_facts, facts-hold, hints-miss, join, row-misses
@@ -30,7 +33,7 @@ from Rattle.x64.specs.Values use alu_flags
 from Rattle.x64_theory.specs.Lemmas.Alu use add_is, alu_flags_is
 from Rattle.x64_theory.specs.Lemmas.Conds use answer, holds_is
 from Rattle.x64_theory.specs.Lemmas.Shifts use shift_shr
-from Rattle.x64.types use AluOp, Coding, Cond, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rm, ShiftOp, UnaryOp
+from Rattle.x64.types use AluOp, Coding, Cond, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rel, Rm, ShiftOp, UnaryOp
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Options use is_some, ◌>>=◌
 from RattleLemmas.Instructions use gpr, mem, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole
@@ -40,8 +43,9 @@ from RattleLemmas.Memory use load_bytes, store_bytes, update
 from RattleLemmas.Processor use at, load, set_flags, set_high, store
 from RattleLemmas.Proofs.Memory use load_bytes-store_bytes, load_bytes-store_bytes_apart, load_bytes_alike, update_same
 from RattleLemmas.Proofs.Options use by_bind
-from RattleLemmas.Widths use w32, w64
-from RattleLemmas.Words use displace
+from RattleLemmas.Widths use w32, w64, w8
+from RattleLemmas.Words use displace, low_part
+from native.Bits use bit_and-two-pow-sub-one
 from native.Bool use eqb, leb
 from native.List use get_or
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -64,6 +68,8 @@ pub record Rule : Type 0 where
   pub most : ℕ
   -- If there is one, a register that said, when the function was called, how many more there has to be room for.
   pub asked : Option ℕ
+  -- That the limit is a multiple of 8, whatever the number is raised by.
+  pub rounded : Bool
 
 -- With so many more it is at most the limit.
 abbrev pub Enough : (first : ℕ → ℕ) → (number top : ℕ) → Option ℕ → Type 0
@@ -81,6 +87,7 @@ pub record Keeps (rule : Rule) (first m : ℕ → ℕ) : Type 0 where
   pub whole : load_bytes m 4 (first rule.register + rule.place) % factor rule.step ≡ 0
   pub limit_whole : limit_of rule first m rule.limit % factor rule.step ≡ 0
   pub enough : Enough first (load_bytes m 4 (first rule.register + rule.place)) (limit_of rule first m rule.limit) rule.asked
+  pub limit_round : rule.rounded ≡ true → limit_of rule first m rule.limit % 8 ≡ 0
 
 -- ## What is said at a node
 
@@ -91,6 +98,8 @@ pub data Over : Type 0 where
   over : (scale : Scale) (more : ℕ) → Over
   -- This many times the scale, it is at least so far below what the limit is at most. That says nothing of the number itself.
   beneath : (scale : Scale) (left : ℕ) → Over
+  -- It is the limit.
+  the_limit : Over
 
 pub record Count : Type 0 where
   -- How much more than that number the one in memory is.
@@ -102,12 +111,16 @@ pub record Count : Type 0 where
   pub tested : Option ℕ
   -- Something else may have been stored there, so nothing is said of what is in memory.
   pub lost : Bool
+  -- What is `ahead` of that number is a multiple of 8.
+  pub round : Bool
+  -- The zero flag says whether that number and so much more is a multiple of 8.
+  pub low : Option ℕ
 
 abbrev pub part_of : Count → ℕ → Over
 part_of n r = get_or n.parts r unclear
 
 abbrev pub at_start : Count
-at_start = record { ahead = 0; parts = []; at_zero = false; tested = none; lost = false }
+at_start = record { ahead = 0; parts = []; at_zero = false; tested = none; lost = false; round = false; low = none }
 
 -- ## What a line leaves
 
@@ -123,6 +136,7 @@ abbrev pub is_part : Over → Bool
 is_part unclear = false
 is_part (over _ _) = true
 is_part (beneath _ _) = true
+is_part the_limit = true
 
 abbrev pub is_one : Over → Bool
 is_one (over Scale.X1 _) = true
@@ -132,6 +146,15 @@ abbrev pub more_of : Over → ℕ
 more_of unclear = 0
 more_of (over _ k) = k
 more_of (beneath _ _) = 0
+more_of the_limit = 0
+
+abbrev pub is_the_limit : Over → Bool
+is_the_limit the_limit = true
+is_the_limit _ = false
+
+abbrev pub is_tested : Option ℕ → ℕ → Bool
+is_tested none _ = false
+is_tested (some k) k' = eqb k k'
 
 mod _ (rule : Rule) where
   -- So much more than what keeps to the rule is still a number of four bytes.
@@ -181,6 +204,7 @@ mod _ (rule : Rule) where
   next_one (over s k) = cond (fits (k + factor s)) (over s (k + factor s)) unclear
   next_one (beneath s k) = cond (leb (factor s) k) (beneath s (k - factor s)) unclear
   next_one unclear = unclear
+  next_one the_limit = unclear
 
   abbrev pub is_asked : ℕ → Option ℕ → Bool
   is_asked _ none = false
@@ -191,14 +215,22 @@ mod _ (rule : Rule) where
   summed (over Scale.X1 k) (under e c) = cond (is_asked e rule.asked && leb k c) (beneath Scale.X1 (c - k)) unclear
   summed _ _ = unclear
 
-  abbrev pub fresh : Facts → Count → Inst → Option (ℕ × Over)
-  fresh f n (Inst.Op Coding.Plain (Op.Mov Size.S32 d (Rm.Mem m))) = cond (is_at f rule.place m && not n.lost) (some (d.n, over Scale.X1 n.ahead)) none
-  fresh _ n (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Base b (pos z)))) = some (d.n, added (part_of n b.n) z)
-  fresh f n (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Indexed b i Scale.X1 (pos zero)))) = some (d.n, summed (part_of n b.n) (bound f i.n))
-  fresh _ n (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)) = some (r.n, shifted (part_of n r.n) k)
-  fresh _ n (Inst.Op Coding.Plain (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos k)))) = some (r.n, added (part_of n r.n) k)
-  fresh _ n (Inst.Op Coding.Plain (Op.Unary UnaryOp.Inc Written.W64 (Rm.Reg r))) = some (r.n, next_one (part_of n r.n))
-  fresh _ _ _ = none
+  -- With an index that is at most 7, from a number that is a multiple of 8.
+  abbrev pub has_tail : Count → Over → Bool → Bool
+  has_tail n p is_few = rule.rounded && (n.round && (eqb n.ahead 0 && (is_one p && (eqb (more_of p) 0 && is_few))))
+
+  mod _ (few : ℕ → Bool) where
+    abbrev pub fresh : Facts → Count → Inst → Option (ℕ × Over)
+    fresh f n (Inst.Op Coding.Plain (Op.Mov Size.S32 d (Rm.Mem m))) =
+        cond (is_at f rule.place m && not n.lost) (some (d.n, over Scale.X1 n.ahead))
+          (cond (is_limit f m rule.limit && not n.lost) (some (d.n, the_limit)) none)
+    fresh _ n (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Base b (pos z)))) = some (d.n, added (part_of n b.n) z)
+    fresh f n (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Indexed b i Scale.X1 (pos zero)))) =
+        some (d.n, cond (has_tail n (part_of n b.n) (few i.n)) (beneath Scale.X1 1) (summed (part_of n b.n) (bound f i.n)))
+    fresh _ n (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)) = some (r.n, shifted (part_of n r.n) k)
+    fresh _ n (Inst.Op Coding.Plain (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos k)))) = some (r.n, added (part_of n r.n) k)
+    fresh _ n (Inst.Op Coding.Plain (Op.Unary UnaryOp.Inc Written.W64 (Rm.Reg r))) = some (r.n, next_one (part_of n r.n))
+    fresh _ _ _ = none
 
   -- What was known of a register is known of the one that it is put in.
   abbrev pub tracked : ℕ → List Over → List Bound
@@ -206,6 +238,7 @@ mod _ (rule : Rule) where
   tracked r (unclear ∷ rest) = anything ∷ tracked (suc r) rest
   tracked r (over _ _ ∷ rest) = parameter r ∷ tracked (suc r) rest
   tracked r (beneath _ _ ∷ rest) = parameter r ∷ tracked (suc r) rest
+  tracked r (the_limit ∷ rest) = parameter r ∷ tracked (suc r) rest
 
   abbrev pub as_facts : Count → Facts
   as_facts n = record { regs = tracked 0 n.parts; least = []; test = untested }
@@ -221,39 +254,76 @@ mod _ (rule : Rule) where
   abbrev pub test_after : Facts → Count → Inst → Option ℕ
   test_after f n (Inst.Op Coding.Plain (Op.Alu AluOp.Cmp Written.W32 r (Rm.Mem m))) =
       cond (is_limit f m rule.limit && (is_one (part_of n r.n) && not n.lost)) (some (more_of (part_of n r.n))) none
+  test_after f n (Inst.Op Coding.Plain (Op.AluTo AluOp.Cmp Written.W32 (Rm.Mem m) r)) =
+      cond (is_at f rule.place m && (is_the_limit (part_of n r.n) && not n.lost)) (some n.ahead) none
   test_after _ _ _ = none
+
+  abbrev pub low_after : Count → Inst → Option ℕ
+  low_after n (Inst.Op Coding.Plain (Op.TestImm (Rm.Reg r) (Imm.I8 k))) = cond (eqb k 7 && is_one (part_of n r.n)) (some (more_of (part_of n r.n))) none
+  low_after _ _ = none
 
   -- The number that was raised isn't the limit, so it keeps to the rule. That there is room for more isn't followed so far.
   abbrev pub is_other : Way → Bool
   is_other other = true
   is_other _ = false
 
-  abbrev pub goes_on : Count → Option ℕ → Way → Bool
-  goes_on n (some k) w = is_other w && (eqb k (factor rule.step) && (leb (factor rule.step) n.ahead && not (is_some rule.asked)))
-  goes_on _ none _ = false
+  -- It was raised by the step, and compared with the limit.
+  abbrev pub steps_on : Count → Bool
+  steps_on n = is_tested n.tested (factor rule.step) && (leb (factor rule.step) n.ahead && not (is_some rule.asked))
+
+  -- The limit is a multiple of 8, so a multiple of 8 below it is at least 8 below it, and what isn't one isn't the limit.
+  abbrev pub steps_eight : Count → Bool
+  steps_eight n = rule.rounded && (n.round && (is_tested n.tested 8 && (eqb n.ahead 8 && not (is_some rule.asked))))
+
+  abbrev pub steps_one : Count → Bool
+  steps_one n = rule.rounded && (is_tested n.low 1 && (eqb n.ahead 1 && (eqb (factor rule.step) 1 && not (is_some rule.asked))))
+
+  abbrev pub step_of : Count → Way → ℕ
+  step_of n w = cond (is_other w) (cond (steps_on n) (factor rule.step) (cond (steps_eight n) 8 (cond (steps_one n) 1 0))) 0
+
+  -- How much further the number that keeps to the rule gets, on the way to that line.
+  abbrev pub moves_by : Count → Inst → (next to : ℕ) → ℕ
+  moves_by n (Inst.Jcc k r) next to = step_of n (way_to k r next to)
+  moves_by _ _ _ _ = 0
 
   abbrev pub moves_on : Count → Inst → (next to : ℕ) → Bool
-  moves_on n (Inst.Jcc k r) next to =
-      cond (eqb to next) (leaves_line (distance r) && goes_on n n.tested (way k false)) (goes_on n n.tested (way k true))
-  moves_on _ _ _ _ = false
+  moves_on n inst next to = not (eqb (moves_by n inst next to) 0)
+
+  abbrev pub is_same : Way → Bool
+  is_same same = true
+  is_same _ = false
+
+  -- It turns out to be a multiple of 8.
+  abbrev pub turns_round : Count → Inst → (next to : ℕ) → Bool
+  turns_round n (Inst.Jcc k r) next to = is_same (way_to k r next to) && is_tested n.low n.ahead
+  turns_round _ _ _ _ = false
+
+  abbrev pub is_round_from : (from to : ℕ) → Bool
+  is_round_from a b = leb a b && eqb ((b - a) % 8) 0
+
+  abbrev pub round_after : Facts → Count → Inst → (next to : ℕ) → Bool
+  round_after f n inst next to =
+      starts_over f inst
+      || cond (sets_word f n inst) (n.round && is_round_from n.ahead (word_after f n inst)) (n.round || turns_round n inst next to)
 
   abbrev pub moved : (by : ℕ) → Over → Over
   moved _ unclear = unclear
   moved by (over s k) = cond (leb by k) (over s (k - by)) unclear
   moved _ (beneath s k) = beneath s k
+  moved _ the_limit = the_limit
 
   mod _ (layout : Layout) (known : Known) where
     abbrev pub kept_part : Count → Inst → (next to : ℕ) → ℕ → Over
     kept_part n inst next to r = carried n (bound (after_facts (λ _ _. false) layout known (as_facts n) [] inst next to) r)
 
-    abbrev pub part_after : Facts → Count → Inst → (next to : ℕ) → ℕ → Over
-    part_after f n inst next to r =
+    abbrev pub part_after : (few : ℕ → Bool) → Facts → Count → Inst → (next to : ℕ) → ℕ → Over
+    part_after few f n inst next to r =
         cond (starts_over f inst) unclear
-          (cond (moves_on n inst next to) (moved (factor rule.step) (part_of n r)) (or_fresh (fresh f n inst) r (kept_part n inst next to r)))
+          (cond (moves_on n inst next to) (moved (moves_by n inst next to) (part_of n r)) (or_fresh (fresh few f n inst) r (kept_part n inst next to r)))
 
     abbrev pub ahead_after : Facts → Count → Inst → (next to : ℕ) → ℕ
     ahead_after f n inst next to =
-        cond (sets_word f n inst) (word_after f n inst) (cond (moves_on n inst next to) (n.ahead - factor rule.step) n.ahead)
+        cond (sets_word f n inst) (word_after f n inst) (cond (moves_on n inst next to) (n.ahead - moves_by n inst next to) n.ahead)
 
     abbrev pub zero_after : Facts → Count → Inst → (next to : ℕ) → Bool
     zero_after f n inst next to = starts_over f inst || (not (moves_on n inst next to) && n.at_zero)
@@ -298,7 +368,10 @@ gives_part _ _ _ unclear = true
 gives_part z b (over s k) (over s' k') = (eqb (factor s) (factor s') && eqb k k') || (z && (is_nought b && eqb k' 0))
 gives_part z b unclear (over _ k') = z && (is_nought b && eqb k' 0)
 gives_part z b (beneath _ _) (over _ k') = z && (is_nought b && eqb k' 0)
+gives_part z b the_limit (over _ k') = z && (is_nought b && eqb k' 0)
 gives_part _ _ (beneath s k) (beneath s' k') = eqb (factor s) (factor s') && leb k' k
+gives_part _ _ the_limit the_limit = true
+gives_part _ _ _ the_limit = false
 gives_part _ _ _ (beneath _ _) = false
 
 abbrev pub gives_parts : (at_zero : Bool) → Facts → (have : ℕ → Over) → (r : ℕ) → (want : List Over) → Bool
@@ -310,9 +383,13 @@ gives_tested _ none = true
 gives_tested (some k) (some k') = eqb k k'
 gives_tested none (some _) = false
 
-abbrev pub gives_count : Facts → (ahead : ℕ) → (parts : ℕ → Over) → (at_zero : Bool) → (tested : Option ℕ) → (lost : Bool) → (want : Count) → Bool
-gives_count f ahead parts at_zero tested lost want =
-    (want.lost || (not lost && eqb ahead want.ahead)) && (gives_parts at_zero f parts 0 want.parts && ((not want.at_zero || at_zero) && gives_tested tested want.tested))
+abbrev pub gives_count : Facts → (ahead : ℕ) → (parts : ℕ → Over) → (at_zero : Bool) → (tested : Option ℕ) → (lost round : Bool)
+    → (low : Option ℕ) → (want : Count) → Bool
+gives_count f ahead parts at_zero tested lost round low want =
+    (want.lost || (not lost && eqb ahead want.ahead))
+    && (gives_parts at_zero f parts 0 want.parts
+      && ((not want.at_zero || at_zero)
+        && (gives_tested tested want.tested && ((not want.round || (round && eqb ahead want.ahead)) && gives_tested low want.low))))
 
 -- ## A rule that can be followed
 
@@ -398,7 +475,7 @@ mod _ (c : Core) where
           ∙ put-in r.n _ _ e did
           ∙ ap (update c.gpr r.n) (add_is w64 (c.gpr r.n) (k % 2 ^ 64))
 
-    leaned : (d : Reg) (m : Mem)
+    pub leaned : (d : Reg) (m : Mem)
         → exec (Inst.Op Coding.Plain (Op.Lea Size.S64 d m)) onto c ≡ some s
         → s.core.gpr ≡ update c.gpr d.n (address c.gpr m)
     leaned d m ran =
@@ -452,6 +529,25 @@ mod _ (c : Core) where
               let is = subst (λ (vs : List ℕ). write_back c [] ((meaning (Op.Alu AluOp.Cmp Written.W32 r (Rm.Mem m))).run vs c.flags) ≡ some e) (sym two) is in
               last-flags onto s e last ∙ ap (λ (u : Core). u.flags) (sym (some-injective _ _ is))
 
+    bits-tested : (r : Reg) (k : ℕ)
+        → exec (Inst.Op Coding.Plain (Op.TestImm (Rm.Reg r) (Imm.I8 k))) onto c ≡ some s
+        → s.core.flags ≡ alu_flags AluOp.And 0 w8 (c.gpr r.n % 2 ^ 8) (k % 2 ^ 8)
+    bits-tested r k ran =
+        by_bind (perform (meaning (Op.TestImm (Rm.Reg r) (Imm.I8 k))) c) _ ran λ e did last.
+          last-flags onto s e last ∙ ap (λ (u : Core). u.flags) (sym (some-injective _ _ did))
+
+    compared-in : (r : Reg) (m : Mem)
+        → exec (Inst.Op Coding.Plain (Op.AluTo AluOp.Cmp Written.W32 (Rm.Mem m) r)) onto c ≡ some s
+        → s.core.flags ≡ alu_flags AluOp.Cmp 0 w32 (load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32) (c.gpr r.n % 2 ^ 32)
+    compared-in r m ran =
+        by_bind (perform (meaning (Op.AluTo AluOp.Cmp Written.W32 (Rm.Mem m) r)) c) _ ran λ e did last.
+          by_bind (read_all c (mem m 4 ∷ gpr r.n ∷ [])) _ did λ xs to_xs is.
+            by_bind (load c 4 (address c.gpr m)) _ to_xs λ v to_v to_two.
+              let two : (load_bytes c.mem 4 (address c.gpr m) ∷ c.gpr r.n ∷ []) ≡ xs =
+                ap (λ (n : ℕ). n ∷ c.gpr r.n ∷ []) (found_value _ _ _ to_v) ∙ some-injective _ _ to_two in
+              let is = subst (λ (vs : List ℕ). write_back c [] ((meaning (Op.AluTo AluOp.Cmp Written.W32 (Rm.Mem m) r)).run vs c.flags) ≡ some e) (sym two) is in
+              last-flags onto s e last ∙ ap (λ (u : Core). u.flags) (sym (some-injective _ _ is))
+
 over-less : (s : Scale) (n : ℕ) → n / factor s ≤ n
 over-less Scale.X1 _ = omega
 over-less Scale.X2 _ = omega
@@ -484,6 +580,13 @@ step-below Scale.X2 v top one two lower = (omega, omega)
 step-below Scale.X4 v top one two lower = (omega, omega)
 step-below Scale.X8 v top one two lower = (omega, omega)
 
+-- The same, by 8.
+eight-whole : (s : Scale) (v : ℕ) → v % factor s ≡ 0 → (v + 8) % factor s ≡ 0
+eight-whole Scale.X1 v is = omega
+eight-whole Scale.X2 v is = omega
+eight-whole Scale.X4 v is = omega
+eight-whole Scale.X8 v is = omega
+
 nought-whole : (s : Scale) → (0 % factor s ≡ 0) × (0 ≡ 0 / factor s)
 nought-whole Scale.X1 = (refl, refl)
 nought-whole Scale.X2 = (refl, refl)
@@ -500,10 +603,15 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
   IsPart _ unclear _ = Unit {0}
   IsPart v (over s k) a = (a ≡ (v + k) / factor s) × (v + k < 2 ^ 32)
   IsPart _ (beneath s k) a = a * factor s + k ≤ rule.most
+  IsPart _ the_limit a = a ≡ top
 
   abbrev pub IsTested : (v : ℕ) → Option ℕ → Flags → Type 0
   IsTested _ none _ = Unit {0}
   IsTested v (some k) f = f.zf ≡ some (eqb (v + k) top)
+
+  abbrev pub IsLow : (v : ℕ) → Option ℕ → Flags → Type 0
+  IsLow _ none _ = Unit {0}
+  IsLow v (some k) f = f.zf ≡ some (eqb ((v + k) % 8) 0)
 
   abbrev pub Limited : Option ℕ → (ℕ → ℕ) → Type 0
   Limited none _ = Unit {0}
@@ -514,7 +622,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
   SetTo v ahead m = (load_bytes m 4 word_at ≡ v + ahead) × ((v + ahead < 2 ^ 32) × Limited rule.limit m)
 
   -- By `v`, which keeps to the rule.
-  pub record Counted (v ahead : ℕ) (parts : ℕ → Over) (at_zero : Bool) (tested : Option ℕ) (lost : Bool) (c : Core) : Type 0 where
+  pub record Counted (v ahead : ℕ) (parts : ℕ → Over) (at_zero : Bool) (tested : Option ℕ) (lost round : Bool) (low : Option ℕ) (c : Core) : Type 0 where
     pub below : v < top
     pub whole : v % factor rule.step ≡ 0
     pub enough : Enough first v top rule.asked
@@ -522,11 +630,13 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
     pub parts_are : (r : ℕ) → IsPart v (parts r) (c.gpr r)
     pub zero_is : at_zero ≡ true → v ≡ 0
     pub test_is : IsTested v tested c.flags
+    pub round_is : round ≡ true → (v + ahead) % 8 ≡ 0
+    pub low_is : IsLow v low c.flags
 
   abbrev pub WordInMemory : Type 0
   WordInMemory = (word_at < 2 ^ 64) × ((place : ℕ) → rule.limit ≡ some place → first rule.register + place < 2 ^ 64)
 
-  mod _ (at_most : top ≤ rule.most) (even : top % factor rule.step ≡ 0) (sound : is_sound_rule rule ≡ true) (placed : WordInMemory) where
+  mod _ (at_most : top ≤ rule.most) (even : top % factor rule.step ≡ 0) (by_eight : rule.rounded ≡ true → top % 8 ≡ 0) (sound : is_sound_rule rule ≡ true) (placed : WordInMemory) where
     at-place : (f : Facts) (c : Core) (place : ℕ) (m : Mem) → Holds first f c → first rule.register + place < 2 ^ 64
         → is_at rule f place m ≡ true
         → address c.gpr m ≡ first rule.register + place
@@ -542,6 +652,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
         by_bound (short _ _) _ never = grind_qf
         by_bound (under _ _) _ never = grind_qf
         by_bound (exactly _) _ never = grind_qf
+        by_bound (past _ _) _ never = grind_qf
     at-place _ _ _ (Mem.Base _ (negsuc _)) _ _ never = grind_qf
     at-place _ _ _ (Mem.Indexed _ _ _ _) _ _ never = grind_qf
     at-place _ _ _ (Mem.Scaled _ _ _) _ _ never = grind_qf
@@ -550,7 +661,8 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
     small-more v k below is = let is = is-leb (k + rule.most) (2 ^ 32) is in let m = at_most in omega
 
     mod _ (f : Facts) (n : Count) (v : ℕ) (c : Core) (known : Holds first f c)
-        (counted : Counted v n.ahead (part_of n) n.at_zero n.tested n.lost c) (onto : ℕ) (s : State) where
+        (counted : Counted v n.ahead (part_of n) n.at_zero n.tested n.lost n.round n.low c) (onto : ℕ) (s : State)
+        (few : ℕ → Bool) (few_so : (r : ℕ) → few r ≡ true → c.gpr r ≤ 7) where
       -- ## The register that something new is put in
 
       abbrev IfFresh : Option (ℕ × Over) → (ℕ → ℕ) → Type 0
@@ -580,6 +692,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
       added-holds (beneath Scale.X4 _) _ _ _ _ _ = tt
       added-holds (beneath Scale.X8 _) _ _ _ _ _ = tt
       added-holds unclear _ _ _ _ _ = tt
+      added-holds the_limit _ _ _ _ _ = tt
 
       summed-holds : (p : Over) (b : Bound) (a i x : ℕ) → IsPart v p a → Bounded first b i → x ≡ (a + i * factor Scale.X1 + 0) % 2 ^ 64
           → IsPart v (summed rule p b) x
@@ -601,13 +714,44 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
       summed-holds (over Scale.X1 _) (parameter _) _ _ _ _ _ _ = tt
       summed-holds (over Scale.X1 _) (short _ _) _ _ _ _ _ _ = tt
       summed-holds (over Scale.X1 _) (exactly _) _ _ _ _ _ _ = tt
+      summed-holds (over Scale.X1 _) (past _ _) _ _ _ _ _ _ = tt
       summed-holds (over Scale.X2 _) _ _ _ _ _ _ _ = tt
       summed-holds (over Scale.X4 _) _ _ _ _ _ _ _ = tt
       summed-holds (over Scale.X8 _) _ _ _ _ _ _ _ = tt
       summed-holds (beneath _ _) _ _ _ _ _ _ _ = tt
       summed-holds unclear _ _ _ _ _ _ _ = tt
+      summed-holds the_limit _ _ _ _ _ _ _ = tt
 
-      fresh-holds : (inst : Inst) → exec inst onto c ≡ some s → IfFresh (fresh rule f n inst) s.core.gpr
+      -- The number is a multiple of 8 below another, so there is room for 8 more.
+      tail-holds : (p : Over) (at_few : Bool) (a i x : ℕ) → IsPart v p a → (at_few ≡ true → i ≤ 7) → x ≡ (a + i * factor Scale.X1 + 0) % 2 ^ 64
+          → has_tail rule n p at_few ≡ true
+          → IsPart v (beneath Scale.X1 1) x
+      tail-holds (over Scale.X1 k) at_few a i x (is, _) low at_x so =
+          let (evenly, so) = both rule.rounded _ so in
+          let (at_round, so) = both n.round _ so in
+          let (none_ahead, so) = both (eqb n.ahead 0) _ so in
+          let (at_k, so) = both (eqb k 0) _ so in
+          let top_even = by_eight evenly in
+          let even_so = counted.round_is at_round in
+          let none_ahead = is-eqb _ _ none_ahead in
+          let at_k = is-eqb _ _ at_k in
+          let low = low so in
+          let below = counted.below in
+          let most = at_most in
+          let small = small-most in
+          omega
+      tail-holds (over Scale.X2 _) _ _ _ _ _ _ _ never = grind_qf
+      tail-holds (over Scale.X4 _) _ _ _ _ _ _ _ never = grind_qf
+      tail-holds (over Scale.X8 _) _ _ _ _ _ _ _ never = grind_qf
+      tail-holds (beneath _ _) _ _ _ _ _ _ _ never = grind_qf
+      tail-holds unclear _ _ _ _ _ _ _ never = grind_qf
+      tail-holds the_limit _ _ _ _ _ _ _ never = grind_qf
+
+      by_limit : (m : Mem) (it : Option ℕ) → rule.limit ≡ it → is_limit rule f m it ≡ true → Limited it c.mem → load_bytes c.mem 4 (address c.gpr m) ≡ top
+      by_limit _ none _ never _ = grind_qf
+      by_limit m (some place) at_it here so = ap (load_bytes c.mem 4) (at-place f c place m known (placed.1 place at_it) here) ∙ so
+
+      fresh-holds : (inst : Inst) → exec inst onto c ≡ some s → IfFresh (fresh rule few f n inst) s.core.gpr
       fresh-holds (Inst.Op Coding.Plain (Op.Mov Size.S32 d (Rm.Mem m))) ran =
           by-test (λ o. IfFresh o s.core.gpr) (is_at rule f rule.place m && not n.lost) _ _
             (λ is.
@@ -615,13 +759,23 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
               let (word, (room, _)) = counted.there (is-off n.lost still) in
               let word = subst (λ a. load_bytes c.mem 4 a ≡ v + n.ahead) (sym (at-place f c rule.place m known placed.0 here)) word in
               put-same s.core.gpr c.gpr d.n _ (over Scale.X1 n.ahead) (loaded c onto s d m ran) (omega, room))
-            λ _. tt
+            λ _.
+              by-test (λ o. IfFresh o s.core.gpr) (is_limit rule f m rule.limit && not n.lost) _ _
+                (λ is.
+                  let (here, still) = both (is_limit rule f m rule.limit) _ is in
+                  let there = by_limit m rule.limit refl here (counted.there (is-off n.lost still)).1.1 in
+                  let low = small-most in
+                  let most = at_most in
+                  put-same s.core.gpr c.gpr d.n _ the_limit (loaded c onto s d m ran) (let e : load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32 ≡ top = omega in e))
+                λ _. tt
       fresh-holds (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Base b (pos z)))) ran =
           added-holds (part_of n b.n) (c.gpr b.n) z (s.core.gpr d.n) (counted.parts_are b.n)
             (ap (λ (g : ℕ → ℕ). g d.n) (leaned c onto s d (Mem.Base b (pos z)) ran) ∙ update_same c.gpr d.n _)
       fresh-holds (Inst.Op Coding.Plain (Op.Lea Size.S64 d (Mem.Indexed b i Scale.X1 (pos zero)))) ran =
-          summed-holds (part_of n b.n) (bound f i.n) (c.gpr b.n) (c.gpr i.n) (s.core.gpr d.n) (counted.parts_are b.n) (known.regs i.n)
-            (ap (λ (g : ℕ → ℕ). g d.n) (leaned c onto s d (Mem.Indexed b i Scale.X1 (pos zero)) ran) ∙ update_same c.gpr d.n _)
+          let sum = ap (λ (g : ℕ → ℕ). g d.n) (leaned c onto s d (Mem.Indexed b i Scale.X1 (pos zero)) ran) ∙ update_same c.gpr d.n _ in
+          by-test (λ p. IsPart v p (s.core.gpr d.n)) (has_tail rule n (part_of n b.n) (few i.n)) _ _
+            (tail-holds (part_of n b.n) (few i.n) (c.gpr b.n) (c.gpr i.n) (s.core.gpr d.n) (counted.parts_are b.n) (few_so i.n) sum)
+            λ _. summed-holds (part_of n b.n) (bound f i.n) (c.gpr b.n) (c.gpr i.n) (s.core.gpr d.n) (counted.parts_are b.n) (known.regs i.n) sum
       fresh-holds (Inst.Op Coding.Plain (Op.Shift ShiftOp.Shr Size.S64 (Rm.Reg r) k)) ran =
           by_part (part_of n r.n) k (counted.parts_are r.n) (shifted-right c onto s r k ran)
         where
@@ -645,6 +799,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           by_part (over Scale.X4 _) _ _ _ = tt
           by_part (over Scale.X8 _) _ _ _ = tt
           by_part unclear _ _ _ = tt
+          by_part the_limit _ _ _ = tt
       fresh-holds (Inst.Op Coding.Plain (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos k)))) ran =
           added-holds (part_of n r.n) (c.gpr r.n) k (s.core.gpr r.n) (counted.parts_are r.n)
             (ap (λ (g : ℕ → ℕ). g r.n) (added-to c onto s r k ran) ∙ update_same c.gpr r.n _ ∙ cut-twice (c.gpr r.n) k)
@@ -671,6 +826,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
                   (one-less scale (c.gpr r.n) a rule.most small-most (is-leb _ _ fit) is))
                 λ _. tt
           by_part unclear _ = tt
+          by_part the_limit _ = tt
       fresh-holds _ _ = tt
 
       -- ## What is stored of the number
@@ -711,6 +867,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           by_part (over Scale.X8 _) _ never = grind_qf
           by_part (beneath _ _) _ never = grind_qf
           by_part unclear _ never = grind_qf
+          by_part the_limit _ never = grind_qf
       word-holds was (Inst.Op Coding.Plain (Op.Unary UnaryOp.Inc Written.W32 (Rm.Mem m))) is ran =
           let (here, fit) = both (is_at rule f rule.place m) _ is in
           let here = at-place f c rule.place m known placed.0 here in
@@ -743,13 +900,9 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
             (λ is.
               let (here, is) = both (is_limit rule f m rule.limit) _ is in
               let (one, still) = both (is_one (part_of n r.n)) _ is in
-              by_part (part_of n r.n) (counted.parts_are r.n) one (by_limit rule.limit refl here (counted.there (is-off n.lost still)).1.1))
+              by_part (part_of n r.n) (counted.parts_are r.n) one (by_limit m rule.limit refl here (counted.there (is-off n.lost still)).1.1))
             λ _. tt
         where
-          by_limit : (it : Option ℕ) → rule.limit ≡ it → is_limit rule f m it ≡ true → Limited it c.mem → load_bytes c.mem 4 (address c.gpr m) ≡ top
-          by_limit none _ never _ = grind_qf
-          by_limit (some place) at_it here so =
-              ap (load_bytes c.mem 4) (at-place f c place m known (placed.1 place at_it) here) ∙ so
           by_part : (p : Over) → IsPart v p (c.gpr r.n) → is_one p ≡ true → load_bytes c.mem 4 (address c.gpr m) ≡ top
               → s.core.flags.zf ≡ some (eqb (v + more_of p) top)
           by_part (over Scale.X1 a) (is, room) _ limit =
@@ -767,69 +920,180 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           by_part (over Scale.X8 _) _ never _ = grind_qf
           by_part (beneath _ _) _ never _ = grind_qf
           by_part unclear _ never _ = grind_qf
+          by_part the_limit _ never _ = grind_qf
+      test-holds (Inst.Op Coding.Plain (Op.AluTo AluOp.Cmp Written.W32 (Rm.Mem m) r)) ran =
+          by-test (λ t. IsTested v t s.core.flags) (is_at rule f rule.place m && (is_the_limit (part_of n r.n) && not n.lost)) _ _
+            (λ is.
+              let (here, is) = both (is_at rule f rule.place m) _ is in
+              let (is_top, still) = both (is_the_limit (part_of n r.n)) _ is in
+              let (word, (room, _)) = counted.there (is-off n.lost still) in
+              let word = subst (λ a. load_bytes c.mem 4 a ≡ v + n.ahead) (sym (at-place f c rule.place m known placed.0 here)) word in
+              let limit = by_part (part_of n r.n) (counted.parts_are r.n) is_top in
+              let low = small-most in
+              let most = at_most in
+              let one : load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32 ≡ v + n.ahead = omega in
+              let two : c.gpr r.n % 2 ^ 32 ≡ top = omega in
+              ap (λ (g : Flags). g.zf) (compared-in c onto s r m ran)
+              ∙ ap (λ (g : Flags). g.zf) (alu_flags_is AluOp.Cmp false w32 (load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32) (c.gpr r.n % 2 ^ 32) omega omega)
+              ∙ ap some (equal-is (load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32) (c.gpr r.n % 2 ^ 32) omega omega)
+              ∙ ap (λ a. some (eqb a (c.gpr r.n % 2 ^ 32))) one
+              ∙ ap (λ b. some (eqb (v + n.ahead) b)) two)
+            λ _. tt
+        where
+          by_part : (p : Over) → IsPart v p (c.gpr r.n) → is_the_limit p ≡ true → c.gpr r.n ≡ top
+          by_part the_limit is _ = is
+          by_part (over _ _) _ never = grind_qf
+          by_part (beneath _ _) _ never = grind_qf
+          by_part unclear _ never = grind_qf
       test-holds _ _ = tt
+
+      low-holds : (inst : Inst) → exec inst onto c ≡ some s → IsLow v (low_after rule n inst) s.core.flags
+      low-holds (Inst.Op Coding.Plain (Op.TestImm (Rm.Reg r) (Imm.I8 k))) ran =
+          by-test (λ t. IsLow v t s.core.flags) (eqb k 7 && is_one (part_of n r.n)) _ _
+            (λ is.
+              let (at_k, one) = both (eqb k 7) _ is in
+              let at_k = is-eqb k 7 at_k in
+              let value = by_part (part_of n r.n) (counted.parts_are r.n) one in
+              let seven : k % 2 ^ 8 ≡ 7 = omega in
+              let three : c.gpr r.n % 2 ^ 8 % 8 ≡ (v + more_of (part_of n r.n)) % 8 = omega in
+              ap (λ (g : Flags). g.zf) (bits-tested c onto s r k ran)
+              ∙ ap (λ b. (alu_flags AluOp.And 0 w8 (c.gpr r.n % 2 ^ 8) b).zf) seven
+              ∙ ap (λ (g : Flags). g.zf) (alu_flags_is AluOp.And false w8 (c.gpr r.n % 2 ^ 8) 7 omega omega)
+              ∙ ap (λ a. some (eqb a 0)) (bit_and-two-pow-sub-one 3 (c.gpr r.n % 2 ^ 8) ∙ three))
+            λ _. tt
+        where
+          by_part : (p : Over) → IsPart v p (c.gpr r.n) → is_one p ≡ true → c.gpr r.n ≡ v + more_of p
+          by_part (over Scale.X1 a) (is, _) _ = omega
+          by_part (over Scale.X2 _) _ never = grind_qf
+          by_part (over Scale.X4 _) _ never = grind_qf
+          by_part (over Scale.X8 _) _ never = grind_qf
+          by_part (beneath _ _) _ never = grind_qf
+          by_part unclear _ never = grind_qf
+          by_part the_limit _ never = grind_qf
+      low-holds _ _ = tt
 
       -- ## Where the raised number isn't the limit
 
-      went-other : (k : Cond) (taken : Bool) (t : Option ℕ) → goes_on rule n t (way k taken) ≡ true → IsTested v t c.flags → holds k c.flags ≡ some taken
-          → (v + factor rule.step ≢ top) × ((factor rule.step ≤ n.ahead) × (is_some rule.asked ≡ false))
-      went-other k taken (some a) is tested held =
-          let (at_other, is) = both (is_other rule (way k taken)) _ is in
-          let (at_step, is) = both (eqb a (factor rule.step)) _ is in
-          let (enough, alone) = both (leb (factor rule.step) n.ahead) _ is in
-          let differs = by_cond k taken at_other (sym (holds_is k c.flags) ∙ held) in
-          (subst (λ m. v + m ≢ top) (is-eqb a (factor rule.step) at_step) differs, (is-leb _ _ enough, is-off _ alone))
+      -- What a branch that went this way says of the zero flag.
+      abbrev Says : Way → Type 0
+      Says w = (a : ℕ) → c.flags.zf ≡ some (eqb a 0) → (w ≡ same → a ≡ 0) × (w ≡ other → a ≢ 0)
+
+      says-other : (w : Way) → Says w → w ≡ other → (b : Bool) → c.flags.zf ≡ some b → b ≡ false
+      says-other _ says is true zero_flag = absurd ((says 0 zero_flag).1 is refl)
+      says-other _ _ _ false _ = refl
+
+      says-same : (w : Way) → Says w → w ≡ same → (b : Bool) → c.flags.zf ≡ some b → b ≡ true
+      says-same _ says is false zero_flag = let never = (says 1 zero_flag).0 is in absurd (let no : ⊥ = omega in no)
+      says-same _ _ _ true _ = refl
+
+      at-other : (w : Way) → is_other rule w ≡ true → w ≡ other
+      at-other other _ = refl
+      at-other same never = grind_qf
+      at-other less never = grind_qf
+      at-other not_less never = grind_qf
+      at-other either never = grind_qf
+
+      at-same : (w : Way) → is_same rule w ≡ true → w ≡ same
+      at-same same _ = refl
+      at-same other never = grind_qf
+      at-same less never = grind_qf
+      at-same not_less never = grind_qf
+      at-same either never = grind_qf
+
+      not-limit : (w : Way) → Says w → w ≡ other → (t : Option ℕ) → IsTested v t c.flags → (k : ℕ) → is_tested t k ≡ true → v + k ≢ top
+      not-limit w says is (some a) tested k at_k =
+          subst (λ m. v + m ≢ top) (is-eqb a k at_k) (let differ = says-other w says is _ tested in not-same _ _ differ)
         where
-          not-same : some (eqb (v + a) top) ≡ some false → v + a ≢ top
-          not-same is = let is = some-injective _ _ is in grind_qf
-          is-not : (b : Bool) → some (not b) ≡ some true → some b ≡ some false
-          is-not true never = grind_qf
-          is-not false _ = refl
-          by_cond : (k : Cond) (taken : Bool) → is_other rule (way k taken) ≡ true → answer k c.flags ≡ some taken → v + a ≢ top
-          by_cond Cond.E false _ is = not-same (sym tested ∙ is)
-          by_cond Cond.Ne true _ is =
-              let is : some (not (eqb (v + a) top)) ≡ some true = subst (λ o. (o >>= λ b. some (not b)) ≡ some true) tested is in
-              not-same (is-not _ is)
-          by_cond Cond.E true never _ = grind_qf
-          by_cond Cond.Ne false never _ = grind_qf
-          by_cond Cond.B true never _ = grind_qf
-          by_cond Cond.B false never _ = grind_qf
-          by_cond Cond.Ae true never _ = grind_qf
-          by_cond Cond.Ae false never _ = grind_qf
-          by_cond _ _ never _ = grind_qf
-      went-other _ _ none never _ _ = grind_qf
+          not-same : (a b : ℕ) → eqb a b ≡ false → a ≢ b
+          not-same _ _ is = grind_qf
+      not-limit _ _ _ none _ _ never = grind_qf
+
+      low-is : (w : Way) → Says w → (t : Option ℕ) → IsLow v t c.flags → (k : ℕ) → is_tested t k ≡ true
+          → (w ≡ other → (v + k) % 8 ≢ 0) × (w ≡ same → (v + k) % 8 ≡ 0)
+      low-is w says (some a) tested k at_k =
+          let e = is-eqb a k at_k in
+          (λ is. subst (λ m. (v + m) % 8 ≢ 0) e (let differ = says-other w says is _ tested in not-same _ _ differ),
+            λ is. subst (λ m. (v + m) % 8 ≡ 0) e (is-eqb _ _ (says-same w says is _ tested)))
+        where
+          not-same : (a b : ℕ) → eqb a b ≡ false → a ≢ b
+          not-same _ _ is = grind_qf
+      low-is _ _ none _ _ never = grind_qf
+
+      abbrev Moves : ℕ → Type 0
+      Moves by = (v + by < top) × ((by ≤ n.ahead) × ((is_some rule.asked ≡ false) × ((v + by) % factor rule.step ≡ 0)))
+
+      step-holds : (w : Way) → Says w → step_of rule n w ≢ 0 → Moves (step_of rule n w)
+      step-holds w says =
+          by-test If (is_other rule w) _ _
+            (λ is.
+              let is = at-other w is in
+              by-test If (steps_on rule n) _ _
+                (λ so _.
+                  let (at_step, so) = both (is_tested n.tested (factor rule.step)) _ so in
+                  let (enough, alone) = both (leb (factor rule.step) n.ahead) _ so in
+                  let differs = not-limit w says is n.tested counted.test_is (factor rule.step) at_step in
+                  let (lower, even_so) = step-below rule.step v top counted.whole even counted.below in
+                  (omega, (is-leb _ _ enough, (is-off _ alone, even_so))))
+                λ _. by-test If (steps_eight rule n) _ _
+                  (λ so _.
+                    let (evenly, so) = both rule.rounded _ so in
+                    let (at_round, so) = both n.round _ so in
+                    let (at_step, so) = both (is_tested n.tested 8) _ so in
+                    let (all_ahead, alone) = both (eqb n.ahead 8) _ so in
+                    let differs = not-limit w says is n.tested counted.test_is 8 at_step in
+                    let all_ahead = is-eqb _ _ all_ahead in
+                    let even_so = counted.round_is at_round in
+                    let top_even = by_eight evenly in
+                    let below = counted.below in
+                    (omega, (omega, (is-off _ alone, eight-whole rule.step v counted.whole))))
+                  λ _. by-test If (steps_one rule n) _ _
+                    (λ so _.
+                      let (evenly, so) = both rule.rounded _ so in
+                      let (at_step, so) = both (is_tested n.low 1) _ so in
+                      let (one_ahead, so) = both (eqb n.ahead 1) _ so in
+                      let (by_one, alone) = both (eqb (factor rule.step) 1) _ so in
+                      let odd = (low-is w says n.low counted.low_is 1 at_step).0 is in
+                      let one_ahead = is-eqb _ _ one_ahead in
+                      let top_even = by_eight evenly in
+                      let below = counted.below in
+                      (omega, (omega, (is-off _ alone, subst (λ m. (v + 1) % m ≡ 0) (sym (is-eqb _ _ by_one)) omega))))
+                    λ _ never. absurd (never refl))
+            λ _ never. absurd (never refl)
+        where
+          If : ℕ → Type 0
+          If by = by ≢ 0 → Moves by
+
+      went : (k : Cond) (r : Rel) (base next to : ℕ) → onto ≡ base + next → exec (Inst.Jcc k r) onto c ≡ some s → s.pc ≡ base + to
+          → (s.core ≡ c) × Says (way_to k r next to)
+      went k r base next to at_next ran there =
+          let (same_core, (says, _)) = branch-goes k r base next to c s (subst (λ a. exec (Inst.Jcc k r) a c ≡ some s) at_next ran) there in
+          (same_core, says)
 
       moves-hold : (inst : Inst) (base next to : ℕ) → onto ≡ base + next → exec inst onto c ≡ some s → s.pc ≡ base + to
           → moves_on rule n inst next to ≡ true
-          → (s.core ≡ c) × ((v + factor rule.step ≢ top) × ((factor rule.step ≤ n.ahead) × (is_some rule.asked ≡ false)))
-      unfolding exec
+          → (s.core ≡ c) × Moves (moves_by rule n inst next to)
       moves-hold (Inst.Jcc k r) base next to at_next ran there is =
-          by_bind (holds k c.flags) _ ran λ taken held went. by_way taken held went
+          let (same_core, says) = went k r base next to at_next ran there in
+          (same_core, step-holds (way_to k r next to) says (not-nought _ is))
         where
-          by_way : (taken : Bool) → holds k c.flags ≡ some taken
-              → cond taken (goto (displace onto (distance r)) c) (some (at onto c)) ≡ some s
-              → (s.core ≡ c) × ((v + factor rule.step ≢ top) × ((factor rule.step ≤ n.ahead) × (is_some rule.asked ≡ false)))
-          by_way true held went =
-              let (same_core, (is_pc, low)) = gone (λ _. 0) (λ _. omega) _ c s went in
-              (same_core, went-other k true n.tested (by_next (eqb to next) refl is is_pc low) counted.test_is held)
-            where
-              by_next : (on : Bool) → eqb to next ≡ on
-                  → cond on (leaves_line (distance r) && goes_on rule n n.tested (way k false)) (goes_on rule n n.tested (way k true)) ≡ true
-                  → s.pc ≡ displace onto (distance r) → displace onto (distance r) < 2 ^ 47
-                  → goes_on rule n n.tested (way k true) ≡ true
-              by_next false _ is _ _ = is
-              by_next true e is is_pc low =
-                  let e = is-eqb to next e in
-                  let stays : displace onto (distance r) ≡ onto = sym is_pc ∙ there ∙ ap (λ n. base + n) e ∙ sym at_next in
-                  absurd (goes-off (λ _. 0) (λ _. omega) onto (distance r) (both (leaves_line (distance r)) _ is).0 omega stays)
-          by_way false held went =
-              let same_state = some-injective _ _ went in
-              let e : base + to ≡ base + next = sym there ∙ sym (ap (λ (u : State). u.pc) same_state) ∙ at_next in
-              let e : eqb to next ≡ true = grind_qf in
-              let is = subst (λ b. cond b (leaves_line (distance r) && goes_on rule n n.tested (way k false)) (goes_on rule n n.tested (way k true)) ≡ true) e is in
-              (ap (λ (u : State). u.core) (sym same_state),
-                went-other k false n.tested (both (leaves_line (distance r)) _ is).1 counted.test_is held)
+          not-nought : (a : ℕ) → not (eqb a 0) ≡ true → a ≢ 0
+          not-nought _ is = grind_qf
       moves-hold _ _ _ _ _ _ _ never = grind_qf
+
+      round-on : (inst : Inst) (base next to : ℕ) → onto ≡ base + next → exec inst onto c ≡ some s → s.pc ≡ base + to
+          → (n.round || turns_round rule n inst next to) ≡ true
+          → (v + n.ahead) % 8 ≡ 0
+      round-on inst base next to at_next ran there is = by_round n.round refl is
+        where
+          turns : (inst : Inst) → exec inst onto c ≡ some s → turns_round rule n inst next to ≡ true → (v + n.ahead) % 8 ≡ 0
+          turns (Inst.Jcc k r) ran is =
+              let (_, says) = went k r base next to at_next ran there in
+              let (at_way, at_low) = both (is_same rule (way_to k r next to)) _ is in
+              (low-is (way_to k r next to) says n.low counted.low_is n.ahead at_low).1 (at-same _ at_way)
+          turns _ _ never = grind_qf
+          by_round : (was : Bool) → n.round ≡ was → (was || turns_round rule n inst next to) ≡ true → (v + n.ahead) % 8 ≡ 0
+          by_round true was _ = counted.round_is was
+          by_round false _ is = turns inst ran is
 
       -- ## A register that holds what one held before
 
@@ -837,6 +1101,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
       part-small (over scale k) a (is, room) _ = let lower = over-less scale (v + k) in omega
       part-small (beneath scale k) a is _ = let lower = at-most-all scale a in let low = small-most in omega
       part-small unclear _ _ never = grind_qf
+      part-small the_limit a is _ = let low = small-most in let most = at_most in omega
 
       -- What the registers held that are known by the number. Of any other nothing is said, so it may be taken to have held 0.
       abbrev before : ℕ → ℕ
@@ -863,6 +1128,9 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           tracked-is r zero (unclear ∷ _) = refl
           tracked-is r zero (over _ _ ∷ _) = ap parameter (let e : r ≡ r + 0 = omega in e)
           tracked-is r zero (beneath _ _ ∷ _) = ap parameter (let e : r ≡ r + 0 = omega in e)
+          tracked-is r zero (the_limit ∷ _) = ap parameter (let e : r ≡ r + 0 = omega in e)
+          tracked-is r (suc q) (the_limit ∷ rest) =
+              tracked-is (suc r) q rest ∙ ap (λ m. cond (is_part (get_or rest q unclear)) (parameter m) anything) (let e : suc r + q ≡ r + suc q = omega in e)
           tracked-is r (suc q) (beneath _ _ ∷ rest) =
               tracked-is (suc r) q rest ∙ ap (λ m. cond (is_part (get_or rest q unclear)) (parameter m) anything) (let e : suc r + q ≡ r + suc q = omega in e)
           tracked-is r (suc q) (unclear ∷ rest) =
@@ -877,10 +1145,12 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           by_part unclear _ _ _ = tt
           by_part (over scale k) g so is = subst (IsPart v (over scale k)) (sym is) so
           by_part (beneath scale k) g so is = subst (IsPart v (beneath scale k)) (sym is) so
+          by_part the_limit g so is = is ∙ so
       carried-holds anything _ _ = tt
       carried-holds (short _ _) _ _ = tt
       carried-holds (under _ _) _ _ = tt
       carried-holds (exactly _) _ _ = tt
+      carried-holds (past _ _) _ _ = tt
 
       mod _ (layout : Layout) (low : ℕ) (steady : Op → Bool) (marks : Marks) (held : Known) (fits_in : low + layout.span ≤ 2 ^ 64)
           (at_frame : (m : Mem) (k : ℕ) → locate layout held m ≡ frame k → address c.gpr m ≡ low + k)
@@ -990,36 +1260,37 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           -- ## What a line leaves
 
           only-jumps : (inst : Inst) → moves_on rule n inst next to ≡ true
-              → (sets_word rule f n inst ≡ false) × ((starts_over rule f inst ≡ false) × (test_after rule f n inst ≡ none))
-          only-jumps (Inst.Jcc _ _) _ = (refl, (refl, refl))
+              → (sets_word rule f n inst ≡ false) × ((starts_over rule f inst ≡ false) × ((test_after rule f n inst ≡ none) × (low_after rule n inst ≡ none)))
+          only-jumps (Inst.Jcc _ _) _ = (refl, (refl, (refl, refl)))
           only-jumps _ never = grind_qf
 
-          only-starts : (inst : Inst) → starts_over rule f inst ≡ true → (sets_word rule f n inst ≡ true) × ((word_after rule f n inst ≡ 0) × (test_after rule f n inst ≡ none))
-          only-starts (Inst.Op Coding.Plain (Op.StoreImm m (Imm.I32 zero))) is = (is, (refl, refl))
+          only-starts : (inst : Inst) → starts_over rule f inst ≡ true → (sets_word rule f n inst ≡ true) × ((word_after rule f n inst ≡ 0) × ((test_after rule f n inst ≡ none) × (low_after rule n inst ≡ none)))
+          only-starts (Inst.Op Coding.Plain (Op.StoreImm m (Imm.I32 zero))) is = (is, (refl, (refl, refl)))
           only-starts _ never = grind_qf
 
-          fresh-or-kept : (r : ℕ) → IsPart v (or_fresh rule (fresh rule f n inst) r (kept_part rule layout held n inst next to r)) (s.core.gpr r)
-          fresh-or-kept r = by_fresh (fresh rule f n inst) (fresh-holds inst ran) (kept-holds r)
+          fresh-or-kept : (r : ℕ) → IsPart v (or_fresh rule (fresh rule few f n inst) r (kept_part rule layout held n inst next to r)) (s.core.gpr r)
+          fresh-or-kept r = by_fresh (fresh rule few f n inst) (fresh-holds inst ran) (kept-holds r)
             where
               by_fresh : (it : Option (ℕ × Over)) → IfFresh it s.core.gpr → {p : Over} → IsPart v p (s.core.gpr r) → IsPart v (or_fresh rule it r p) (s.core.gpr r)
               by_fresh none _ so = so
               by_fresh (some new) is {p} so =
                   by-test (λ q. IsPart v q (s.core.gpr r)) (eqb r new.0) new.1 p (λ here. subst (λ q. IsPart v new.1 (s.core.gpr q)) (sym (is-eqb r new.0 here)) is) λ _. so
 
-          moved-holds : (p : Over) (a : ℕ) → IsPart v p a → IsPart (v + factor rule.step) (moved rule (factor rule.step) p) a
-          moved-holds unclear _ _ = tt
-          moved-holds (beneath _ _) _ is = is
-          moved-holds (over scale k) a (is, room) =
-              by-test (λ p. IsPart (v + factor rule.step) p a) (leb (factor rule.step) k) _ _
+          moved-holds : (by : ℕ) (p : Over) (a : ℕ) → IsPart v p a → IsPart (v + by) (moved rule by p) a
+          moved-holds _ unclear _ _ = tt
+          moved-holds _ (beneath _ _) _ is = is
+          moved-holds _ the_limit _ is = is
+          moved-holds by (over scale k) a (is, room) =
+              by-test (λ p. IsPart (v + by) p a) (leb by k) _ _
                 (λ enough.
                   let enough = is-leb _ _ enough in
-                  let e : v + k ≡ v + factor rule.step + (k - factor rule.step) = omega in
+                  let e : v + k ≡ v + by + (k - by) = omega in
                   (is ∙ ap (λ m. m / factor scale) e, omega))
                 λ _. tt
 
-          enough-moves : (it : Option ℕ) → is_some it ≡ false → Enough first (v + factor rule.step) top it
-          enough-moves none _ = tt
-          enough-moves (some _) never = grind_qf
+          enough-moves : (by : ℕ) (it : Option ℕ) → is_some it ≡ false → Enough first (v + by) top it
+          enough-moves _ none _ = tt
+          enough-moves _ (some _) never = grind_qf
 
           enough-from-none : (it : Option ℕ) → Enough first v top it → Enough first 0 top it
           enough-from-none none _ = tt
@@ -1034,8 +1305,9 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
               by_both true _ never = grind_qf
               by_both false false never = grind_qf
 
-          pub line-counts : (v' : ℕ) × Counted v' (ahead_after rule layout held f n inst next to) (part_after rule layout held f n inst next to)
-              (zero_after rule layout held f n inst next to) (test_after rule f n inst) (lost_after rule layout held beside f n inst) s.core
+          pub line-counts : (v' : ℕ) × Counted v' (ahead_after rule layout held f n inst next to) (part_after rule layout held few f n inst next to)
+              (zero_after rule layout held f n inst next to) (test_after rule f n inst) (lost_after rule layout held beside f n inst)
+              (round_after rule f n inst next to) (low_after rule n inst) s.core
           line-counts =
               by_kind (moves_on rule n inst next to) refl (starts_over rule f inst) refl (sets_word rule f n inst) refl
             where
@@ -1043,31 +1315,35 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
               lost = lost_after rule layout held beside f n inst
               Then : (moves starts sets : Bool) → Type 0
               Then moves starts sets =
-                  (v' : ℕ) × Counted v' (cond sets (word_after rule f n inst) (cond moves (n.ahead - factor rule.step) n.ahead))
+                  (v' : ℕ) × Counted v' (cond sets (word_after rule f n inst) (cond moves (n.ahead - moves_by rule n inst next to) n.ahead))
                     (λ r.
                       cond starts unclear
-                        (cond moves (moved rule (factor rule.step) (part_of n r)) (or_fresh rule (fresh rule f n inst) r (kept_part rule layout held n inst next to r))))
-                    (starts || (not moves && n.at_zero)) (test_after rule f n inst) (lost_after rule layout held beside f n inst) s.core
+                        (cond moves (moved rule (moves_by rule n inst next to) (part_of n r)) (or_fresh rule (fresh rule few f n inst) r (kept_part rule layout held n inst next to r))))
+                    (starts || (not moves && n.at_zero)) (test_after rule f n inst) (lost_after rule layout held beside f n inst)
+                    (starts || cond sets (n.round && is_round_from rule n.ahead (word_after rule f n inst)) (n.round || turns_round rule n inst next to))
+                    (low_after rule n inst) s.core
               by_kind : (moves : Bool) → moves_on rule n inst next to ≡ moves → (starts : Bool) → starts_over rule f inst ≡ starts
                   → (sets : Bool) → sets_word rule f n inst ≡ sets
                   → Then moves starts sets
               by_kind true moving false _ false _ =
-                  let (same_core, (differs, (enough, alone))) = moves-hold inst base next to at_next ran at_to moving in
-                  let (lower, even_so) = step-below rule.step v top counted.whole even counted.below in
-                  let e : v + n.ahead ≡ v + factor rule.step + (n.ahead - factor rule.step) = omega in
-                  (v + factor rule.step, record {
-                    below = omega;
+                  let by = moves_by rule n inst next to in
+                  let (same_core, (lower, (enough, (alone, even_so)))) = moves-hold inst base next to at_next ran at_to moving in
+                  let e : v + n.ahead ≡ v + by + (n.ahead - by) = omega in
+                  (v + by, record {
+                    below = lower;
                     whole = even_so;
-                    enough = enough-moves rule.asked alone;
+                    enough = enough-moves by rule.asked alone;
                     there = λ still.
                       let (word, (room, limit)) = counted.there (still-there still).0 in
                       (ap (λ (u : Core). load_bytes u.mem 4 word_at) same_core ∙ word ∙ e,
                         (omega, subst (λ (u : Core). Limited rule.limit u.mem) (sym same_core) limit));
                     parts_are = λ r.
-                      subst (λ (u : Core). IsPart (v + factor rule.step) (moved rule (factor rule.step) (part_of n r)) (u.gpr r)) (sym same_core)
-                        (moved-holds (part_of n r) (c.gpr r) (counted.parts_are r));
+                      subst (λ (u : Core). IsPart (v + by) (moved rule by (part_of n r)) (u.gpr r)) (sym same_core)
+                        (moved-holds by (part_of n r) (c.gpr r) (counted.parts_are r));
                     zero_is = λ never. grind_qf;
-                    test_is = subst (λ t. IsTested (v + factor rule.step) t s.core.flags) (sym (only-jumps inst moving).1.1) tt;
+                    test_is = subst (λ t. IsTested (v + by) t s.core.flags) (sym (only-jumps inst moving).1.1.0) tt;
+                    round_is = λ is. subst (λ m. m % 8 ≡ 0) e (round-on inst base next to at_next ran at_to is);
+                    low_is = subst (λ t. IsLow (v + by) t s.core.flags) (sym (only-jumps inst moving).1.1.1) tt;
                   })
               by_kind true moving true is _ _ = let no = (only-jumps inst moving).1.0 in grind_qf
               by_kind true moving false _ true is = let no = (only-jumps inst moving).0 in grind_qf
@@ -1082,7 +1358,9 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
                         (word-holds (counted.there (still-there still).0) inst sets ran);
                     parts_are = λ _. tt;
                     zero_is = λ _. refl;
-                    test_is = subst (λ t. IsTested 0 t s.core.flags) (sym (only-starts inst starting).1.1) tt;
+                    test_is = subst (λ t. IsTested 0 t s.core.flags) (sym (only-starts inst starting).1.1.0) tt;
+                    round_is = λ _. let none_ahead = (only-starts inst starting).1.0 in omega;
+                    low_is = subst (λ t. IsLow 0 t s.core.flags) (sym (only-starts inst starting).1.1.1) tt;
                   })
               by_kind false _ true starting false is = let no = (only-starts inst starting).0 in grind_qf
               by_kind false _ false starting true sets =
@@ -1092,6 +1370,14 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
                       subst (λ b. SetTo (cond b 0 v) (word_after rule f n inst) s.core.mem) starting
                         (word-holds (counted.there (still-there still).0) inst sets ran);
                     parts_are = fresh-or-kept; zero_is = counted.zero_is; test_is = test-holds inst ran;
+                    round_is = λ is.
+                      let (at_round, is) = both n.round _ is in
+                      let (more, evenly) = both (leb n.ahead (word_after rule f n inst)) _ is in
+                      let more = is-leb _ _ more in
+                      let evenly = is-eqb _ _ evenly in
+                      let was = counted.round_is at_round in
+                      omega;
+                    low_is = low-holds inst ran;
                   })
               by_kind false _ false _ false unset =
                   (v, record {
@@ -1100,19 +1386,23 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
                       let (before, so) = still-there still in
                       word-stays (counted.there before) (subst (λ b. (b || is_clear rule layout held beside inst) ≡ true) unset so);
                     parts_are = fresh-or-kept; zero_is = counted.zero_is; test_is = test-holds inst ran;
+                    round_is = round-on inst base next to at_next ran at_to; low_is = low-holds inst ran;
                   })
 
   -- ## What is said at the next node
 
-  pub count-gives : (f : Facts) (g : ℕ → ℕ) (v ahead : ℕ) (parts : ℕ → Over) (at_zero : Bool) (tested : Option ℕ) (lost : Bool) (want : Count) (c : Core)
+  pub count-gives : (f : Facts) (g : ℕ → ℕ) (v ahead : ℕ) (parts : ℕ → Over) (at_zero : Bool) (tested : Option ℕ) (lost round : Bool)
+      (low : Option ℕ) (want : Count) (c : Core)
       → Holds g f c
-      → gives_count f ahead parts at_zero tested lost want ≡ true
-      → Counted v ahead parts at_zero tested lost c
-      → Counted v want.ahead (part_of want) want.at_zero want.tested want.lost c
-  count-gives f g v ahead parts at_zero tested lost want c known is so =
+      → gives_count f ahead parts at_zero tested lost round low want ≡ true
+      → Counted v ahead parts at_zero tested lost round low c
+      → Counted v want.ahead (part_of want) want.at_zero want.tested want.lost want.round want.low c
+  count-gives f g v ahead parts at_zero tested lost round low want c known is so =
       let (at_ahead, is) = both (want.lost || (not lost && eqb ahead want.ahead)) _ is in
       let (all_parts, is) = both (gives_parts at_zero f parts 0 want.parts) _ is in
-      let (zeros, tests) = both (not want.at_zero || at_zero) _ is in
+      let (zeros, is) = both (not want.at_zero || at_zero) _ is in
+      let (tests, is) = both (gives_tested tested want.tested) _ is in
+      let (rounds, lows) = both (not want.round || (round && eqb ahead want.ahead)) _ is in
       record {
         below = so.below;
         whole = so.whole;
@@ -1121,6 +1411,8 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
         parts_are = λ r. let e : 0 + r ≡ r = omega in subst (λ q. IsPart v (part_of want r) (c.gpr q)) e (each 0 want.parts all_parts r);
         zero_is = λ is. so.zero_is (by_zero want.at_zero at_zero zeros is);
         test_is = by_test tested want.tested tests so.test_is;
+        round_is = λ is. by_round want.round rounds is;
+        low_is = by_low low want.low lows so.low_is;
       }
     where
       by_lost : (gone : Bool) → (gone || (not lost && eqb ahead want.ahead)) ≡ true → gone ≡ false → SetTo v want.ahead c.mem
@@ -1131,6 +1423,15 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
       by_zero : (want have : Bool) → (not want || have) ≡ true → want ≡ true → have ≡ true
       by_zero true _ is _ = is
       by_zero false _ _ never = grind_qf
+      by_round : (w : Bool) → (not w || (round && eqb ahead want.ahead)) ≡ true → w ≡ true → (v + want.ahead) % 8 ≡ 0
+      by_round true is _ =
+          let (at_round, at_ahead) = both round _ is in
+          subst (λ a. (v + a) % 8 ≡ 0) (is-eqb _ _ at_ahead) (so.round_is at_round)
+      by_round false _ never = grind_qf
+      by_low : (have want : Option ℕ) → gives_tested have want ≡ true → IsLow v have c.flags → IsLow v want c.flags
+      by_low _ none _ _ = tt
+      by_low (some a) (some b) is so = subst (λ k. IsLow v (some k) c.flags) (is-eqb a b is) so
+      by_low none (some _) never _ = grind_qf
       by_test : (have want : Option ℕ) → gives_tested have want ≡ true → IsTested v have c.flags → IsTested v want c.flags
       by_test _ none _ _ = tt
       by_test (some a) (some b) is so = subst (λ k. IsTested v (some k) c.flags) (is-eqb a b is) so
@@ -1146,12 +1447,19 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           (is_m ∙ nil ∙ (nought-whole scale).1 ∙ ap (λ m. m / factor scale) e, omega)
       at-nought anything _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       at-nought (parameter _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
+      at-nought (past _ _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       at-nought (short _ _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       at-nought (under _ _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       one-part : (b : Bound) (a : ℕ) (have want : Over) → Bounded g b a → gives_part at_zero b have want ≡ true → IsPart v have a → IsPart v want a
       one-part _ _ _ unclear _ _ _ = tt
       one-part b a unclear (over scale k) known is _ = at-nought b a scale k known is
       one-part b a (beneath _ _) (over scale k) known is _ = at-nought b a scale k known is
+      one-part b a the_limit (over scale k) known is _ = at-nought b a scale k known is
+      one-part _ _ the_limit the_limit _ _ so = so
+      one-part _ _ unclear the_limit _ never _ = grind_qf
+      one-part _ _ (over _ _) the_limit _ never _ = grind_qf
+      one-part _ _ (beneath _ _) the_limit _ never _ = grind_qf
+      one-part _ _ the_limit (beneath _ _) _ never _ = grind_qf
       one-part _ a (beneath scale k) (beneath scale' k') _ is so' =
           let (one, enough) = both (eqb (factor scale) (factor scale')) _ is in
           let enough = is-leb k' k enough in

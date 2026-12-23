@@ -1,0 +1,294 @@
+-- What the theorem asks can be met, for `append` as it was compiled, whatever the length of the message is.
+--
+-- The state is at 2^24. Its first 200 bytes are secret. Of those after them these are public: how many bytes it takes between stirs
+-- (four, from 200 on), how many it has taken since the last (four, from 204 on), and whether it was being read from (one, at 209).
+-- The message is at 2^25. All else from 2^24 on is secret, and so is the message.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Append use apart, certificate, lines, reach, rule, same_for_all, told
+from Timing.Ranged use Every, KeepsTo
+from Timing.Statement use Comparable, Elsewhere, Placed
+from Timing.Steady use listed
+from Timing.Watched use End, Event, Watched, goes_on, leaves, runs, watched
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.State use State
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from X86.Arith.Scalar use AluOp-apply, resultFlags
+unfoldable from X86.Base.Bits use bit
+unfoldable from X86.Std.BitVec use ofNat, toNat, ◌&&&◌
+unfoldable from Rattle.x64.specs.Values use alu_flags, alu_val
+unfoldable from RattleLemmas.Instructions use perform
+unfoldable from RattleLemmas.Memory use allowed, load_bytes, store_bytes, update
+from RattleLemmas.Memory use writable
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev state : ℕ
+state = 16777216
+
+abbrev message : ℕ
+message = 33554432
+
+abbrev low : ℕ
+low = 1048576
+
+abbrev is_told : ℕ → Bool
+is_told a = (leb (state + 200) a && ltb a (state + 208)) || eqb a (state + 209)
+
+abbrev memory : (places secrets : ℕ → ℕ) → ℕ → ℕ
+memory places secrets a = cond (is_told a) (places a) (cond (leb state a) (secrets a) 0)
+
+abbrev start : (length : ℕ) → (places secrets : ℕ → ℕ) → State
+start length places secrets = record {
+  core = record {
+    gpr = λ r. cond (eqb r 7) state (cond (eqb r 6) message (cond (eqb r 2) length (cond (eqb r 4) (low + certificate.main.layout.depth) 0)));
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = memory places secrets;
+    perm = λ _. writable;
+  };
+  pc = 4096 + certificate.main.start;
+}
+
+-- How many bytes it takes between stirs, how many it has taken, and whether it was being read from. Each is meant to be one byte.
+abbrev says : (rate taken reading : ℕ) → ℕ → ℕ
+says rate taken reading a =
+    cond (eqb a (state + 200)) rate (cond (eqb a (state + 204)) taken (cond (eqb a (state + 209)) reading 0))
+
+abbrev place : ℕ → Type 0
+place a = ((state + 200 ≤ a) × (a < state + 208)) ⊎ (a ≡ state + 209)
+
+placed : (length : ℕ) (places secrets : ℕ → ℕ) → Placed 4096 low place certificate.main.layout (start length places secrets)
+placed _ _ _ = record {
+  room = omega; code_room = omega; off_stack = above; frozen = λ never. absurd (no never); aligned = λ never. absurd (no never);
+}
+  where
+    no : false ≡ true → ⊥
+    no is = grind_qf
+    above : (a : ℕ) → place a → (a < low) ⊎ (low + certificate.main.layout.span ≤ a)
+    above a (inl (from, _)) = inr omega
+    above a (inr is) = inr omega
+
+outside : (places one other : ℕ → ℕ) (a : ℕ) → leb state a ≡ false → memory places one a ≡ memory places other a
+outside places one other a is = by_place (is_told a) (leb state a) is
+  where
+    by_place : (there secret_there : Bool) → secret_there ≡ false
+        → cond there (places a) (cond secret_there (one a) 0) ≡ cond there (places a) (cond secret_there (other a) 0)
+    by_place true _ _ = refl
+    by_place false false _ = refl
+    by_place false true never = grind_qf
+
+before : (a : ℕ) → a < state → leb state a ≡ false
+before _ below = grind_qf
+
+within : (places one other : ℕ → ℕ) (a : ℕ) → place a → memory places one a ≡ memory places other a
+within places one other a there = by_place (is_told a) (is a there)
+  where
+    is : (a : ℕ) → place a → is_told a ≡ true
+    is a (inl (above, below)) = grind_qf
+    is a (inr at) = grind_qf
+    by_place : (there : Bool) → there ≡ true
+        → cond there (places a) (cond (leb state a) (one a) 0) ≡ cond there (places a) (cond (leb state a) (other a) 0)
+    by_place true _ = refl
+    by_place false never = grind_qf
+
+-- Two calls for as many bytes, with the same said of the state, and any two states and messages.
+comparable : (length : ℕ) (places one other : ℕ → ℕ)
+    → Comparable 4096 low place certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments (start length places one) (start length places other)
+unfolding load_bytes
+comparable length places one other = record {
+  return_address = λ k below. outside places one other (low + certificate.main.layout.depth + k) (before _ omega);
+  returns_away = (omega, refl); starts = (refl, refl); public_parameters = λ _ _. refl;
+  public_arguments = λ _ never. grind_qf; stack = (refl, refl);
+  shared = λ a there. within places one other a there; permissions = refl;
+}
+
+small_registers : (length : ℕ) (places secrets : ℕ → ℕ) → length < 2 ^ 64 → (r : ℕ) → (start length places secrets).core.gpr r < 2 ^ 64
+small_registers length _ _ small r = by_four (eqb r 7) (eqb r 6) (eqb r 2) (eqb r 4)
+  where
+    by_four : (a b c d : Bool) → cond a state (cond b message (cond c length (cond d (low + certificate.main.layout.depth) 0))) < 2 ^ 64
+    by_four true _ _ _ = omega
+    by_four false true _ _ = omega
+    by_four false false true _ = small
+    by_four false false false true = omega
+    by_four false false false false = omega
+
+off_stack : (length : ℕ) (places secrets : ℕ → ℕ) → Every (Elsewhere 4096 low place certificate.main.layout) (start length places secrets).core.gpr reach
+off_stack _ _ _ = ((omega, λ a _ _. inr omega), tt)
+
+are_public : (length : ℕ) (places secrets : ℕ → ℕ) → Every place (start length places secrets).core.gpr told
+are_public _ _ _ = ((omega, λ a above below. inl (omega, omega)), ((omega, λ a above below. inr omega), tt))
+
+are_secret : (length : ℕ) (places secrets : ℕ → ℕ) → Every (λ a. ¬ place a) (start length places secrets).core.gpr apart
+are_secret _ _ _ = ((omega, λ a from to. is_not a from to), tt)
+  where
+    is_not : (a : ℕ) → 0 ≤ a → a < 200 → ¬ place (state + a)
+    is_not a _ to (inl (above, _)) = omega
+    is_not a _ to (inr at) = omega
+
+-- It has taken less than it takes between stirs, which is at most 200 bytes and a multiple of 8. How much it has taken doesn't have to
+-- be a multiple of 8, and nothing is asked of the length.
+keeps : (length rate taken reading : ℕ) (secrets : ℕ → ℕ) → taken < rate → rate ≤ 200 → rate % 8 ≡ 0
+    → KeepsTo (start length (says rate taken reading) secrets).core.gpr (start length (says rate taken reading) secrets).core.mem rule
+unfolding load_bytes
+keeps _ rate taken _ _ below most round = record {
+  below = omega; at_most = omega; whole = omega; limit_whole = omega; limit_round = λ _. omega; enough = tt;
+}
+
+-- Whatever the state and the message are, both runs look the same, for any length and any number of steps.
+pub theorem_applies : (length rate taken reading : ℕ) (one other : ℕ → ℕ) (steps : ℕ)
+    → length < 2 ^ 64
+    → taken < rate
+    → rate ≤ 200
+    → rate % 8 ≡ 0
+    → watched listed lines 4096 steps (start length (says rate taken reading) one)
+      ≡ watched listed lines 4096 steps (start length (says rate taken reading) other)
+theorem_applies length rate taken reading one other steps small below most round =
+    let places = says rate taken reading in
+    same_for_all 4096 low place (start length places one) (start length places other) omega
+      (small_registers length places one small) (placed length places one) (comparable length places one other)
+      (off_stack length places one) (are_public length places one) (are_secret length places one)
+      (keeps length rate taken reading one below most round) steps
+
+-- Whether the run executes the instruction at this address.
+abbrev comes_to : ℕ → List Event → Bool
+comes_to _ [] = false
+comes_to a (runs b ∷ rest) = eqb a b || comes_to a rest
+comes_to a (_ ∷ rest) = comes_to a rest
+
+-- Runs that return, by each part of the function. An empty message:
+nothing : ((watched listed lines 4096 60 (start 0 (says 136 5 0) λ a. a % 256)).end ≡ leaves)
+    × (comes_to (4096 + 15065) (watched listed lines 4096 60 (start 0 (says 136 5 0) λ a. a % 256)).events ≡ true)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+nothing = (refl, refl)
+
+-- Five bytes fill the state up, one at a time. It is stirred, and then takes a word.
+bytes_then_a_word : ((watched listed lines 4096 9000 (start 13 (says 136 131 0) λ a. a % 256)).end ≡ leaves)
+    × (comes_to (4096 + 14750) (watched listed lines 4096 9000 (start 13 (says 136 131 0) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15103) (watched listed lines 4096 9000 (start 13 (says 136 131 0) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15497) (watched listed lines 4096 9000 (start 13 (says 136 131 0) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15065) (watched listed lines 4096 9000 (start 13 (says 136 131 0) λ a. a % 256)).events ≡ true)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+bytes_then_a_word = (refl, refl, refl, refl, refl)
+
+-- A word fills the state up. It is stirred, and then takes a word and four bytes that are left.
+a_word_then_the_rest : ((watched listed lines 4096 9000 (start 20 (says 136 128 0) λ a. a % 256)).end ≡ leaves)
+    × (comes_to (4096 + 15570) (watched listed lines 4096 9000 (start 20 (says 136 128 0) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15497) (watched listed lines 4096 9000 (start 20 (says 136 128 0) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15290) (watched listed lines 4096 9000 (start 20 (says 136 128 0) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15065) (watched listed lines 4096 9000 (start 20 (says 136 128 0) λ a. a % 256)).events ≡ true)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+a_word_then_the_rest = (refl, refl, refl, refl, refl)
+
+-- The state was being read from, so it starts again from nothing.
+starts_again : ((watched listed lines 4096 200 (start 3 (says 136 50 1) λ a. a % 256)).end ≡ leaves)
+    × (comes_to (4096 + 14629) (watched listed lines 4096 200 (start 3 (says 136 50 1) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15290) (watched listed lines 4096 200 (start 3 (says 136 50 1) λ a. a % 256)).events ≡ true)
+    × (comes_to (4096 + 15065) (watched listed lines 4096 200 (start 3 (says 136 50 1) λ a. a % 256)).events ≡ true)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+starts_again = (refl, refl, refl, refl)
+
+-- ## Where the secrets go
+
+-- None of the three things that are asked of the two numbers can be left out: below, each is broken while the other two hold. All else that the theorem asks holds whatever is said of the state.
+pub all_else_holds : (length : ℕ) (places one other : ℕ → ℕ) → length < 2 ^ 64
+    → Placed 4096 low place certificate.main.layout (start length places one)
+      × (Comparable 4096 low place certificate.main.layout lines certificate.main.start certificate.main.parameters
+          certificate.main.arguments (start length places one) (start length places other)
+        × ((4096 + certificate.main.layout.size < 2 ^ 47) × (Every (Elsewhere 4096 low place certificate.main.layout) (start length places one).core.gpr reach
+          × (Every place (start length places one).core.gpr told
+            × (Every (λ a. ¬ place a) (start length places one).core.gpr apart × ((r : ℕ) → (start length places one).core.gpr r < 2 ^ 64))))))
+all_else_holds length places one other small =
+    (placed length places one,
+      (comparable length places one other,
+        (omega, (off_stack length places one, (are_public length places one, (are_secret length places one, small_registers length places one small))))))
+
+-- A message with this for one of its bytes, and 0 for the others.
+abbrev message_of : (at value : ℕ) → ℕ → ℕ
+message_of at value a = cond (eqb a (message + at)) value 0
+
+differ : leaves ≡ goes_on → ⊥
+differ never = grind_qf
+
+-- The number has to be below the limit. If the state is said to have taken 200 bytes, the first word goes over what is public, and whether the state is stirred shows
+-- what it was.
+too_much_is_no_number : (length : ℕ) (secrets : ℕ → ℕ) → ¬ KeepsTo (start length (says 136 200 0) secrets).core.gpr (start length (says 136 200 0) secrets).core.mem rule
+unfolding load_bytes
+too_much_is_no_number _ _ kept = let below = kept.below in grind_qf
+
+rest_holds_too_much : (length : ℕ) (secrets : ℕ → ℕ) → let m = (start length (says 136 200 0) secrets).core.mem in
+    (load_bytes m 4 (state + 200) ≤ 200) × (load_bytes m 4 (state + 200) % 8 ≡ 0)
+unfolding load_bytes
+rest_holds_too_much _ _ = (omega, refl)
+
+stirs_too_much : ((watched listed lines 4096 120 (start 8 (says 136 200 0) (message_of 0 88))).end ≡ goes_on)
+    × (comes_to (4096 + 15570) (watched listed lines 4096 120 (start 8 (says 136 200 0) (message_of 0 88))).events ≡ true)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+stirs_too_much = (refl, refl)
+
+returns_too_much : ((watched listed lines 4096 120 (start 8 (says 136 200 0) (message_of 0 0))).end ≡ leaves)
+    × (comes_to (4096 + 15570) (watched listed lines 4096 120 (start 8 (says 136 200 0) (message_of 0 0))).events ≡ false)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+returns_too_much = (refl, refl)
+
+pub message_shows_too_much : watched listed lines 4096 120 (start 8 (says 136 200 0) (message_of 0 0))
+    ≢ watched listed lines 4096 120 (start 8 (says 136 200 0) (message_of 0 88))
+message_shows_too_much same = differ (sym returns_too_much.0 ∙ ap (λ (w : Watched). w.end) same ∙ stirs_too_much.0)
+
+-- The limit has to be a multiple of 8. If the state is said to take 196 bytes between stirs, a word gets past that. The second word goes over what is
+-- public. Here the number is below its limit, which is at most 200, and only that one condition doesn't hold.
+uneven_is_no_limit : (length : ℕ) (secrets : ℕ → ℕ) → ¬ KeepsTo (start length (says 196 192 0) secrets).core.gpr (start length (says 196 192 0) secrets).core.mem rule
+unfolding load_bytes
+uneven_is_no_limit _ _ kept = let round = kept.limit_round refl in grind_qf
+
+rest_holds_uneven : (length : ℕ) (secrets : ℕ → ℕ) → let m = (start length (says 196 192 0) secrets).core.mem in
+    (load_bytes m 4 (state + 204) < load_bytes m 4 (state + 200)) × (load_bytes m 4 (state + 200) ≤ 200)
+unfolding load_bytes
+rest_holds_uneven _ _ = (omega, omega)
+
+stirs_uneven : ((watched listed lines 4096 160 (start 16 (says 196 192 0) (message_of 8 20))).end ≡ goes_on)
+    × (comes_to (4096 + 15570) (watched listed lines 4096 160 (start 16 (says 196 192 0) (message_of 8 20))).events ≡ true)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+stirs_uneven = (refl, refl)
+
+returns_uneven : ((watched listed lines 4096 160 (start 16 (says 196 192 0) (message_of 8 0))).end ≡ leaves)
+    × (comes_to (4096 + 15570) (watched listed lines 4096 160 (start 16 (says 196 192 0) (message_of 8 0))).events ≡ false)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+returns_uneven = (refl, refl)
+
+pub message_shows_uneven : watched listed lines 4096 160 (start 16 (says 196 192 0) (message_of 8 0))
+    ≢ watched listed lines 4096 160 (start 16 (says 196 192 0) (message_of 8 20))
+message_shows_uneven same = differ (sym returns_uneven.0 ∙ ap (λ (w : Watched). w.end) same ∙ stirs_uneven.0)
+
+-- The limit has to be at most 200. If the state is said to take 208 bytes between stirs, which is a multiple of 8, and to have taken
+-- 200, which is below that, the first word goes over what is public.
+too_wide_is_no_limit : (length : ℕ) (secrets : ℕ → ℕ) → ¬ KeepsTo (start length (says 208 200 0) secrets).core.gpr (start length (says 208 200 0) secrets).core.mem rule
+unfolding load_bytes
+too_wide_is_no_limit _ _ kept = let most = kept.at_most in grind_qf
+
+rest_holds_too_wide : (length : ℕ) (secrets : ℕ → ℕ) → let m = (start length (says 208 200 0) secrets).core.mem in
+    (load_bytes m 4 (state + 204) < load_bytes m 4 (state + 200)) × (load_bytes m 4 (state + 200) % 8 ≡ 0)
+unfolding load_bytes
+rest_holds_too_wide _ _ = (omega, refl)
+
+stirs_too_wide : ((watched listed lines 4096 120 (start 8 (says 208 200 0) (message_of 0 0))).end ≡ goes_on)
+    × (comes_to (4096 + 15570) (watched listed lines 4096 120 (start 8 (says 208 200 0) (message_of 0 0))).events ≡ true)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+stirs_too_wide = (refl, refl)
+
+returns_too_wide : ((watched listed lines 4096 120 (start 8 (says 208 200 0) (message_of 0 8))).end ≡ leaves)
+    × (comes_to (4096 + 15570) (watched listed lines 4096 120 (start 8 (says 208 200 0) (message_of 0 8))).events ≡ false)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+returns_too_wide = (refl, refl)
+
+pub message_shows_too_wide : watched listed lines 4096 120 (start 8 (says 208 200 0) (message_of 0 8))
+    ≢ watched listed lines 4096 120 (start 8 (says 208 200 0) (message_of 0 0))
+message_shows_too_wide same = differ (sym returns_too_wide.0 ∙ ap (λ (w : Watched). w.end) same ∙ stirs_too_wide.0)

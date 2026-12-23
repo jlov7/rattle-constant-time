@@ -1,7 +1,8 @@
 -- The same as frame.antt, for a certificate that also speaks of ranges: buffers whose length is passed, and what in memory is
 -- public. The data are also what it writes, what has to be public and what may not be (`reach`, `told`, `apart`), what is known
 -- of the registers and of what is saved on the stack (`facts`, `spills`), and, if a number in memory says where to write, what
--- it is kept below and how the code raises it (`rule`, `counts`).
+-- it is kept below and how the code raises it (`rule`, `counts`), and how much is left of what the function is given
+-- (`long`, `rests`).
 
 from Prim.Native.Nat use ℕ
 from Timing.Checker use Certificate, Left, Node, Part, check
@@ -22,9 +23,9 @@ from Rattle.x64.types use
     vector-Whole as Whole
 from RattleIntegers.Integer use negsuc, pos
 from Timing.Together use are_inside, listed-is-careful
-from Timing.Bounds use Bound, Facts, Test, against, anything, compared, exactly, parameter, short, under, untested
-from Timing.Ranged use Every, KeepsTo, Span, all_ranged, same-with-ranges
-from Timing.Counted use Count, Over, Rule, beneath, over, unclear
+from Timing.Bounds use Bound, Facts, Test, against, anything, compared, exactly, parameter, past, short, under, untested
+from Timing.Ranged use Every, KeepsTo, Span, Standing, all_ranged, gone, rest_is, same-with-ranges
+from Timing.Counted use Count, Over, Rule, beneath, over, the_limit, unclear
 from Timing.Spilled use Spill
 from Timing.Statement use Comparable, Placed
 from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
@@ -124,10 +125,20 @@ facts_are regs least test = record { regs = regs; least = least; test = test }
 abbrev spill : ℕ → Bound → Spill
 spill place what = record { place = place; what = what }
 
-abbrev count_is : ℕ → List Over → Bool → Option ℕ → Bool → Count
-count_is ahead parts at_zero tested lost = record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested; lost = lost }
+abbrev count_is : ℕ → List Over → Bool → Option ℕ → (lost round : Bool) → Option ℕ → Count
+count_is ahead parts at_zero tested lost round low =
+    record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested; lost = lost; round = round; low = low }
 
-pub ranged : all_ranged certificate rule reach told apart facts spills counts lines ≡ true
+abbrev left_is : List Bound → Test → List Spill → (few nought : Option ℕ) → Bool → Standing
+left_is regs test saved_there few nought begun = rest_is (record {
+  facts = record { regs = regs; least = []; test = test };
+  spills = saved_there;
+  few = few;
+  nought = nought;
+  begun = begun;
+})
+
+pub ranged : all_ranged certificate rule reach told apart facts spills counts long rests lines ≡ true
 unfolding meaning longer
 ranged = refl
 
@@ -146,8 +157,8 @@ pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
     → KeepsTo s.core.gpr s.core.mem rule
     → (steps : ℕ)
     → watched listed lines base steps s ≡ watched listed lines base steps t
-same_for_all = same-with-ranges listed lines certificate labels rule reach told apart facts spills counts listed-is-careful accepted
-      no_open_flag inside ranged
+same_for_all = same-with-ranges listed lines certificate labels rule reach told apart facts spills counts long rests listed-is-careful
+      accepted no_open_flag inside ranged
 
 -- On a processor with the features that Rattle asks for, and a program that has these bytes, with any fixed rights to memory:
 -- two calls go through the same instructions, whatever the secrets are, for as long as `exec` has a result.
@@ -176,6 +187,6 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
       × Begins (addresses seen.events) (went machine image readable writable goes_one)
       × Begins (addresses seen.events) (went machine image readable writable goes_other)
 on_the_processor machine image readable writable version base low Shared loaded room fits aligned shared one other same small off are_public are_secret keeps count goes_one goes_other =
-    real-calls-with-ranges machine image readable writable listed lines certificate labels text rule reach told apart facts spills counts
+    real-calls-with-ranges machine image readable writable listed lines certificate labels text rule reach told apart facts spills counts long rests
       listed-is-careful accepted no_open_flag inside real_lines as_compiled ranged version base low Shared loaded room fits aligned shared one other same small off are_public are_secret
       keeps count goes_one goes_other

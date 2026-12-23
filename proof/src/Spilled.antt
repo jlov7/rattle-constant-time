@@ -6,8 +6,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Bounds use
-    Bound, Bounded, Facts, Holds, Known-of, after_line, anything, bound, exactly, line-holds, parameter, set-holds, short,
-    under, untested
+    Bound, Bounded, Facts, Holds, Known-of, Tested, after_line, anything, bound, exactly, line-holds, parameter, past, set-holds, short, under, untested
 from Timing.Known use Ahead, Known, Layout, Marks, Value, assign, follow, frame, locate, value_of
 from Timing.Relation use both, found_value
 from Timing.Untouched use Misses, untouched
@@ -162,11 +161,12 @@ mod _ (place : ℕ) (c : Core) where
 
 mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   -- What is known of a number is known of its lower 64 bits.
-  cut-holds : (b : Bound) (a : ℕ) → Bounded first b a → Bounded first b (a % 2 ^ 64)
+  pub cut-holds : (b : Bound) (a : ℕ) → Bounded first b a → Bounded first b (a % 2 ^ 64)
   cut-holds anything _ _ = tt
   cut-holds (parameter e) a is = let top = small e in omega
   cut-holds (short e c) a is = let top = small e in omega
   cut-holds (under e c) a is = let top = small e in omega
+  cut-holds (past e c) a is = omega
   cut-holds (exactly n) a (is, fits) = (omega, fits)
 
   -- Eight bytes hold as much of a number as is known.
@@ -178,6 +178,8 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
       let top = small e in subst (Bounded first (short e c)) (sym (load_bytes-store_bytes m 8 a x omega)) is
   stored-holds (under e c) m a x is =
       let top = small e in subst (Bounded first (under e c)) (sym (load_bytes-store_bytes m 8 a x omega)) is
+  stored-holds (past e c) m a x is =
+      subst (Bounded first (past e c)) (sym (load_bytes-store_bytes m 8 a x omega)) is
   stored-holds (exactly n) m a x (is, fits) =
       subst (Bounded first (exactly n)) (sym (load_bytes-store_bytes m 8 a x omega)) (is, fits)
 
