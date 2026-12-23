@@ -8,7 +8,8 @@ from Timing.LabelCheck use Labels, flags_settled
 from Timing.LinesCheck use are_real
 from Timing.Ordinary use IsVersion3
 from Timing.Pointed use OffStack, Reach, all_pointed, reached_by, vouched-for
-from Timing.Ranged use Every, Span, all_ranged, vouched-in-ranges
+from Timing.Counted use Count, Rule
+from Timing.Ranged use Every, KeepsTo, Span, all_ranged, vouched-in-ranges
 from Timing.Spilled use Spill
 from Timing.Statement use Comparable, Elsewhere, Vouched
 from Timing.Text use Text, spelled
@@ -235,14 +236,15 @@ mod _ (machine : Host) (image : Image) (readable writable : ℕ → Bool) where
 
   -- The same, if all that the certificate claims is of ranges that the caller can speak for, as in `same-with-ranges`.
   pub real-calls-with-ranges : (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) (text : Text)
-      (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill))
+      (rule : Option Rule) (reach told apart : List Span) (facts : Tree Facts)
+      (spills : Tree (List Spill)) (counts : Tree Count)
       → Careful steady
       → check steady code it ≡ true
       → flags_settled labels code it ≡ true
       → are_inside it.main.layout code ≡ true
       → are_real it.main.layout.size code ≡ true
       → spelled text code ≡ true
-      → all_ranged it reach told apart facts spills code ≡ true
+      → all_ranged it rule reach told apart facts spills counts code ≡ true
       → IsVersion3 machine
       → (base low : ℕ) (Shared : ℕ → Type 0)
       → HasText image base text
@@ -258,17 +260,18 @@ mod _ (machine : Host) (image : Image) (readable writable : ℕ → Bool) where
       → Every (Elsewhere base low Shared it.main.layout) (state_of one).core.gpr reach
       → Every Shared (state_of one).core.gpr told
       → Every (λ a. ¬ Shared a) (state_of one).core.gpr apart
+      → KeepsTo (state_of one).core.gpr (state_of one).core.mem rule
       → (count : ℕ) {end_one end_other : Cpu Registers}
       → (goes_one : Steps count one end_one) (goes_other : Steps count other end_other)
       → let seen = watched steady code base count (state_of one) in
         (seen ≡ watched steady code base count (state_of other))
         × Begins (addresses seen.events) (went goes_one)
         × Begins (addresses seen.events) (went goes_other)
-  real-calls-with-ranges steady code it labels text reach told apart facts spills careful checked settled inside real spells ranged version
-        base low Shared loaded room fits aligned shared one other same small off opened beside count goes_one goes_other =
+  real-calls-with-ranges steady code it labels text rule reach told apart facts spills counts careful checked settled inside real spells ranged version
+        base low Shared loaded room fits aligned shared one other same small off opened beside keeps count goes_one goes_other =
       real-calls-look-the-same steady code it labels text careful checked settled inside real spells version base low Shared loaded room
         fits aligned shared one other same count
-        (vouched-in-ranges steady code it reach told apart facts spills checked ranged base low Shared (state_of one) (state_of other) small
+        (vouched-in-ranges steady code it rule reach told apart facts spills counts checked ranged base low Shared (state_of one) (state_of other) small
           (record {
             room = fits;
             code_room = omega room;
@@ -276,5 +279,5 @@ mod _ (machine : Host) (image : Image) (readable writable : ℕ → Bool) where
             frozen = λ holds a is. (shared a is).1 holds;
             aligned = aligned;
           })
-          same off opened beside count)
+          same off opened beside keeps count)
         goes_one goes_other

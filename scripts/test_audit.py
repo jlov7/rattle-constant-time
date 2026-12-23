@@ -77,6 +77,18 @@ RANGES_REFUSED = [
         rf"\1record {{ register = 6; from = 0; to = {2**64 - 8}; unit = 0; count = 0 }}, \2record {{ register = 6; from = 0; to = {2**64 - 8}; unit = 0; count = 0 }}, ",
     ),
     ("count with the stack pointer", r"(\nreach = \[ .*?count = )1", r"\g<1>4"),
+    (
+        "count with the stack pointer, and say that it is the same in both calls",
+        r"(?s)(parameters = \[ (?:\w+, ){4})secret(.*?\ntold = \[ )(.*?\napart = \[ )",
+        r"\1public\2record { register = 4; from = 8; to = 8; unit = 1; count = 4 }, "
+        r"\3record { register = 4; from = 16; to = 17; unit = 0; count = 0 }, ",
+    ),
+    (
+        "count with a pointer",
+        r"(?s)(\ntold = \[ )(.*?\napart = \[ )",
+        r"\1record { register = 7; from = 208; to = 208; unit = 1; count = 7 }, "
+        r"\2record { register = 7; from = 209; to = 210; unit = 0; count = 0 }, ",
+    ),
     ("say what is public by a register that may differ", r"(\ntold = \[ record \{ register = )7", r"\g<1>8"),
     ("count with a register that may differ", r"(\napart = \[ .*?count = )1", r"\g<1>8"),
     ("compute what is public", r"(\ntold = )(\[.*?\])\n", r"\1(λ x. x) \2\n"),
@@ -89,11 +101,42 @@ RANGES_REFUSED = [
 ]
 RANGES_OTHER = [
     ("fewer of the words are off the stack", r"(\nreach = \[ .*?unit = )8", r"\g<1>4"),
-    ("another register counts them", r"(\nreach = \[ .*?count = )1", r"\g<1>7"),
+    ("another register counts them", r"(\nreach = \[ .*?count = )1", r"\g<1>14"),
     ("nothing has to be public", r"\ntold = .*\n", r"\ntold = []\n"),
     ("more has to be public", r"(\ntold = .*?to = )208", r"\g<1>216"),
     ("secrets may go over public bytes", r"\napart = .*\n", r"\napart = []\n"),
     ("fewer bytes are kept from being public", r"(\napart = .*?to = )200", r"\g<1>192"),
+    (
+        "there is a rule",
+        r"\nrule = none\n",
+        r"\nrule = some (record { register = 7; place = 204; limit = some 200; step = Scale.X8; most = 200 })\n",
+    ),
+]
+# This is one that a caller can meet for a function that only reads the buffer.
+MESSAGE = "ask that the buffer is public and not"
+# These are for a certificate with a rule about a number in memory.
+RULE = r"(?s)(\nrule = .*?"
+RULE_REFUSED = [
+    ("find the number by a register that there isn't", RULE + r"register = )\d+", r"\g<1>16"),
+    ("find the number by a register that may differ", RULE + r"register = )\d+", r"\g<1>8"),
+    ("ask for a number below 0", RULE + r"most = )\d+", r"\g<1>0"),
+    ("ask for a limit below the step", RULE + r"step = Scale\.X)\d; most = \d+", r"\g<1>8; most = 4"),
+    ("ask for more than four bytes can hold", RULE + r"most = )\d+", rf"\g<1>{2**32}"),
+    ("find the number where nothing is public", RULE + r"place = )\d+", r"\g<1>196"),
+    ("let the number be its own limit", RULE + r"place = )(\d+); limit = (?:none|some \d+)", r"\g<1>\2; limit = some \2"),
+    ("raise it by a step that there isn't", RULE + r"step = Scale\.X)\d", r"\g<1>3"),
+    ("leave out the rule", r"abbrev pub rule : .*\nrule = .*\n", r""),
+    ("say the rule twice", r"(abbrev pub rule : .*\n)(rule = .*\n)", r"\1\2\1\2"),
+    ("compute the rule", r"(\nrule = )(.*)\n", r"\1(λ x. x) (\2)\n"),
+    ("hide the rule from the statement", r"    → KeepsTo .*\n", r""),
+    ("bind a name in what is known of the number", r"\ncounts = ", r"\ncounts = let unclear : Over = over Scale.X1 0 in "),
+    ("give `unclear` another meaning", r"(\ncounts = .*(?:\n .*)*)", r"\1\n  where\n    unclear : Over\n    unclear = over Scale.X1 0"),
+]
+RULE_OTHER = [
+    ("a higher limit", RULE + r"most = )200", r"\g<1>208"),
+    ("another step", RULE + r"step = Scale\.X)\d", r"\g<1>2"),
+    ("no rule", r"\nrule = .*\n", r"\nrule = none\n"),
+    ("secrets may go over public bytes", r"\napart = .*\n", r"\napart = []\n"),
 ]
 
 
@@ -103,11 +146,17 @@ def main() -> None:
         library = audit.functions((audit.ROOT / audit.PROGRAMS[name]).read_bytes())
         certificate = (audit.ROOT / f"proof/src/{name}.antt").read_text()
         refused, other = (TREE_REFUSED, TREE_OTHER) if expected.told is None else (RANGES_REFUSED, RANGES_OTHER)
+        if expected.rule:
+            # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
+            fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]
+            refused, other = RULE_REFUSED + fits, RULE_OTHER
         # Without this, an audit that refuses everything would pass.
         if audit.audit(certificate, library)[0] != expected:
             sys.exit(f"test_audit: {name} doesn't claim what it should")
         for changes, is_refused in ((REFUSED + refused, True), (OTHER_CLAIMS + other, False)):
             for what, pattern, new in changes:
+                if "exits" in pattern and not expected.exits:
+                    continue
                 changed, count = re.subn(pattern, new, certificate, count=1)
                 if not count or changed == certificate:
                     sys.exit(f"test_audit: couldn't {what} in {name}")

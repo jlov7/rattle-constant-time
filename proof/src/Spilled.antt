@@ -127,7 +127,7 @@ either true _ _ = inl refl
 either false _ is = inr is
 
 mod _ (place : ℕ) (c : Core) where
-  join : (one other : List Event) → Misses place one → Misses place other → Misses place (one ++ other)
+  pub join : (one other : List Event) → Misses place one → Misses place other → Misses place (one ++ other)
   join [] _ _ more = more
   join (writes _ _ ∷ rest) other (this, left) more = (this, join rest other left more)
   join (runs _ ∷ rest) other left more = join rest other left more
@@ -148,7 +148,7 @@ mod _ (place : ℕ) (c : Core) where
   reading-misses (whole _ _ ∷ rest) = reading-misses rest
   reading-misses (address_of _ ∷ rest) = reading-misses rest
 
-  row-misses : (steady flags : Bool) (row : Micro) → Misses place (writing c row.writes) → Misses place (row_shows c steady flags row)
+  pub row-misses : (steady flags : Bool) (row : Micro) → Misses place (writing c row.writes) → Misses place (row_shows c steady flags row)
   row-misses steady flags row is =
       join (reading c row.reads) _ (reading-misses row.reads) (join (writing c row.writes) _ is (by_steady steady))
     where
@@ -156,7 +156,7 @@ mod _ (place : ℕ) (c : Core) where
       by_steady true = tt
       by_steady false = tt
 
-  hints-miss : (op : Op) → Misses place (hints c op)
+  pub hints-miss : (op : Op) → Misses place (hints c op)
   hints-miss (Op.Prefetch _) = tt
   hints-miss _ = tt
 

@@ -130,7 +130,7 @@ pub theorem_applies : (words : ℕ) (places one other : ℕ → ℕ) (steps : �
 theorem_applies words places one other steps small =
     same_for_all 4096 low place (start out words places one) (start out words places other) omega
       (small_registers out words places one omega small) (placed out words places one) (comparable out words places one other)
-      (off_stack out words places one omega omega small) (are_public out words places one) (are_secret words places one small) steps
+      (off_stack out words places one omega omega small) (are_public out words places one) (are_secret words places one small) tt steps
 
 -- Whether the run executes the instruction at this address.
 abbrev comes_to : ℕ → List Event → Bool

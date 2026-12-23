@@ -35,6 +35,16 @@ class Range(NamedTuple):
     count: str = ""
 
 
+class Rule(NamedTuple):
+    """What a number of four bytes in memory has to keep to when the function is called: it is below a limit, and both are
+    multiples of `step`. Both are at a fixed distance from where a register points. Without a `limit`, that is `most`."""
+    register: str
+    place: int
+    limit: int | None
+    step: int
+    most: int
+
+
 class Claim(NamedTuple):
     entry: str
     # Registers that the theorem takes to be the same in both calls. r14 and r15 are Rattle's own.
@@ -53,6 +63,7 @@ class Claim(NamedTuple):
     # What in memory has to be public, and what may not be, as secrets are stored there. None if the certificate doesn't say.
     told: tuple[Range, ...] | None = None
     apart: tuple[Range, ...] | None = None
+    rule: Rule | None = None
 
 
 RESULT = (Range("rdi", 0, 32),)
@@ -70,9 +81,37 @@ CLAIMS = {
         told=(Range("rdi", 200, 208),),
         apart=(WORDS_OUT, Range("rdi", 0, 200)),
     ),
+    "AppendLanes": Claim(
+        "sha3::sponge::impl-KeccakState::append_lanes",
+        ("rcx", "rsi", "rdi", "r14", "r15"),
+        296,
+        8,
+        (Range("rdi", 0, 208),),
+        ("_overflow",),
+        told=(Range("rdi", 200, 208),),
+        apart=(Range("rdi", 0, 200),),
+        rule=Rule("rdi", 204, 200, 8, 200),
+    ),
+    "AppendByte": Claim(
+        "sha3::sponge::append_byte",
+        ("rsi", "rdi", "r14", "r15"),
+        0,
+        8,
+        (Range("rsi", 0, 4), Range("rdi", 0, 200)),
+        (),
+        told=(Range("rsi", 0, 4),),
+        apart=(Range("rdi", 0, 200),),
+        rule=Rule("rsi", 0, None, 1, 200),
+    ),
 }
 # The compiled program that each is about.
-PROGRAMS = {"X25519": "x25519/library.elf", "PublicKey": "x25519/library.elf", "ExtractLanes": "sha3/library.elf"}
+PROGRAMS = {
+    "X25519": "x25519/library.elf",
+    "PublicKey": "x25519/library.elf",
+    "ExtractLanes": "sha3/library.elf",
+    "AppendLanes": "sha3/library.elf",
+    "AppendByte": "sha3/library.elf",
+}
 # The part that the theorem is about, in full.
 PART = re.compile(
     r"  layout = record \{ depth = (\d+); span = (\d+); size = (\d+); frozen = (true|false); aligned = (true|false) \};\n"
@@ -84,7 +123,7 @@ PART = re.compile(
 # The definitions that differ from one certificate to another. The rest of the file is the frame.
 DATA = re.compile(
     r"^abbrev (?:pub )?(lines : Code|text : Text|labels : Labels|reach : Reach|certificate : Certificate|part\d* : Part"
-    r"|(?:reach|told|apart) : List Span|facts : Tree Facts|spills : Tree \(List Spill\)"
+    r"|(?:reach|told|apart) : List Span|facts : Tree Facts|spills : Tree \(List Spill\)|rule : Option Rule|counts : Tree Count"
     r"|nodes\d* : Tree Node|s\d+ : List (?:Value|Slot|Bool))\n(\w+) = .*\n(?:[ }].*\n)*",
     re.M,
 )
@@ -96,6 +135,7 @@ WORDS = re.compile(
     r"|layout|depth|span|size|frozen|aligned|start|parameters|arguments|entry|left|registers|vectors|highs"
     r"|main|others|exits|register|from|to"
     r"|unit|count|told_public|off_apart|facts_are|spill|anything|parameter|short|under|exactly|untested|compared|against"
+    r"|told_and_off|place|limit|step|most|count_is|over|unclear"
 )
 # What is claimed of the whole: which part is the first, and where the watch may end.
 WHOLE = re.compile(r"  main = part;\n  others = ([^;]*);\n  exits = ([^;]*);\n")
@@ -200,6 +240,17 @@ def read_ranges(text: str) -> tuple[Range, ...]:
     return tuple(found)
 
 
+def read_rule(text: str) -> Rule | None:
+    """What a number in memory has to keep to, if anything."""
+    if text == "none":
+        return None
+    item = r"some \(record \{ register = (\d+); place = (\d+); limit = (?:none|some (\d+)); step = Scale\.X([1248]); most = (\d+) \}\)"
+    found = re.fullmatch(item, text)
+    if not found or int(found[1]) >= len(REGISTERS):
+        sys.exit("audit: the rule about a number in memory can't be read")
+    return Rule(REGISTERS[int(found[1])], int(found[2]), int(found[3]) if found[3] else None, int(found[4]), int(found[5]))
+
+
 def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
     """Stops at the first thing that is wrong. Gives the claim, and the functions in the certificate: address to length."""
     certificate = without_comments(certificate)
@@ -260,6 +311,7 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
         tilt=depth % 64 if part[5] == "true" else None,
         told=told,
         apart=apart,
+        rule=read_rule(one(r"^rule = (.*?)\n\n", certificate)) if ranges else None,
     )
     can_be_met(claim)
     return claim, covered
@@ -276,12 +328,28 @@ def can_be_met(claim: Claim) -> None:
             sys.exit("audit: a range goes by a register that may differ between the calls")
         if r.end + r.unit > 2**47:
             sys.exit("audit: a range goes further than the memory of a program")
+    pointers = {"rsp", *(r.register for r in (*claim.writes, *told, *apart)), *([claim.rule.register] if claim.rule else [])}
+    if any(r.count in pointers for r in (*claim.writes, *told, *apart)):
+        sys.exit("audit: a range is as long as an address says, which is more than a caller can meet")
     if any(r.register == "rsp" and r.start < claim.above for r in (*claim.writes, *told)):
         sys.exit("audit: no caller can meet this: bytes of the function's own part of the stack have to be off it")
     # Ranges whose length depends on a register are compared as if it held 1, as a claim about calls of length 0 alone is of
     # no use. An overlap that starts further on only limits the length, and `describe` says that they may not overlap.
     if any(a.register == b.register and a.start < b.end + b.unit and b.start < a.end + a.unit for a in told for b in apart):
         sys.exit("audit: some bytes have to be public, and may not be: at best a call of length 0 meets this")
+    if not claim.rule:
+        return
+    # The number and its limit are public, and don't overlap. So 0 keeps to the rule, with `most` or the step for the limit.
+    register, place, limit, step, most = claim.rule
+    places = [place] if limit is None else [place, limit]
+    if register not in claim.public:
+        sys.exit("audit: a number in memory is found by a register that may differ between the calls")
+    if not all(any(r.register == register and r.start <= at and at + 4 <= r.end for r in told) for at in places):
+        sys.exit("audit: a number in memory that has to keep to a rule isn't said to be public")
+    if limit is not None and abs(place - limit) < 4:
+        sys.exit("audit: a number in memory and its limit overlap")
+    if not step <= most < 2**32 or (limit is None and most % step):
+        sys.exit("audit: no number can keep to the rule about a number in memory")
 
 
 def in_words(ranges: tuple[Range, ...]) -> str:
@@ -311,6 +379,15 @@ def describe(claim: Claim, covered: dict[int, int]) -> str:
         lines.insert(4, f"  in memory, has to be public, and off its own part of the stack: {in_words(claim.told)}")
         lines.insert(5, f"  may not be public, as secrets are stored there: {in_words(claim.apart)}")
         lines.insert(6, "    (so a call where these overlap isn't covered, and that can limit how long they may be)")
+    if claim.rule:
+        register, place, limit, step, most = claim.rule
+        number = f"  when it is called, the number in the 4 bytes at {register} + {place} has to be below"
+        if limit is None:
+            lines.insert(7, f"{number} {most}")
+        else:
+            lines.insert(7, f"{number} the one at {register} + {limit}, and that at most {most}")
+        if step > 1:
+            lines.insert(8, f"    ({'it has' if limit is None else 'both have'} to be a multiple of {step})")
     lines.append("  and as always: its part of the stack and these ranges lie within memory, and the program below 2^47")
     if claim.tilt is not None:
         lines.append(f"  only for calls where the stack pointer leaves {claim.tilt} when divided by 64")

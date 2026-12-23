@@ -549,7 +549,7 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   AsTold (compared r x) w c = Went w (c.gpr r % 2 ^ 64) (c.gpr x % 2 ^ 64)
   AsTold (against r n) w c = Went w (c.gpr r % 2 ^ 64) n
 
-  gone : (place : ℕ) (c : Core) (s : State) → goto place c ≡ some s → (s.core ≡ c) × ((s.pc ≡ place) × (place < 2 ^ 47))
+  pub gone : (place : ℕ) (c : Core) (s : State) → goto place c ≡ some s → (s.core ≡ c) × ((s.pc ≡ place) × (place < 2 ^ 47))
   gone place c s is = by_low (ltb place (2 ^ 47)) refl is
     where
       by_low : (may : Bool) → ltb place (2 ^ 47) ≡ may → only_if may (at place c) ≡ some s → (s.core ≡ c) × ((s.pc ≡ place) × (place < 2 ^ 47))
@@ -595,7 +595,7 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
 
   -- ## What a line leaves
 
-  goes-off : (next : ℕ) (d : ℤ) → leaves_line d ≡ true → next < 2 ^ 47 → displace next d ≢ next
+  pub goes-off : (next : ℕ) (d : ℤ) → leaves_line d ≡ true → next < 2 ^ 47 → displace next d ≢ next
   goes-off next (pos n) off low is =
       let (some_way, short_way) = both (ltb 0 n) _ off in
       let some_way = is-ltb 0 n some_way in

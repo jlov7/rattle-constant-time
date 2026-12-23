@@ -1,8 +1,13 @@
 pub mod Addresses
 pub mod Alongside
+pub mod AppendByte
+pub mod AppendByteExample
+pub mod AppendLanes
+pub mod AppendLanesExample
 pub mod Bounds
 pub mod Calls
 pub mod Checker
+pub mod Counted
 pub mod Discharge
 pub mod Example
 pub mod ExampleCode
