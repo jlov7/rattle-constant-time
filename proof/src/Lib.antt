@@ -15,11 +15,15 @@ pub mod Calls
 pub mod Checker
 pub mod Counted
 pub mod Discharge
+pub mod Exact
 pub mod Example
 pub mod ExampleCode
 pub mod ExtractLanes
 pub mod ExtractLanesExample
 pub mod Given
+pub mod Hash
+pub mod HashExample
+pub mod Inside
 pub mod Known
 pub mod LabelCheck
 pub mod LabelsHold

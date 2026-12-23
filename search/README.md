@@ -25,7 +25,7 @@ The tool works out the least that has to be the same in both calls, by its rules
 
 - **taken to be the same in both calls**: is each of these public? For a pointer, this is about the address, not what is stored there.
 - **has to be off that part**: these bytes, counted from where a pointer points, must not be on the function's own part of the stack. That is up to the caller.
-- **in memory, has to be public, and off its own part of the stack** and **may not be public, as secrets are stored there**: only a certificate with ranges has these, such as those for SHA-3. The first bytes must not depend on a secret, and the second must not overlap anything that you count as public.
+- **in memory, has to be public, and off its own part of the stack** and **may not be public, as secrets are stored there**: only the certificates for SHA-3 have these, which this tool does not write. The first bytes must not depend on a secret, and the second must not overlap anything that you count as public.
 - **when it is called, the number in the 4 bytes at** ...: only some of those with ranges have this. The caller has to see to it. The theorem says nothing about calls where it doesn't hold.
 - **the watch ends**: the theorem says nothing about what happens after these places. `_overflow` is where Rattle's own check of the stack leads when there is no room left.
 
@@ -35,7 +35,7 @@ Parameters come in `rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`, and then on the st
 
 That doesn't show that the function leaks. The tool says what stood in the way:
 
-- **The timing may depend on what is read from memory**, such as a length in a struct or on the heap. That can be harmless, but the certificates that this tool writes have no way to say that such a value is public. This is the most common reason, and it rules out most code that uses the heap. The certificates for SHA-3 can say it, but they came from a newer version of the tool that isn't here yet.
+- **The timing may depend on what is read from memory**, such as a length in a struct or on the heap. That can be harmless, but the certificates that this tool writes have no way to say that such a value is public. This is the most common reason, and it rules out most code that uses the heap. The certificates for the steps of SHA-3 can say it, but they came from a newer version of the tool that isn't here yet.
 - **It writes through a pointer that isn't a parameter**, or at an index. The theorem needs to know where writes land. The same goes for a write to an array on the stack at an index.
 - **It loses track of the stack pointer**, usually because the function sets it from another register.
 - **It calls itself**, directly or through others.

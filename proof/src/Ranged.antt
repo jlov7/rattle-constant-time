@@ -73,13 +73,13 @@ Every P first (s ∷ rest) =
 -- ## The check
 
 -- Nothing is claimed of the line but where it stores, and that what it loads is public.
-abbrev only_memory : Marks → Bool
+abbrev pub only_memory : Marks → Bool
 only_memory marks = not marks.released && (not marks.never && not (is_some marks.jumps))
 
-abbrev only : Option Stretch → (guarded constant : Bool) → Marks
+abbrev pub only : Option Stretch → (guarded constant : Bool) → Marks
 only stray guarded constant = record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none }
 
-only-that : (marks : Marks) → only_memory marks ≡ true → marks ≡ only marks.stray marks.guarded marks.constant
+pub only-that : (marks : Marks) → only_memory marks ≡ true → marks ≡ only marks.stray marks.guarded marks.constant
 only-that marks is = by_parts marks.released marks.never marks.jumps is
   where
     by_parts : (released no_run : Bool) (jumps : Option (List ℕ))
@@ -239,6 +239,14 @@ begins_so none _ _ = true
 begins_so (some e) span (rest_is st) = begins span e st
 begins_so (some _) _ gone = false
 
+-- A store that is off the function's part of the stack misses each place there.
+abbrev pub off_all : (Mem → (size : ℕ) → Bool) → Mem → (size place : ℕ) → Bool
+off_all elsewhere m size _ = elsewhere m size
+
+-- Bytes of the function's part of the stack are none that the caller knows of.
+abbrev pub in_span : (span k size : ℕ) → Bool
+in_span span k size = leb (k + size) span
+
 mod _ (layout : Layout) (rule : Option Rule) (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill)) (counts : Tree Count)
     (long : Option ℕ) (rests : Tree Standing) where
   -- What is said of the number at the next node follows. After a store that may be over it, nothing is said of what is in memory.
@@ -246,7 +254,7 @@ mod _ (layout : Layout) (rule : Option Rule) (reach told apart : List Span) (fac
   goes_so it known f after n st line to want =
       gives_count after (ahead_after it layout known f n line.inst line.next to) (part_after it layout known (few_from long st) f n line.inst line.next to)
         (zero_after it layout known f n line.inst line.next to) (test_after it f n line.inst)
-        (lost_after it layout known (spares rule it n apart f) f n line.inst) (round_after it f n line.inst line.next to) (low_after it n line.inst) want
+        (lost_after it layout known (spares rule it n apart f) (in_span layout.span) f n line.inst) (round_after it f n line.inst line.next to) (low_after it n line.inst) want
 
   abbrev pub leads_count : Option Rule → Known → Facts → (after : Facts) → Count → Standing → Line → (to : ℕ) → (want : Count) → Bool
   leads_count none _ _ _ _ _ _ _ _ = true
@@ -258,8 +266,8 @@ mod _ (layout : Layout) (rule : Option Rule) (reach told apart : List Span) (fac
   abbrev pub leads_left : Option ℕ → Known → Facts → Count → Standing → Line → (to : ℕ) → (want : Standing) → Bool
   leads_left none _ _ _ _ _ _ _ = true
   leads_left (some _) known f n (rest_is st) line to (rest_is want) =
-      leads_rest layout.span (after_facts (in_some rule n reach f) layout known st.facts st.spills line.inst line.next to)
-        (after_spills (in_some rule n reach f) layout known st.facts st.spills line.inst) st line.inst line.next to want
+      leads_rest layout.span (after_facts (off_all (in_some rule n reach f)) layout known st.facts st.spills line.inst line.next to)
+        (after_spills (off_all (in_some rule n reach f)) layout known st.facts st.spills line.inst) st line.inst line.next to want
   leads_left (some _) _ _ _ _ _ _ _ = false
 
   -- What is said at each node that the line leads to is so there.
@@ -267,9 +275,9 @@ mod _ (layout : Layout) (rule : Option Rule) (reach told apart : List Span) (fac
   is_so_at _ _ _ _ _ _ _ none = true
   is_so_at node f l n st line name (some to) =
       cannot long st line to.at
-      || (gives (after_facts (in_some rule n reach f) layout node.known f l line.inst line.next to.at) (facts_at facts name)
-        && (gives_spills layout.span f.least (after_spills (in_some rule n reach f) layout node.known f l line.inst) (spills_at spills name)
-          && (leads_count rule node.known f (after_facts (in_some rule n reach f) layout node.known f l line.inst line.next to.at) n st line to.at (count_at counts name)
+      || (gives (after_facts (off_all (in_some rule n reach f)) layout node.known f l line.inst line.next to.at) (facts_at facts name)
+        && (gives_spills layout.span f.least (after_spills (off_all (in_some rule n reach f)) layout node.known f l line.inst) (spills_at spills name)
+          && (leads_count rule node.known f (after_facts (off_all (in_some rule n reach f)) layout node.known f l line.inst line.next to.at) n st line to.at (count_at counts name)
             && leads_left long node.known f n st line to.at (rest_at rests name))))
 
   abbrev pub leads_well : Tree Node → Node → Facts → List Spill → Count → Standing → Line → (ahead : List ℕ) → Bool
@@ -327,17 +335,17 @@ all_ranged it rule reach told apart facts spills counts long rests lines =
 
 -- ## What follows from what
 
-same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+pub same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
 same-key _ _ is = grind_qf
 
-is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+pub is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
 is-leb _ _ is = grind_qf
 
-is-eqb : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+pub is-eqb : (a b : ℕ) → eqb a b ≡ true → a ≡ b
 is-eqb _ _ is = grind_qf
 
 -- One of two, by a test.
-by-test : {A : Type 0} (P : A → Type 0) (test : Bool) (a b : A) → (test ≡ true → P a) → (test ≡ false → P b) → P (cond test a b)
+pub by-test : {A : Type 0} (P : A → Type 0) (test : Bool) (a b : A) → (test ≡ true → P a) → (test ≡ false → P b) → P (cond test a b)
 by-test _ true _ _ on _ = on refl
 by-test _ false _ _ _ off = off refl
 
@@ -357,7 +365,7 @@ mod _ (first : ℕ → ℕ) where
 
   -- ## An access that is among the bytes of a span
 
-  among : (P : ℕ → Type 0) (spans : List Span) (f : Facts) (c : Core) (m : Mem) (size : ℕ)
+  pub among : (P : ℕ → Type 0) (spans : List Span) (f : Facts) (c : Core) (m : Mem) (size : ℕ)
       → Every P first spans
       → Holds first f c
       → in_one spans f m size ≡ true
@@ -433,7 +441,7 @@ mod _ (first : ℕ → ℕ) where
   -- The same, with an index that is known by the number.
   mod _ (rule : Rule) (top : ℕ) (at_most : top ≤ rule.most) (n : Count) (v : ℕ) (c : Core)
       (tally : Counted rule first top v n.ahead (part_of n) n.at_zero n.tested n.lost n.round n.low c) where
-    among-counted : (P : ℕ → Type 0) (spans : List Span) (f : Facts) (m : Mem) (size : ℕ)
+    pub among-counted : (P : ℕ → Type 0) (spans : List Span) (f : Facts) (m : Mem) (size : ℕ)
         → Every P first spans
         → Holds first f c
         → in_count (some rule) n spans f m size ≡ true
@@ -633,7 +641,7 @@ mod _ (first : ℕ → ℕ) where
 
 -- ## What a line claims
 
-never : false ≡ true → ⊥
+pub never : false ≡ true → ⊥
 never is = grind_qf
 
 abbrev IfThere : (Mem → (size : ℕ) → Bool) → (P : ℕ → Type 0) → Core → Type 0
@@ -704,9 +712,14 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (reach told a
   as-ranged (Inst.Push _) _ _ _ = tt
   as-ranged (Inst.Pop _) _ _ _ = tt
 
+-- What is off the whole of that part misses each place in it.
+misses-place : (low span place a : ℕ) → place + 8 ≤ span → (a < low) ⊎ (low + span ≤ a) → (a < low + place) ⊎ (low + place + 8 ≤ a)
+misses-place low span place a fits (inl before) = inl omega
+misses-place low span place a fits (inr behind) = inr omega
+
 -- ## Along the run
 
-no-call : (calls : Option ℕ) → not (is_some calls) ≡ true → calls ≡ none
+pub no-call : (calls : Option ℕ) → not (is_some calls) ≡ true → calls ≡ none
 no-call none _ = refl
 no-call (some _) never = grind_qf
 
@@ -827,6 +840,10 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
           (both (rule_holds rule told (count_at counts it.main.entry)) _
             (both (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)) _ (both (gives at_first (facts_at facts it.main.entry)) _ ranged).1).1).0
 
+      within-span : (k size a : ℕ) → leb (k + size) it.main.layout.span ≡ true → Elsewhere base low Shared it.main.layout a → (a < low + k) ⊎ (low + k + size ≤ a)
+      within-span k size a fits (inl before) = inl omega
+      within-span k size a fits (inr behind) = let fits = is-leb _ _ fits in inr omega
+
       -- The number still keeps to its rule after a line, or is known by one that does.
       count-on : (its : Option Rule) → KeepsTo first m₀ its → rule_holds its told (count_at counts it.main.entry) ≡ true
           → (known : Known) (f : Facts) (n : Count) (st : Standing) (line : Line) (to : ℕ) (want : Count) (c : Core) (s' : State) (marks : Marks) (there : List Ahead)
@@ -874,7 +891,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
               let (v', tally') =
                 line-counts its first (limit_of its first m₀ its.limit) keeps.at_most keeps.limit_whole keeps.limit_round sound (word_low, λ place at_place. (limit_is place at_place).1)
                   f n v c is_known tally (base + line.next) s' (few_from long st) (few-so long st c is_left) it.main.layout low steady marks known room at_frame at_top line.inst base line.next to refl there
-              follows ran at_to (OfCount first m₀ its) (λ a here. off_stack a (are-shared a here)) (spares rule its n apart f) spared of-word of-limit in
+              follows ran at_to (OfCount first m₀ its) (in_span it.main.layout.span) (λ k size fits a here. within-span k size a fits (off_stack a (are-shared a here))) (spares rule its n apart f) spared of-word of-limit in
               (v',
                 count-gives its first (limit_of its first m₀ its.limit) after first v' _ _ _ _ _ _ _ want s'.core after_known gives_so tally'))
             gives_so
@@ -901,10 +918,10 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
       rest-on (some e) (rest_is st) (rest_is want) known f n line to c s' marks there follows ran at_to room at_frame at_top elsewhere now is =
           let numbers_small = numbers-small (first e) (small e) now.taken now.kept.fits in
           let facts_now =
-            facts-hold (numbers (first e) now.taken) numbers_small it.main.layout low (in_some rule n reach f) steady marks known c room at_frame at_top elsewhere
+            facts-hold (numbers (first e) now.taken) numbers_small it.main.layout low (off_all (in_some rule n reach f)) steady marks known c room at_frame at_top (λ m size place fits is offset inside. misses-place low it.main.layout.span place _ fits (elsewhere m size is offset inside))
               st.facts st.spills now.kept.facts now.kept.spills line.next (base + line.next) there s' line.inst base line.next to refl ran at_to in
           let spills_now =
-            spills-hold (numbers (first e) now.taken) numbers_small it.main.layout low (in_some rule n reach f) steady marks known c room at_frame at_top elsewhere
+            spills-hold (numbers (first e) now.taken) numbers_small it.main.layout low (off_all (in_some rule n reach f)) steady marks known c room at_frame at_top (λ m size place fits is offset inside. misses-place low it.main.layout.span place _ fits (elsewhere m size is offset inside))
               st.facts st.spills now.kept.facts now.kept.spills line.next (base + line.next) there s' line.inst follows ran in
           rest-step (first e) (small e) it.main.layout low st now.taken c now.kept line.inst base line.next to s' ran at_to _ _ facts_now spills_now want is
 
@@ -958,9 +975,9 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
               (subst (λ (p : Part). look_up p.nodes name ≡ some meet'.node) (sym (first-part at.part meet'.part meet.promised.0 meet'.is_part)) meet'.is_there)
               (each-so meet.node.ahead is_one well) in
           let so = may-go long st s.core is_left line meet'.node.at s' ran meet'.places.0 _ so in
-          let (facts_so, more_so) = both (gives (after_facts (in_some rule n reach f) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) (facts_at facts name)) _ so in
-          let (spills_so, count_so) = both (gives_spills it.main.layout.span f.least (after_spills (in_some rule n reach f) it.main.layout meet.node.known f l line.inst) (spills_at spills name)) _ more_so in
-          let (count_so, left_so) = both (leads_count it.main.layout rule reach told apart facts spills counts long rests rule meet.node.known f (after_facts (in_some rule n reach f) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) n st line meet'.node.at (count_at counts name)) _ count_so in
+          let (facts_so, more_so) = both (gives (after_facts (off_all (in_some rule n reach f)) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) (facts_at facts name)) _ so in
+          let (spills_so, count_so) = both (gives_spills it.main.layout.span f.least (after_spills (off_all (in_some rule n reach f)) it.main.layout meet.node.known f l line.inst) (spills_at spills name)) _ more_so in
+          let (count_so, left_so) = both (leads_count it.main.layout rule reach told apart facts spills counts long rests rule meet.node.known f (after_facts (off_all (in_some rule n reach f)) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) n st line meet'.node.at (count_at counts name)) _ count_so in
           let marks = only-that meet.node.marks marked in
           let here =
             followed steady lines it certified base Shared permissions alone meet.part meet.node (λ no_line. some-ne-none _ (sym is_line ∙ no_line))
@@ -988,12 +1005,12 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
               → (address s.core.gpr m + offset < low) ⊎ (low + it.main.layout.span ≤ address s.core.gpr m + offset) =
             among-some first m₀ rule keeps_to (Elsewhere base low Shared it.main.layout) reach f n s.core off known tally in
           let after_known =
-            facts-hold first small it.main.layout low (in_some rule n reach f) steady meet.node.marks meet.node.known s.core omega at_frame top is_elsewhere f l known
+            facts-hold first small it.main.layout low (off_all (in_some rule n reach f)) steady meet.node.marks meet.node.known s.core omega at_frame top (λ m size place fits is offset inside. misses-place low it.main.layout.span place _ fits (is_elsewhere m size is offset inside)) f l known
               saved_there line.next (base + line.next) here.there s' line.inst base line.next meet'.node.at refl ran meet'.places.0 in
-          (facts-give first (after_facts (in_some rule n reach f) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) (facts_at facts name) s'.core facts_so after_known,
-            (spills-give first small it.main.layout low s'.core.mem f.least (after_spills (in_some rule n reach f) it.main.layout meet.node.known f l line.inst) (spills_at spills name)
+          (facts-give first (after_facts (off_all (in_some rule n reach f)) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) (facts_at facts name) s'.core facts_so after_known,
+            (spills-give first small it.main.layout low s'.core.mem f.least (after_spills (off_all (in_some rule n reach f)) it.main.layout meet.node.known f l line.inst) (spills_at spills name)
                 known.least spills_so
-                (spills-hold first small it.main.layout low (in_some rule n reach f) steady meet.node.marks meet.node.known s.core omega at_frame top is_elsewhere f l known
+                (spills-hold first small it.main.layout low (off_all (in_some rule n reach f)) steady meet.node.marks meet.node.known s.core omega at_frame top (λ m size place fits is offset inside. misses-place low it.main.layout.span place _ fits (is_elsewhere m size is offset inside)) f l known
                   saved_there line.next (base + line.next) here.there s' line.inst follows ran),
               (stays,
                 (count-on rule keeps_to rule_so meet.node.known f n st line meet'.node.at (count_at counts name) s.core s' meet.node.marks here.there follows ran
@@ -1071,7 +1088,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
 
 -- ## Two calls
 
-first-holds : (c : Core) → Holds c.gpr at_first c
+pub first-holds : (c : Core) → Holds c.gpr at_first c
 first-holds c = record { regs = λ r. subst (λ n. Bounded c.gpr (bound at_first r) (c.gpr n)) (from-zero r) (here 0 16 r); least = λ _. omega; test = tt }
   where
     here : (r left q : ℕ) → Bounded c.gpr (get_or (from_here r left) q anything) (c.gpr (r + q))

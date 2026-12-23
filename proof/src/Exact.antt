@@ -1,0 +1,654 @@
+-- What is known exactly along one run: some registers, some bytes of the function's own part of the stack, and the flags.
+--
+-- Where the inputs of an instruction are known, its results are computed here by the processor's own rules (`meaning`). Nothing is
+-- said again for each instruction. So a loop that goes round a fixed number of times is followed round by round, and a branch
+-- that a run can't take is known to be one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bounds use goes-off, gone, leaves_line
+from Timing.Known use Known, Layout, Leaves, Value, assign, clears, frame, keeps, leaves, locate, mixes, number, sets, value_of, zero_for
+from Timing.Outcomes use Both, Matches, free, gives-zero, keeping
+from Timing.Relation use both, found_value
+from Timing.Watched use reads_flags
+from Timing.Writing use assign-other, assign-same
+from Rattle.machine.specs.Sizes use factor
+from Rattle.x64.specs.Exec use goto, pop, push
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use Flags, undefined
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src, distance
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, read, read_all, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, vec,
+    whole, write, write_all
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use store_bytes, update
+unfoldable from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Options use IfSome
+from RattleLemmas.Processor use at, load, set_flags, set_gpr, store
+from RattleLemmas.Proofs.Memory use store_bytes_inside, store_bytes_outside, update_other, update_same
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Words use displace
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What is known
+
+pub record Byte : Type 0 where
+  -- So far into the function's own part of the stack.
+  pub place : ℕ
+  pub is : ℕ
+
+pub record Exact : Type 0 where
+  pub regs : List (Option ℕ)
+  pub bytes : List Byte
+  pub flags : Option Flags
+
+abbrev pub unknown : Exact
+unknown = record { regs = []; bytes = []; flags = none }
+
+abbrev pub reg : Exact → ℕ → Option ℕ
+reg e r = get_or e.regs r none
+
+abbrev pub byte_at : List Byte → ℕ → Option ℕ
+byte_at [] _ = none
+byte_at (b ∷ rest) k = cond (eqb b.place k) (some b.is) (byte_at rest k)
+
+abbrev pub bytes_from : List Byte → (size k : ℕ) → Option ℕ
+bytes_from _ zero _ = some 0
+bytes_from l (suc size) k = byte_at l k >>= λ b. bytes_from l size (suc k) >>= λ more. some (b + 256 * more)
+
+-- ## What an instruction does to it
+
+abbrev pub or_zero : Option ℕ → ℕ
+or_zero none = 0
+or_zero (some n) = n
+
+abbrev pub first_of : List (Option ℕ) → Option ℕ
+first_of [] = none
+first_of (v ∷ _) = v
+
+abbrev pub others_of : List (Option ℕ) → List (Option ℕ)
+others_of [] = []
+others_of (_ ∷ rest) = rest
+
+abbrev pub all_known : List ℕ → List (Option ℕ)
+all_known [] = []
+all_known (x ∷ rest) = some x ∷ all_known rest
+
+abbrev pub is_keeps : Leaves → Bool
+is_keeps keeps = true
+is_keeps _ = false
+
+abbrev pub is_sets : Leaves → Bool
+is_sets sets = true
+is_sets _ = false
+
+abbrev pub is_nought : Value → Bool
+is_nought (number n) = eqb n 0
+is_nought _ = false
+
+abbrev pub Result : Type 0
+Result = List (Option ℕ) × Option Flags
+
+-- `off` says that a store at a place that isn't known misses that byte of the function's part of the stack.
+mod _ (layout : Layout) (known : Known) (off : Mem → (size place : ℕ) → Bool) where
+  abbrev pub from_place : List Byte → Value → (size : ℕ) → Option ℕ
+  from_place l (frame k) size = bytes_from l size k
+  from_place _ _ _ = none
+
+  abbrev pub address_known : Exact → Mem → Option ℕ
+  address_known e (Mem.Base b z) = reg e b.n >>= λ x. some (displace x z)
+  address_known e (Mem.Indexed b i s z) = reg e b.n >>= λ x. reg e i.n >>= λ y. some (displace (x + y * factor s) z)
+  address_known e (Mem.Scaled i s z) = reg e i.n >>= λ y. some (displace (y * factor s) z)
+
+  abbrev pub read_known : Exact → Src → Option ℕ
+  read_known e (gpr r) = reg e r
+  read_known _ (literal n) = some n
+  read_known e (mem m size) = from_place e.bytes (locate layout known m) size
+  read_known e (address_of m) = address_known e m
+  read_known _ _ = none
+
+  abbrev pub reads_known : Exact → List Src → Option (List ℕ)
+  reads_known _ [] = some []
+  reads_known e (s ∷ rest) = read_known e s >>= λ x. reads_known e rest >>= λ others. some (x ∷ others)
+
+  abbrev pub from_run : (flags_too : Bool) → Option (List ℕ × Flags) → Result
+  from_run _ none = ([], none)
+  from_run flags_too (some o) = (all_known o.0, cond flags_too (some o.1) none)
+
+  abbrev pub by_flags : Op → List ℕ → Option Flags → Result
+  by_flags op xs (some f) = from_run true ((meaning op).run xs f)
+  by_flags op xs none = cond (reads_flags op) ([], none) (from_run (is_sets (leaves op)) ((meaning op).run xs undefined))
+
+  abbrev pub by_reads : Exact → Op → Option (List ℕ) → Result
+  by_reads e op none = ([], cond (is_keeps (leaves op)) e.flags none)
+  by_reads e op (some xs) = by_flags op xs e.flags
+
+  abbrev pub result_of : Exact → Op → Result
+  result_of e op =
+      cond (clears op && is_nought (zero_for op)) ([ some 0 ], none) (by_reads e op (reads_known e (meaning op).reads))
+
+  abbrev pub misses_byte : Value → Mem → (size place : ℕ) → Bool
+  misses_byte (frame k) _ size place = leb (k + size) place || ltb place k
+  misses_byte _ m size place = off m size place
+
+  abbrev pub bytes_left : Value → Mem → (size : ℕ) → List Byte → List Byte
+  bytes_left _ _ _ [] = []
+  bytes_left v m size (b ∷ rest) = cond (misses_byte v m size b.place) (b ∷ bytes_left v m size rest) (bytes_left v m size rest)
+
+  abbrev pub new_bytes : (k i left x : ℕ) → List Byte → List Byte
+  new_bytes _ _ zero _ l = l
+  new_bytes k i (suc left) x l = record { place = k + i; is = x / 256 ^ i % 256 } ∷ new_bytes k (suc i) left x l
+
+  abbrev pub stored_bytes : Value → (size : ℕ) → Option ℕ → List Byte → List Byte
+  stored_bytes (frame k) size (some x) l = new_bytes k 0 size x l
+  stored_bytes _ _ _ l = l
+
+  abbrev pub after_writes : List Dst → List (Option ℕ) → Exact → Exact
+  after_writes [] _ e = e
+  after_writes (to_gpr r ∷ rest) vs e = after_writes rest (others_of vs) (record e { regs = assign none e.regs r (first_of vs) })
+  after_writes (to_mem m size ∷ rest) vs e =
+      after_writes rest (others_of vs)
+        (record e { bytes = stored_bytes (locate layout known m) size (first_of vs) (bytes_left (locate layout known m) m size e.bytes) })
+  after_writes (to_counted _ _ ∷ rest) vs e = after_writes rest (others_of vs) unknown
+  after_writes (to_spread _ ∷ rest) vs e = after_writes rest (others_of vs) unknown
+  after_writes (to_vec _ ∷ rest) vs e = after_writes rest (others_of vs) e
+  after_writes (to_whole _ ∷ rest) vs e = after_writes rest (others_of vs) e
+  after_writes (to_mask _ ∷ rest) vs e = after_writes rest (others_of vs) e
+
+  abbrev pub after_row : Exact → Op → Result → Exact
+  after_row e op r = after_writes (meaning op).writes r.0 (record e { flags = r.1 })
+
+  abbrev pub without_reg : Exact → ℕ → Exact
+  without_reg e r = record e { regs = assign none e.regs r none }
+
+  abbrev pub under_top : Value → List Byte → List Byte
+  under_top (frame k) l = cond (leb 8 k) (bytes_left (frame (k - 8)) (Mem.Base (record { n = rsp }) (ℤ.pos 0)) 8 l) []
+  under_top _ _ = []
+
+  abbrev pub after_push : Exact → Exact
+  after_push e = record { regs = assign none e.regs rsp none; bytes = under_top (value_of layout known rsp) e.bytes; flags = e.flags }
+
+  abbrev pub after_exact : Exact → Inst → Exact
+  after_exact e (Inst.Op _ op) = after_row e op (result_of e op)
+  after_exact e (Inst.Jmp _) = e
+  after_exact e (Inst.Jcc _ _) = e
+  after_exact e (Inst.JmpTo _) = e
+  after_exact e (Inst.Call _) = after_push e
+  after_exact e (Inst.CallTo _) = after_push e
+  after_exact e (Inst.Push _) = after_push e
+  after_exact e Inst.Ret = without_reg e rsp
+  after_exact e (Inst.Pop r) =
+      record e { regs = assign none (assign none e.regs rsp none) r.n (from_place e.bytes (value_of layout known rsp) 8) }
+  after_exact e (Inst.LeaRip r _) = without_reg e r.n
+  after_exact e Inst.Vzeroupper = e
+  after_exact e Inst.Pause = e
+  after_exact _ _ = unknown
+
+-- Whether a run with those flags can't go from a branch to the line at `to`. Whoever uses this has to know that `next` lies in the
+-- program, and that the program ends below 2^64.
+abbrev pub goes_elsewhere : Option Bool → ℤ → (next to : ℕ) → Bool
+goes_elsewhere none _ _ _ = false
+goes_elsewhere (some true) far next to = eqb to next && leaves_line far
+goes_elsewhere (some false) _ next to = not (eqb to next)
+
+abbrev pub goes_past : Option Flags → Inst → (next to : ℕ) → Bool
+goes_past (some f) (Inst.Jcc k r) next to = goes_elsewhere (holds k f) (distance r) next to
+goes_past _ _ _ _ = false
+
+abbrev pub never_goes : Exact → Inst → (next to : ℕ) → Bool
+never_goes e inst next to = goes_past e.flags inst next to
+
+-- ## That it is so
+
+abbrev pub Is : Option ℕ → ℕ → Type 0
+Is none _ = Unit {0}
+Is (some n) a = a ≡ n
+
+abbrev pub Flags-are : Option Flags → Flags → Type 0
+Flags-are none _ = Unit {0}
+Flags-are (some f) g = g ≡ f
+
+abbrev pub Are : List (Option ℕ) → List ℕ → Type 0
+Are [] _ = Unit {0}
+Are (_ ∷ _) [] = Unit {0}
+Are (v ∷ vs) (x ∷ xs) = Is v x × Are vs xs
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+is-ltb : (a b : ℕ) → ltb a b ≡ true → a < b
+is-ltb _ _ is = grind_qf
+
+same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same-key _ _ is = grind_qf
+
+other-key : (a b : ℕ) → eqb a b ≡ false → a ≢ b
+other-key _ _ is = grind_qf
+
+is-so : (v : Option ℕ) (a n : ℕ) → Is v a → v ≡ some n → a ≡ n
+is-so v a n is found = subst (λ (o : Option ℕ). Is o a) found is
+
+all-are : (xs : List ℕ) → Are (all_known xs) xs
+all-are [] = tt
+all-are (_ ∷ rest) = (refl, all-are rest)
+
+nought-is : (v : Value) → is_nought v ≡ true → v ≡ number 0
+nought-is (number n) is = ap number (same-key n 0 is)
+nought-is (frame _) never = grind_qf
+nought-is _ never = grind_qf
+
+keeps-is : (k : Leaves) → is_keeps k ≡ true → k ≡ keeps
+keeps-is keeps _ = refl
+keeps-is sets never = grind_qf
+keeps-is mixes never = grind_qf
+
+sets-is : (k : Leaves) → is_sets k ≡ true → k ≡ sets
+sets-is sets _ = refl
+sets-is keeps never = grind_qf
+sets-is mixes never = grind_qf
+
+mod _ (low : ℕ) where
+  abbrev pub Bytes-are : List Byte → (ℕ → ℕ) → Type 0
+  Bytes-are [] _ = Unit {0}
+  Bytes-are (b ∷ rest) m = (m (low + b.place) ≡ b.is) × Bytes-are rest m
+
+  pub record So (e : Exact) (g m : ℕ → ℕ) (f : Flags) : Type 0 where
+    pub regs : (r : ℕ) → Is (reg e r) (g r)
+    pub bytes : Bytes-are e.bytes m
+    pub flags : Flags-are e.flags f
+
+  abbrev pub So-of : Exact → Core → Type 0
+  So-of e c = So e c.gpr c.mem c.flags
+
+  pub unknown-so : (g m : ℕ → ℕ) (f : Flags) → So unknown g m f
+  unknown-so _ _ _ = record { regs = λ _. tt; bytes = tt; flags = tt }
+
+  pub byte-so : (l : List Byte) (m : ℕ → ℕ) (k v : ℕ) → Bytes-are l m → byte_at l k ≡ some v → m (low + k) ≡ v
+  byte-so [] _ _ _ _ never = grind_qf
+  byte-so (b ∷ rest) m k v (this, more) found = by_key (eqb b.place k) refl found (byte-so rest m k v more)
+    where
+      by_key : (test : Bool) → eqb b.place k ≡ test → cond test (some b.is) (byte_at rest k) ≡ some v → (byte_at rest k ≡ some v → m (low + k) ≡ v) → m (low + k) ≡ v
+      by_key true same is _ = ap (λ n. m (low + n)) (sym (same-key b.place k same)) ∙ this ∙ some-injective _ _ is
+      by_key false _ is later = later is
+
+  pub bytes-so : (l : List Byte) (m : ℕ → ℕ) (size k v : ℕ) → Bytes-are l m → bytes_from l size k ≡ some v → load_bytes m size (low + k) ≡ v
+  unfolding load_bytes
+  bytes-so _ _ zero _ _ _ is = some-injective _ _ is
+  bytes-so l m (suc size) k v are is =
+      by_bind (byte_at l k) _ is λ b found is.
+        by_bind (bytes_from l size (suc k)) _ is λ more later is.
+          let one = byte-so l m k b are found in
+          let e : suc (low + k) ≡ low + suc k = omega in
+          let rest : load_bytes m size (suc (low + k)) ≡ more = ap (λ n. load_bytes m size n) e ∙ bytes-so l m size (suc k) more are later in
+          ap (λ n. n + 256 * load_bytes m size (suc (low + k))) one ∙ ap (λ n. b + 256 * n) rest ∙ some-injective _ _ is
+
+  set-so : (e : Exact) (g m : ℕ → ℕ) (f : Flags) (r x : ℕ) (v : Option ℕ) → So e g m f → Is v x
+      → So (record e { regs = assign none e.regs r v }) (update g r x) m f
+  set-so e g m f r x v so is = record { regs = λ q. by_key q (eqb q r) refl; bytes = so.bytes; flags = so.flags }
+    where
+      by_key : (q : ℕ) (test : Bool) → eqb q r ≡ test → Is (get_or (assign none e.regs r v) q none) (update g r x q)
+      by_key q true same =
+          let same = same-key q r same in
+          subst (λ n. Is (get_or (assign none e.regs r v) n none) (update g r x n)) (sym same)
+            (subst (λ (o : Option ℕ). Is o (update g r x r)) (sym (assign-same none e.regs r v)) (subst (Is v) (sym (update_same g r x)) is))
+      by_key q false other =
+          let other = other-key q r other in
+          subst (λ (o : Option ℕ). Is o (update g r x q)) (sym (assign-other none e.regs r v q other))
+            (subst (Is (reg e q)) (sym (update_other g r x q other)) (so.regs q))
+
+  mod _ (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) (c0 : Core)
+      (at_frame : (m : Mem) (k : ℕ) → locate layout known m ≡ frame k → address c0.gpr m ≡ low + k)
+      (is_off : (m : Mem) (size place : ℕ) → off m size place ≡ true
+        → (low + place < address c0.gpr m) ⊎ (address c0.gpr m + size ≤ low + place)) where
+    address-so : (e : Exact) (m : Mem) (a : ℕ) → ((r : ℕ) → Is (reg e r) (c0.gpr r)) → address_known layout known off e m ≡ some a → address c0.gpr m ≡ a
+    address-so e (Mem.Base b z) a regs is =
+        by_bind (reg e b.n) _ is λ x found is.
+          ap (λ n. displace n z) (is-so _ _ _ (regs b.n) found) ∙ some-injective _ _ is
+    address-so e (Mem.Indexed b i s z) a regs is =
+        by_bind (reg e b.n) _ is λ x found is.
+          by_bind (reg e i.n) _ is λ y found' is.
+            ap (λ n. displace (n + c0.gpr i.n * factor s) z) (is-so _ _ _ (regs b.n) found)
+            ∙ ap (λ n. displace (x + n * factor s) z) (is-so _ _ _ (regs i.n) found') ∙ some-injective _ _ is
+    address-so e (Mem.Scaled i s z) a regs is =
+        by_bind (reg e i.n) _ is λ y found is.
+          ap (λ n. displace (n * factor s) z) (is-so _ _ _ (regs i.n) found) ∙ some-injective _ _ is
+
+    place-so : (l : List Byte) (v : Value) (size a x : ℕ) → Bytes-are l c0.mem → ((k : ℕ) → v ≡ frame k → a ≡ low + k)
+        → from_place layout known off l v size ≡ some x → load_bytes c0.mem size a ≡ x
+    place-so l (frame k) size a x are here is = ap (λ n. load_bytes c0.mem size n) (here k refl) ∙ bytes-so l c0.mem size k x are is
+    place-so _ _ _ _ _ _ _ never = grind_qf
+
+    read-so : (e : Exact) (s : Src) (x y : ℕ) → So-of e c0 → read_known layout known off e s ≡ some y → read c0 s ≡ some x → x ≡ y
+    read-so e (gpr r) x y so is ran = sym (some-injective _ _ ran) ∙ is-so _ _ _ (so.regs r) is
+    read-so _ (literal n) x y _ is ran = sym (some-injective _ _ ran) ∙ some-injective _ _ is
+    read-so e (mem m size) x y so is ran =
+        sym (found_value _ _ _ ran) ∙ place-so e.bytes (locate layout known m) size (address c0.gpr m) y so.bytes (at_frame m) is
+    read-so e (address_of m) x y so is ran = sym (some-injective _ _ ran) ∙ address-so e m y so.regs is
+    read-so _ (vec _) _ _ _ never _ = grind_qf
+    read-so _ (mask _) _ _ _ never _ = grind_qf
+    read-so _ (whole _ _) _ _ _ never _ = grind_qf
+    read-so _ (counted _ _) _ _ _ never _ = grind_qf
+    read-so _ (spread _) _ _ _ never _ = grind_qf
+
+    reads-so : (e : Exact) (rows : List Src) (xs ys : List ℕ) → So-of e c0 → reads_known layout known off e rows ≡ some ys → read_all c0 rows ≡ some xs → xs ≡ ys
+    reads-so _ [] xs ys _ is ran = sym (some-injective _ _ ran) ∙ some-injective _ _ is
+    reads-so e (s ∷ rest) xs ys so is ran =
+        by_bind (read_known layout known off e s) _ is λ y one is.
+          by_bind (reads_known layout known off e rest) _ is λ others more is.
+            by_bind (read c0 s) _ ran λ x one' ran.
+              by_bind (read_all c0 rest) _ ran λ others' more' ran.
+                sym (some-injective _ _ ran) ∙ ap (λ n. n ∷ others') (read-so e s x y so one one') ∙ ap (λ (l : List ℕ). y ∷ l) (reads-so e rest others' others so more more')
+                ∙ some-injective _ _ is
+
+    abbrev Result-is : Result → (List ℕ × Flags) → Type 0
+    Result-is r out = Are r.0 out.0 × Flags-are r.1 out.1
+
+    result-so : (e : Exact) (op : Op) (xs : List ℕ) (out : List ℕ × Flags) → So-of e c0
+        → read_all c0 (meaning op).reads ≡ some xs → (meaning op).run xs c0.flags ≡ some out
+        → Result-is (result_of layout known off e op) out
+    result-so e op xs out so reads ran = by_clears (clears op && is_nought (zero_for op)) refl
+      where
+        run_is : (Fact : (List ℕ × Flags) → Type 0) → IfSome ((meaning op).run xs c0.flags) Fact → Fact out
+        run_is Fact it = subst (λ (o : Option (List ℕ × Flags)). IfSome o Fact) ran it
+        from_empty : (f : Option Flags) → Flags-are f out.1 → Result-is ([], f) out
+        from_empty _ is = (tt, is)
+        by_keeps : (test : Bool) → is_keeps (leaves op) ≡ test → Flags-are (cond test e.flags none) out.1
+        by_keeps false _ = tt
+        by_keeps true is =
+            subst (Flags-are e.flags) (sym (run_is (λ (o : List ℕ × Flags). o.1 ≡ c0.flags) (keeping op xs c0.flags (keeps-is _ is)))) so.flags
+        by_same : (f : Option Flags) → Flags-are f c0.flags → Result-is (by_flags layout known off op xs f) out
+        by_same (some f) is =
+            subst (λ (o : Option (List ℕ × Flags)). Result-is (from_run layout known off true o) out) (sym (ap (λ g. (meaning op).run xs g) (sym is) ∙ ran)) (all-are out.0, refl)
+        by_same none _ = by_flag (reads_flags op) refl
+          where
+            by_sets : (o : List ℕ × Flags) → Matches (leaves op) out o → (test : Bool) → is_sets (leaves op) ≡ test → Flags-are (cond test (some o.1) none) out.1
+            by_sets _ _ false _ = tt
+            by_sets _ same true is = same.1 (sets-is _ is)
+            by_other : (o : Option (List ℕ × Flags)) → Both (Matches (leaves op)) (some out) o → Result-is (from_run layout known off (is_sets (leaves op)) o) out
+            by_other none _ = (tt, tt)
+            by_other (some o) same = (subst (Are (all_known o.0)) (sym same.0) (all-are o.0), by_sets o same (is_sets (leaves op)) refl)
+            by_flag : (test : Bool) → reads_flags op ≡ test
+                → Result-is (cond test ([], none) (from_run layout known off (is_sets (leaves op)) ((meaning op).run xs undefined))) out
+            by_flag true _ = (tt, tt)
+            by_flag false is =
+                by_other ((meaning op).run xs undefined)
+                  (subst (λ (o : Option (List ℕ × Flags)). Both (Matches (leaves op)) o ((meaning op).run xs undefined)) ran (free op xs c0.flags undefined is))
+        by_known : (ys : Option (List ℕ)) → reads_known layout known off e (meaning op).reads ≡ ys → Result-is (by_reads layout known off e op ys) out
+        by_known none _ = from_empty _ (by_keeps (is_keeps (leaves op)) refl)
+        by_known (some ys) is =
+            subst (λ (l : List ℕ). Result-is (by_flags layout known off op l e.flags) out) (reads-so e (meaning op).reads xs ys so is reads) (by_same e.flags so.flags)
+        by_clears : (test : Bool) → (clears op && is_nought (zero_for op)) ≡ test
+            → Result-is (cond test ([ some 0 ], none) (by_reads layout known off e op (reads_known layout known off e (meaning op).reads))) out
+        by_clears true is =
+            let (clear, nought) = both (clears op) _ is in
+            (subst (Are [ some 0 ]) (sym (run_is (λ (o : List ℕ × Flags). o.0 ≡ [ 0 ]) (gives-zero op c0 xs c0.flags clear (nought-is _ nought) reads))) (refl, tt), tt)
+        by_clears false _ = by_known (reads_known layout known off e (meaning op).reads) refl
+
+    left-so : (v : Value) (m : Mem) (size a x : ℕ) (cells : ℕ → ℕ) (l : List Byte)
+        → ((place : ℕ) → misses_byte layout known off v m size place ≡ true → (low + place < a) ⊎ (a + size ≤ low + place))
+        → Bytes-are l cells → Bytes-are (bytes_left layout known off v m size l) (store_bytes cells size a x)
+    left-so _ _ _ _ _ _ [] _ _ = tt
+    left-so v m size a x cells (b ∷ rest) apart (this, more) = by_test (misses_byte layout known off v m size b.place) refl (left-so v m size a x cells rest apart more)
+      where
+        by_test : (test : Bool) → misses_byte layout known off v m size b.place ≡ test
+            → Bytes-are (bytes_left layout known off v m size rest) (store_bytes cells size a x)
+            → Bytes-are (cond test (b ∷ bytes_left layout known off v m size rest) (bytes_left layout known off v m size rest)) (store_bytes cells size a x)
+        by_test false _ later = later
+        by_test true is later = (store_bytes_outside cells size a x (low + b.place) (apart b.place is) ∙ this, later)
+
+    frame-apart : (k size a : ℕ) → a ≡ low + k → (place : ℕ) → (leb (k + size) place || ltb place k) ≡ true → (low + place < a) ⊎ (a + size ≤ low + place)
+    frame-apart k size a e place is = by_side (leb (k + size) place) refl is
+      where
+        by_side : (test : Bool) → leb (k + size) place ≡ test → (test || ltb place k) ≡ true → (low + place < a) ⊎ (a + size ≤ low + place)
+        by_side true behind _ = let behind = is-leb _ _ behind in let e = e in inr omega
+        by_side false _ before = let before = is-ltb _ _ before in let e = e in inl omega
+
+    byte-apart : (m : Mem) (size place : ℕ) → misses_byte layout known off (locate layout known m) m size place ≡ true
+        → (low + place < address c0.gpr m) ⊎ (address c0.gpr m + size ≤ low + place)
+    byte-apart m size place is = by_value (locate layout known m) refl is
+      where
+        by_value : (v : Value) → locate layout known m ≡ v → misses_byte layout known off v m size place ≡ true
+            → (low + place < address c0.gpr m) ⊎ (address c0.gpr m + size ≤ low + place)
+        by_value (frame k) here is = frame-apart k size (address c0.gpr m) (at_frame m k here) place is
+        by_value _ _ is = is_off m size place is
+
+    new-so : (cells : ℕ → ℕ) (k size x : ℕ) (l : List Byte) (i left : ℕ) → i + left ≡ size → Bytes-are l (store_bytes cells size (low + k) x)
+        → Bytes-are (new_bytes layout known off k i left x l) (store_bytes cells size (low + k) x)
+    new-so _ _ _ _ _ _ zero _ are = are
+    new-so cells k size x l i (suc left) e are =
+        (ap (λ n. store_bytes cells size (low + k) x n) (let e : low + (k + i) ≡ low + k + i = omega in e) ∙ store_bytes_inside cells size (low + k) x i omega,
+          new-so cells k size x l (suc i) left omega are)
+
+    stored-so : (cells : ℕ → ℕ) (m : Mem) (size x : ℕ) (v : Option ℕ) (l : List Byte) → Is v x → Bytes-are l (store_bytes cells size (address c0.gpr m) x)
+        → Bytes-are (stored_bytes layout known off (locate layout known m) size v l) (store_bytes cells size (address c0.gpr m) x)
+    stored-so cells m size x v l is are = by_value (locate layout known m) refl v is
+      where
+        by_value : (it : Value) → locate layout known m ≡ it → (v : Option ℕ) → Is v x
+            → Bytes-are (stored_bytes layout known off it size v l) (store_bytes cells size (address c0.gpr m) x)
+        by_value (frame k) here (some y) is =
+            let e = at_frame m k here in
+            subst (λ n. Bytes-are (new_bytes layout known off k 0 size n l) (store_bytes cells size (address c0.gpr m) x)) is
+              (subst (λ a. Bytes-are (new_bytes layout known off k 0 size x l) (store_bytes cells size a x)) (sym e)
+                (new-so cells k size x l 0 size omega (subst (λ a. Bytes-are l (store_bytes cells size a x)) e are)))
+        by_value (frame _) _ none _ = are
+        by_value _ _ _ _ = are
+
+    tail-are : (vs : List (Option ℕ)) (x : ℕ) (xs : List ℕ) → Are vs (x ∷ xs) → Is (first_of vs) x × Are (others_of vs) xs
+    tail-are [] _ _ _ = (tt, tt)
+    tail-are (_ ∷ _) _ _ is = is
+
+    writes-so : (rows : List Dst) (vs : List (Option ℕ)) (xs : List ℕ) (e : Exact) (c d : Core)
+        → write_all c0.gpr rows xs c ≡ some d → So-of e c → Are vs xs → So-of (after_writes layout known off rows vs e) d
+    writes-so [] _ _ e _ _ is so _ = subst (So-of e) (some-injective _ _ is) so
+    writes-so (_ ∷ _) _ [] _ _ _ never _ _ = grind_qf
+    writes-so (to_gpr r ∷ rest) vs (x ∷ xs) e c d is so are =
+        let (this, more) = tail-are vs x xs are in
+        writes-so rest (others_of vs) xs _ (set_gpr c r x) d is (set-so e c.gpr c.mem c.flags r x (first_of vs) so this) more
+    writes-so (to_mem m size ∷ rest) vs (x ∷ xs) e c d is so are =
+        let (this, more) = tail-are vs x xs are in
+        by_bind (store c size (address c0.gpr m) x) _ is λ c1 stored is.
+          writes-so rest (others_of vs) xs _ c1 d is
+            (subst (So-of _) (found_value _ _ _ stored) (record {
+              regs = so.regs;
+              bytes = stored-so c.mem m size x (first_of vs) _ this
+                (left-so (locate layout known m) m size (address c0.gpr m) x c.mem e.bytes (byte-apart m size) so.bytes);
+              flags = so.flags;
+            })) more
+    writes-so (to_counted m n ∷ rest) vs (x ∷ xs) e c d is so are =
+        by_bind (store c (c0.gpr n) (address c0.gpr m) x) _ is λ c1 _ is.
+          writes-so rest (others_of vs) xs unknown c1 d is (unknown-so _ _ _) (tail-are vs x xs are).1
+    writes-so (to_spread it ∷ rest) vs (x ∷ xs) e c d is so are =
+        by_bind (write c0.gpr c (to_spread it) x) _ is λ c1 _ is.
+          writes-so rest (others_of vs) xs unknown c1 d is (unknown-so _ _ _) (tail-are vs x xs are).1
+    writes-so (to_vec r ∷ rest) vs (x ∷ xs) e c d is so are =
+        writes-so rest (others_of vs) xs e _ d is (record { regs = so.regs; bytes = so.bytes; flags = so.flags }) (tail-are vs x xs are).1
+    writes-so (to_whole r ∷ rest) vs (x ∷ xs) e c d is so are =
+        writes-so rest (others_of vs) xs e _ d is (record { regs = so.regs; bytes = so.bytes; flags = so.flags }) (tail-are vs x xs are).1
+    writes-so (to_mask r ∷ rest) vs (x ∷ xs) e c d is so are =
+        writes-so rest (others_of vs) xs e _ d is (record { regs = so.regs; bytes = so.bytes; flags = so.flags }) (tail-are vs x xs are).1
+
+    op-so : (e : Exact) (op : Op) (d : Core) → So-of e c0 → perform (meaning op) c0 ≡ some d → So-of (after_row layout known off e op (result_of layout known off e op)) d
+    unfolding perform
+    op-so e op d so is =
+        by_bind (read_all c0 (meaning op).reads) _ is λ xs reads is.
+          by_bind ((meaning op).run xs c0.flags) _ is λ out ran is.
+            let (values, flags) = result-so e op xs out so reads ran in
+            writes-so (meaning op).writes _ out.0 _ (set_flags c0 out.1) d is (record { regs = so.regs; bytes = so.bytes; flags = flags }) values
+
+    -- ## A line
+
+    mod _ (room : low + layout.span ≤ 2 ^ 64)
+        (top : (k : ℕ) → value_of layout known rsp ≡ frame k → (c0.gpr rsp ≡ low + k) × (k ≤ layout.span)) where
+      under-so : (l : List Byte) (x : ℕ) → Bytes-are l c0.mem
+          → Bytes-are (under_top layout known off (value_of layout known rsp) l) (store_bytes c0.mem 8 ((c0.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) x)
+      under-so l x are = by_value (value_of layout known rsp) refl
+        where
+          a : ℕ
+          a = (c0.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64
+          by_value : (v : Value) → value_of layout known rsp ≡ v → Bytes-are (under_top layout known off v l) (store_bytes c0.mem 8 a x)
+          by_value (frame k) here = by_deep (leb 8 k) refl
+            where
+              by_deep : (test : Bool) → leb 8 k ≡ test
+                  → Bytes-are (cond test (bytes_left layout known off (frame (k - 8)) (Mem.Base (record { n = rsp }) (ℤ.pos 0)) 8 l) []) (store_bytes c0.mem 8 a x)
+              by_deep false _ = tt
+              by_deep true deep =
+                  let deep = is-leb _ _ deep in
+                  let (e, within) = top k here in
+                  let there : (c0.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 ≡ low + (k - 8) = omega in
+                  left-so (frame (k - 8)) (Mem.Base (record { n = rsp }) (ℤ.pos 0)) 8 a x c0.mem l (frame-apart (k - 8) 8 a there) are
+          by_value _ _ = tt
+
+      push-so : (e : Exact) (x : ℕ) (d : Core) → So-of e c0 → push c0 x ≡ some d → So-of (after_push layout known off e) d
+      push-so e x d so is =
+          subst (So-of _) (found_value _ _ _ is)
+            (record { regs = (set-so e c0.gpr c0.mem c0.flags rsp _ none so tt).regs; bytes = under-so e.bytes x so.bytes; flags = so.flags })
+
+      went-so : (e : Exact) (to : ℕ) (d : Core) (s : State) → So-of e d → goto to d ≡ some s → So-of e s.core
+      went-so e to d s so is = subst (λ (u : State). So-of e u.core) (found_value _ _ _ is) so
+
+      there-so : (e : Exact) (to : ℕ) (d : Core) (s : State) → So-of e d → some (at to d) ≡ some s → So-of e s.core
+      there-so e to d s so is = subst (λ (u : State). So-of e u.core) (some-injective _ _ is) so
+
+      pub exact-so : (e : Exact) (inst : Inst) (onto : ℕ) (s : State) → So-of e c0 → exec inst onto c0 ≡ some s → So-of (after_exact layout known off e inst) s.core
+      unfolding exec
+      exact-so e (Inst.Op Coding.Plain op) onto s so is =
+          by_bind (perform (meaning op) c0) _ is λ d ran is.
+            let it = op-so e op d so ran in
+            there-so _ onto _ s (record { regs = it.regs; bytes = it.bytes; flags = it.flags }) is
+      exact-so e (Inst.Op Coding.Vex op) onto s so is =
+          by_bind (perform (meaning op) c0) _ is λ d ran is. there-so _ onto d s (op-so e op d so ran) is
+      exact-so e (Inst.Jmp _) onto s so is = went-so e _ c0 s so is
+      exact-so e (Inst.Jcc k r) onto s so is = by_bind (holds k c0.flags) _ is λ taken _ is. by_way taken is
+        where
+          by_way : (taken : Bool) → cond taken (goto (displace onto (distance r)) c0) (some (at onto c0)) ≡ some s → So-of e s.core
+          by_way true is = went-so e _ c0 s so is
+          by_way false is = there-so e onto c0 s so is
+      exact-so e (Inst.JmpTo _) onto s so is = went-so e _ c0 s so is
+      exact-so e (Inst.Call _) onto s so is = by_bind (push c0 onto) _ is λ d ran is. went-so _ _ d s (push-so e onto d so ran) is
+      exact-so e (Inst.CallTo _) onto s so is = by_bind (push c0 onto) _ is λ d ran is. went-so _ _ d s (push-so e onto d so ran) is
+      exact-so e (Inst.Push r) onto s so is = by_bind (push c0 (c0.gpr r.n)) _ is λ d ran is. there-so _ onto d s (push-so e _ d so ran) is
+      exact-so e Inst.Ret onto s so is =
+          by_bind (pop c0) _ is λ one ran is.
+            by_bind (load c0 8 (c0.gpr rsp)) _ ran λ x _ ran.
+              went-so _ one.0 one.1 s
+                (subst (λ (o : ℕ × Core). So-of (without_reg layout known off e rsp) o.1) (some-injective _ _ ran) (set-so e c0.gpr c0.mem c0.flags rsp _ none so tt)) is
+      exact-so e (Inst.Pop r) onto s so is =
+          by_bind (pop c0) _ is λ one ran is.
+            by_bind (load c0 8 (c0.gpr rsp)) _ ran λ x found ran.
+              let value : Is (from_place layout known off e.bytes (value_of layout known rsp) 8) x =
+                by_place (from_place layout known off e.bytes (value_of layout known rsp) 8) refl (sym (found_value _ _ _ found)) in
+              there-so _ onto _ s
+                (subst (λ (o : ℕ × Core). So-of (record e { regs = assign none (assign none e.regs rsp none) r.n (from_place layout known off e.bytes (value_of layout known rsp) 8) })
+                    (set_gpr o.1 r.n o.0)) (some-injective _ _ ran)
+                  (set-so _ _ c0.mem c0.flags r.n x _ (set-so e c0.gpr c0.mem c0.flags rsp _ none so tt) value)) is
+        where
+          by_place : {x : ℕ} (it : Option ℕ) → from_place layout known off e.bytes (value_of layout known rsp) 8 ≡ it → x ≡ load_bytes c0.mem 8 (c0.gpr rsp) → Is it x
+          by_place none _ _ = tt
+          by_place (some y) is same = same ∙ place-so e.bytes (value_of layout known rsp) 8 (c0.gpr rsp) y so.bytes (λ k here. (top k here).0) is
+      exact-so e (Inst.LeaRip r z) onto s so is = there-so _ onto _ s (set-so e c0.gpr c0.mem c0.flags r.n _ none so tt) is
+      exact-so _ Inst.Ud2 _ _ _ never = grind_qf
+      exact-so e Inst.Vzeroupper onto s so is = there-so e onto _ s (record { regs = so.regs; bytes = so.bytes; flags = so.flags }) is
+      exact-so e Inst.Pause onto s so is = there-so e onto c0 s so is
+      exact-so _ (Inst.Sync _ _ _ _) _ s _ _ = unknown-so _ _ _
+
+  -- A run doesn't go where it is said that it can't.
+  pub never-goes : (e : Exact) (c : Core) (inst : Inst) (base next to : ℕ) (s : State) → So-of e c → base + next < 2 ^ 47
+      → exec inst (base + next) c ≡ some s → s.pc ≡ base + to → never_goes e inst next to ≡ true → ⊥
+  unfolding exec
+  never-goes e c (Inst.Jcc k r) base next to s so near is there never = by_flags e.flags so.flags never
+    where
+      by_way : (taken : Bool) → cond taken (goto (displace (base + next) (distance r)) c) (some (at (base + next) c)) ≡ some s
+          → goes_elsewhere (some taken) (distance r) next to ≡ true → ⊥
+      by_way true is never =
+          let (same, off) = both (eqb to next) _ never in
+          let (_, (went, _)) = gone (λ _. 0) (λ _. omega) _ c s is in
+          goes-off (λ _. 0) (λ _. omega) (base + next) (distance r) off near (sym went ∙ there ∙ ap (λ n. base + n) (same-key to next same))
+      by_way false is never =
+          let on : base + next ≡ base + to = ap (λ (u : State). u.pc) (some-injective _ _ is) ∙ there in
+          let same : to ≡ next = omega in
+          by_not (eqb to next) refl never same
+        where
+          by_not : (test : Bool) → eqb to next ≡ test → not test ≡ true → to ≡ next → ⊥
+          by_not true _ never _ = grind_qf
+          by_not false other _ same = other-key to next other same
+      by_flags : (f : Option Flags) → Flags-are f c.flags → goes_past f (Inst.Jcc k r) next to ≡ true → ⊥
+      by_flags none _ never = grind_qf
+      by_flags (some f) same never =
+          by_bind (holds k c.flags) _ is λ taken held is.
+            by_way taken is (subst (λ (o : Option Bool). goes_elsewhere o (distance r) next to ≡ true) (ap (holds k) (sym same) ∙ held) never)
+  never-goes e _ (Inst.Op k op) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.Op k op) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.Jmp a) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.Jmp a) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.JmpTo a) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.JmpTo a) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.Call a) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.Call a) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.CallTo a) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.CallTo a) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ Inst.Ret _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f Inst.Ret next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.LeaRip a b) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.LeaRip a b) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ Inst.Ud2 _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f Inst.Ud2 next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ Inst.Vzeroupper _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f Inst.Vzeroupper next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ Inst.Pause _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f Inst.Pause next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.Sync a b d g) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.Sync a b d g) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.Push a) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.Push a) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
+  never-goes e _ (Inst.Pop a) _ next to _ _ _ _ _ never = by_flags e.flags never
+    where
+      by_flags : (f : Option Flags) → goes_past f (Inst.Pop a) next to ≡ true → ⊥
+      by_flags none never = grind_qf
+      by_flags (some _) never = grind_qf
