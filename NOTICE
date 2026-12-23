@@ -45,8 +45,8 @@ HACL*, through Cryspen's libcrux
 rattle-sha3
   https://github.com/mikekelly/rattle-sha3, commit 74185faa48d67e42f3b32d1404e2fdb7fa183626
   Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
-  sha3/library.elf is compiled from it, and proof/src/AppendLanes.antt, proof/src/AppendByte.antt and
-  proof/src/ExtractLanes.antt have some of the same code as numbers.
+  sha3/library.elf is compiled from it, and proof/src/AppendLanes.antt, proof/src/AppendByte.antt,
+  proof/src/AppendBytes.antt and proof/src/ExtractLanes.antt have some of the same code as numbers.
 
 Microsoft SymCrypt
   https://github.com/microsoft/SymCrypt, commit c2e575ace0ea4b6b7a4184c1f19b81d1d5b2b5be

@@ -21,7 +21,7 @@ from RattleIntegers.Integer use negsuc, pos
 from Timing.Together use are_inside, listed-is-careful
 from Timing.Bounds use Bound, Facts, Test, against, anything, compared, exactly, parameter, short, under, untested
 from Timing.Ranged use Every, KeepsTo, Span, all_ranged, same-with-ranges
-from Timing.Counted use Count, Over, Rule, over, unclear
+from Timing.Counted use Count, Over, Rule, beneath, over, unclear
 from Timing.Spilled use Spill
 from Timing.Statement use Comparable, Placed
 from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
@@ -211,22 +211,22 @@ spills = leaf
 
 -- A number in memory that says where the next store goes, and what it is kept below.
 abbrev pub rule : Option Rule
-rule = some (record { register = 6; place = 0; limit = none; step = Scale.X1; most = 200 })
+rule = some (record { register = 6; place = 0; limit = none; step = Scale.X1; most = 200; asked = none })
 
 abbrev spill : ℕ → Bound → Spill
 spill place what = record { place = place; what = what }
 
-abbrev count_is : ℕ → List Over → Bool → Option ℕ → Count
-count_is ahead parts at_zero tested = record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested }
+abbrev count_is : ℕ → List Over → Bool → Option ℕ → Bool → Count
+count_is ahead parts at_zero tested lost = record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested; lost = lost }
 
 -- What is known at each node of that number, and of the registers by it.
 abbrev pub counts : Tree Count
-counts = (fork 5 (count_is 0 [ over Scale.X8 0 ] false none)
-   (fork 3 (count_is 0 [ over Scale.X1 0 ] false none)
-    (fork 2 (count_is 0 [ over Scale.X1 0 ] false none) leaf leaf)
-    (fork 4 (count_is 0 [ over Scale.X1 0 ] false none) leaf leaf))
-   (fork 7 (count_is 1 [ over Scale.X8 0 ] false none)
-    (fork 6 (count_is 0 [ over Scale.X8 0 ] false none) leaf leaf)
+counts = (fork 5 (count_is 0 [ over Scale.X8 0 ] false none false)
+   (fork 3 (count_is 0 [ over Scale.X1 0 ] false none false)
+    (fork 2 (count_is 0 [ over Scale.X1 0 ] false none false) leaf leaf)
+    (fork 4 (count_is 0 [ over Scale.X1 0 ] false none false) leaf leaf))
+   (fork 7 (count_is 1 [ over Scale.X8 0 ] false none false)
+    (fork 6 (count_is 0 [ over Scale.X8 0 ] false none false) leaf leaf)
     leaf))
 
 pub ranged : all_ranged certificate rule reach told apart facts spills counts lines ≡ true

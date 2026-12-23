@@ -42,7 +42,7 @@ REFUSED = [
     ("make a piece longer than it is", r"(\(fork \d{5} \[ [\d, ]*) \] leaf leaf\)", r"\1, 0 ] leaf leaf)"),
 ]
 OTHER_CLAIMS = [
-    ("less of the stack", r"depth = \d+", r"depth = 8"),
+    ("another depth of stack", r"depth = \d+", r"depth = 16"),
     ("more of the stack above", r"span = (\d+)", r"span = 1\1"),
     ("no exit", r"exits = \(fork \d+ tt leaf leaf\)", r"exits = leaf"),
     ("rax is public", r"parameters = \[ secret", r"parameters = [ public"),
@@ -63,6 +63,7 @@ RANGES_REFUSED = [
     ("leave out a piece", r"\(fork 12\d{3} \[ [\d, ]*\] leaf leaf\)", r"leaf"),
     ("write through a register that there isn't", r"(\nreach = \[ record \{ register = )6", r"\g<1>16"),
     ("count with a register that there isn't", r"(\nreach = \[ .*?count = )1", r"\g<1>16"),
+    ("count with an address that Rattle keeps", r"(\nreach = \[ .*?count = )1", r"\g<1>14"),
     ("give a range that is backwards", r"(\ntold = \[ record \{ register = 7; from = )200", r"\g<1>300"),
     ("ask that the same bytes are public and not", r"(\ntold = \[ record \{ register = 7; from = )200", r"\g<1>199"),
     ("ask that its own stack is public", r"\ntold = \[ ", r"\ntold = [ record { register = 4; from = 0; to = 8; unit = 0; count = 0 }, "),
@@ -101,7 +102,6 @@ RANGES_REFUSED = [
 ]
 RANGES_OTHER = [
     ("fewer of the words are off the stack", r"(\nreach = \[ .*?unit = )8", r"\g<1>4"),
-    ("another register counts them", r"(\nreach = \[ .*?count = )1", r"\g<1>14"),
     ("nothing has to be public", r"\ntold = .*\n", r"\ntold = []\n"),
     ("more has to be public", r"(\ntold = .*?to = )208", r"\g<1>216"),
     ("secrets may go over public bytes", r"\napart = .*\n", r"\napart = []\n"),
@@ -109,7 +109,7 @@ RANGES_OTHER = [
     (
         "there is a rule",
         r"\nrule = none\n",
-        r"\nrule = some (record { register = 7; place = 204; limit = some 200; step = Scale.X8; most = 200 })\n",
+        r"\nrule = some (record { register = 7; place = 204; limit = some 200; step = Scale.X8; most = 200; asked = none })\n",
     ),
 ]
 # This is one that a caller can meet for a function that only reads the buffer.
@@ -125,6 +125,12 @@ RULE_REFUSED = [
     ("find the number where nothing is public", RULE + r"place = )\d+", r"\g<1>196"),
     ("let the number be its own limit", RULE + r"place = )(\d+); limit = (?:none|some \d+)", r"\g<1>\2; limit = some \2"),
     ("raise it by a step that there isn't", RULE + r"step = Scale\.X)\d", r"\g<1>3"),
+    ("ask for room by a register that there isn't", RULE + r"asked = )(?:none|some \d+)", r"\g<1>some 16"),
+    ("ask for room by a register that may differ", RULE + r"asked = )(?:none|some \d+)", r"\g<1>some 8"),
+    ("ask for as much room as an address says", RULE + r"asked = )(?:none|some \d+)", r"\g<1>some 7"),
+    ("ask for as much room as an address that Rattle keeps says", RULE + r"asked = )(?:none|some \d+)", r"\g<1>some 15"),
+    ("ask for as much room as the stack pointer says", RULE + r"asked = )(?:none|some \d+)", r"\g<1>some 4"),
+    ("leave out how much room there has to be", RULE + r"); asked = (?:none|some \d+)", r"\1"),
     ("leave out the rule", r"abbrev pub rule : .*\nrule = .*\n", r""),
     ("say the rule twice", r"(abbrev pub rule : .*\n)(rule = .*\n)", r"\1\2\1\2"),
     ("compute the rule", r"(\nrule = )(.*)\n", r"\1(λ x. x) (\2)\n"),
@@ -139,6 +145,12 @@ RULE_OTHER = [
     ("secrets may go over public bytes", r"\napart = .*\n", r"\napart = []\n"),
 ]
 
+# And these for one of them each.
+ASKED_OTHER = {
+    "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
+    "AppendBytes": [("nothing about room", RULE + r"asked = )some 2", r"\g<1>none")],
+}
+
 
 def main() -> None:
     tried = 0
@@ -149,7 +161,7 @@ def main() -> None:
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]
-            refused, other = RULE_REFUSED + fits, RULE_OTHER
+            refused, other = RULE_REFUSED + fits, RULE_OTHER + ASKED_OTHER.get(name, [])
         # Without this, an audit that refuses everything would pass.
         if audit.audit(certificate, library)[0] != expected:
             sys.exit(f"test_audit: {name} doesn't claim what it should")

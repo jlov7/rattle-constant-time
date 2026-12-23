@@ -2,6 +2,8 @@ pub mod Addresses
 pub mod Alongside
 pub mod AppendByte
 pub mod AppendByteExample
+pub mod AppendBytes
+pub mod AppendBytesExample
 pub mod AppendLanes
 pub mod AppendLanesExample
 pub mod Bounds

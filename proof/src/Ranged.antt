@@ -12,8 +12,8 @@ from Timing.Bounds use
 from Timing.Checker use
     Certificate, Node, Part, are_labels, at_entry, check, each_holds, is_node, others_hold, part_at, part_holds
 from Timing.Counted use
-    Count, Counted, IsPart, Keeps, Limited, Over, Rule, ahead_after, at_start, count-gives, gives_count, is_clear, is_parameter, is_sound_rule, limit_apart, limit_of,
-    line-counts, over, part-within, part_after, part_of, sets_word, test_after, unclear, zero_after
+    Count, Counted, IsPart, Keeps, Limited, Over, Rule, ahead_after, at_start, beneath, count-gives, gives_count, is_parameter, is_sound_rule, limit_apart, limit_of,
+    line-counts, lost_after, over, part-left, part-within, part_after, part_of, test_after, unclear, zero_after
 from Timing.Discharge use discharged-with
 from Timing.Known use Ahead, Known, Layout, Marks, Stretch, follow, frame, locate, value_of
 from Timing.LabelCheck use Labels, flags_settled
@@ -151,6 +151,7 @@ in_one (s ∷ rest) f m size = is_in f m size s || in_one rest f m size
 abbrev pub is_index : Scale → Over → Bool
 is_index _ unclear = false
 is_index scale (over s k) = eqb (factor s) (factor scale) && eqb k 0
+is_index scale (beneath s left) = eqb (factor s) (factor scale) && leb 1 left
 
 abbrev pub is_counted : Rule → Count → Facts → Mem → (size : ℕ) → Span → Bool
 is_counted rule n f (Mem.Indexed b i scale (pos z)) size s =
@@ -210,16 +211,13 @@ abbrev pub count_at : Tree Count → ℕ → Count
 count_at counts name = or_no_count (look_up counts name)
 
 mod _ (layout : Layout) (rule : Option Rule) (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill)) (counts : Tree Count) where
-  -- What is said of the number at the next node follows, and a store that isn't of the number is of something else.
+  -- What is said of the number at the next node follows. After a store that may be over it, nothing is said of what is in memory.
   abbrev pub leads_count : Option Rule → Known → Facts → (after : Facts) → Count → Line → (to : ℕ) → (want : Count) → Bool
   leads_count none _ _ _ _ _ _ _ = true
   leads_count (some it) known f after n line to want =
       gives_count after (ahead_after it layout known f n line.inst line.next to) (part_after it layout known f n line.inst line.next to)
-        (zero_after it layout known f n line.inst line.next to) (test_after it f n line.inst) want
-
-  abbrev pub spares_count : Option Rule → Known → Facts → Count → Inst → Bool
-  spares_count none _ _ _ _ = true
-  spares_count (some it) known f n inst = sets_word it f n inst || is_clear it layout known (in_some rule n apart f) inst
+        (zero_after it layout known f n line.inst line.next to) (test_after it f n line.inst)
+        (lost_after it layout known (in_some rule n apart f) f n line.inst) want
 
   -- What is said at each node that the line leads to is so there.
   abbrev pub is_so_at : Node → Facts → List Spill → Count → Line → (name : ℕ) → Option Node → Bool
@@ -240,7 +238,7 @@ mod _ (layout : Layout) (rule : Option Rule) (reach told apart : List Span) (fac
       && ((not (is_some node.marks.stray) || stores_in (in_some rule n reach f) line.inst)
         && ((not node.marks.constant || loads_in (in_some rule n told f) line.inst)
           && ((not node.marks.guarded || stores_in (in_some rule n apart f) line.inst)
-            && (not (is_some node.calls) && (spares_count rule node.known f n line.inst && leads_well nodes node f l n line node.ahead)))))
+            && (not (is_some node.calls) && leads_well nodes node f l n line node.ahead))))
 
   abbrev pub nodes_ranged : Tree Node → Code → Tree Node → Bool
   nodes_ranged _ _ leaf = true
@@ -270,7 +268,7 @@ rule_holds none _ _ = true
 rule_holds (some rule) told want =
     is_sound_rule rule
     && (is_covered told rule.register rule.place
-      && (limit_covered told rule.register rule.limit && gives_count at_first 0 (part_of at_start) false none want))
+      && (limit_covered told rule.register rule.limit && gives_count at_first 0 (part_of at_start) false none false want))
 
 abbrev pub all_ranged : (it : Certificate) (rule : Option Rule) (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill))
     (counts : Tree Count) → Code → Bool
@@ -474,7 +472,7 @@ mod _ (first : ℕ → ℕ) where
 
   -- The same, with an index that is known by the number.
   mod _ (rule : Rule) (top : ℕ) (at_most : top ≤ rule.most) (n : Count) (v : ℕ) (c : Core)
-      (tally : Counted rule first top v n.ahead (part_of n) n.at_zero n.tested c) where
+      (tally : Counted rule first top v n.ahead (part_of n) n.at_zero n.tested n.lost c) where
     among-counted : (P : ℕ → Type 0) (spans : List Span) (f : Facts) (m : Mem) (size : ℕ)
         → Every P first spans
         → Holds first f c
@@ -497,16 +495,23 @@ mod _ (first : ℕ → ℕ) where
             by_base (short _ _) _ _ never = grind_qf
             by_base (under _ _) _ _ never = grind_qf
             by_base (exactly _) _ _ never = grind_qf
-            by_index : (scale : Scale) (p : Over) (i : ℕ) → is_index scale p ≡ true
+            by_index : (scale : Scale) (p : Over) (i reach : ℕ) → is_index scale p ≡ true
                 → (p ≡ part_of n i)
-                → c.gpr i ≡ v / factor scale
-            by_index scale (over s' k) i is at_p =
+                → rule.most % factor scale ≡ 0 → reach ≤ factor scale
+                → c.gpr i * factor scale + reach ≤ rule.most
+            by_index scale (over s' k) i reach is at_p evenly fits =
                 let (one, two) = both (eqb (factor s') (factor scale)) _ is in
                 let two = same-key k 0 two in
                 let (value, _) = subst (λ p. IsPart rule first top v p (c.gpr i)) (sym at_p) (tally.parts_are i) in
                 let e : v + k ≡ v = omega in
-                value ∙ ap (λ m. m / factor s') e ∙ ap (λ m. v / m) (same-key _ _ one)
-            by_index _ unclear _ never _ = grind_qf
+                let below = tally.below in
+                let most = at_most in
+                part-within scale v (c.gpr i) rule.most reach (value ∙ ap (λ m. m / factor s') e ∙ ap (λ m. v / m) (same-key _ _ one)) omega evenly fits
+            by_index scale (beneath s' left) i reach is at_p evenly fits =
+                let (one, some_left) = both (eqb (factor s') (factor scale)) _ is in
+                let value = subst (λ p. IsPart rule first top v p (c.gpr i)) (sym at_p) (tally.parts_are i) in
+                part-left scale (c.gpr i) left rule.most reach (subst (λ m. c.gpr i * m + left ≤ rule.most) (same-key _ _ one) value) (is-leb _ _ some_left) evenly fits
+            by_index _ unclear _ _ never _ _ _ = grind_qf
             by_place : (it : Mem) → it ≡ m → is_counted rule n f it size s ≡ true → P (address c.gpr m + offset)
             by_place (Mem.Indexed b i scale (pos z)) e here =
                 let (base_is, here) = both (is_parameter s.register (bound f b.n)) _ here in
@@ -518,10 +523,7 @@ mod _ (first : ℕ → ℕ) where
                 let one = is-leb _ _ one in
                 let within = is-leb _ _ within in
                 let base_is = by_base (bound f b.n) (c.gpr b.n) (so.regs b.n) base_is in
-                let index_is = by_index scale (part_of n i.n) i.n index_is refl in
-                let below = tally.below in
-                let most = at_most in
-                let far = part-within scale v (c.gpr i.n) rule.most (z + size) index_is omega (same-key _ _ evenly) one in
+                let far = by_index scale (part_of n i.n) i.n (z + size) index_is refl (same-key _ _ evenly) one in
                 let at_it : address c.gpr m ≡ (c.gpr b.n + c.gpr i.n * factor scale + z) % 2 ^ 64 = sym (ap (address c.gpr) e) in
                 let place : address c.gpr m + offset ≡ first s.register + (c.gpr i.n * factor scale + z + offset) = omega in
                 subst P (sym place) (all (c.gpr i.n * factor scale + z + offset) omega omega)
@@ -537,7 +539,7 @@ mod _ (first : ℕ → ℕ) where
 
     abbrev pub IsCounted : Option Rule → Count → Core → Type 0
     IsCounted none _ _ = Unit {0}
-    IsCounted (some rule) n c = (v : ℕ) × Counted rule first (limit_of rule first m rule.limit) v n.ahead (part_of n) n.at_zero n.tested c
+    IsCounted (some rule) n c = (v : ℕ) × Counted rule first (limit_of rule first m rule.limit) v n.ahead (part_of n) n.at_zero n.tested n.lost c
 
     among-some : (rule : Option Rule) → KeepsTo rule → (P : ℕ → Type 0) (spans : List Span) (f : Facts) (n : Count) (c : Core)
         → Every P first spans
@@ -710,15 +712,13 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
     calls-none : (nodes : Tree Node) (node : Node) (f : Facts) (l : List Spill) (n : Count) (line : Line)
         → is_ranged it.main.layout rule reach told apart facts spills counts nodes node f l n (some line) ≡ true
         → (node.calls ≡ none) × (leads_well it.main.layout rule reach told apart facts spills counts nodes node f l n line node.ahead ≡ true)
-        × (spares_count it.main.layout rule reach told apart facts spills counts rule node.known f n line.inst ≡ true)
     calls-none nodes node f l n line is =
         let (_, is) = both (only_memory node.marks) _ is in
         let (_, is) = both (not (is_some node.marks.stray) || stores_in (in_some rule n reach f) line.inst) _ is in
         let (_, is) = both (not node.marks.constant || loads_in (in_some rule n told f) line.inst) _ is in
         let (_, is) = both (not node.marks.guarded || stores_in (in_some rule n apart f) line.inst) _ is in
-        let (alone, is) = both (not (is_some node.calls)) _ is in
-        let (sparing, well) = both (spares_count it.main.layout rule reach told apart facts spills counts rule node.known f n line.inst) _ is in
-        (no-call node.calls alone, well, sparing)
+        let (alone, well) = both (not (is_some node.calls)) _ is in
+        (no-call node.calls alone, well)
 
     pub alone : Care steady lines it base Shared permissions
     alone = record {
@@ -760,13 +760,12 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
           → Holds first f c
           → IsCounted first m₀ its n c
           → IfThere (in_some rule n apart f) (λ a. ¬ Shared a) c
-          → spares_count it.main.layout rule reach told apart facts spills counts its known f n line.inst ≡ true
           → (after : Facts) → Holds first after s'.core
           → leads_count it.main.layout rule reach told apart facts spills counts its known f after n line to want ≡ true
           → IsCounted first m₀ its want s'.core
-      count-on none _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = tt
+      count-on none _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = tt
       count-on (some its) keeps holds_so known f n line to want c s' marks there follows ran at_to room at_frame at_top is_known (v, tally) is_beside
-          sparing after after_known gives_so =
+          after after_known gives_so =
           let (sound, is) = both (is_sound_rule its) _ holds_so in
           let (word_in, is) = both (is_covered told its.register its.place) _ is in
           let (limit_in, _) = both (limit_covered told its.register its.limit) _ is in
@@ -777,9 +776,9 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
           let (v', tally') =
             line-counts its first (limit_of its first m₀ its.limit) keeps.at_most keeps.limit_whole sound (word_low, λ place at_place. (limit_is place at_place).1)
               f n v c is_known tally (base + line.next) s' it.main.layout low steady marks known room at_frame at_top line.inst base line.next to refl there
-              follows ran at_to Shared off_stack (in_some rule n apart f) is_beside word_shared (λ place at_place. (limit_is place at_place).0) sparing in
+              follows ran at_to Shared off_stack (in_some rule n apart f) is_beside word_shared (λ place at_place. (limit_is place at_place).0) in
           (v',
-            count-gives its first (limit_of its first m₀ its.limit) after first v' _ _ _ _ want s'.core after_known gives_so tally')
+            count-gives its first (limit_of its first m₀ its.limit) after first v' _ _ _ _ _ want s'.core after_known gives_so tally')
 
       its-line : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
           → look_up lines meet.node.at ≡ some line
@@ -799,7 +798,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
       unfolding alone
       keeps at s t meet line is_line _ s' t' ran (onto_node name _ is_one) meet' (known, (saved_there, (stays, tally))) =
           let its = its-line at s t meet line is_line in
-          let (_, well, sparing) = calls-none it.main.nodes meet.node f l n line its in
+          let (_, well) = calls-none it.main.nodes meet.node f l n line its in
           let so : is_so_at it.main.layout rule reach told apart facts spills counts meet.node f l n line name (some meet'.node) ≡ true =
             subst (λ o. is_so_at it.main.layout rule reach told apart facts spills counts meet.node f l n line name o ≡ true)
               (subst (λ (p : Part). look_up p.nodes name ≡ some meet'.node) (sym (first-part at.part meet'.part meet.promised.0 meet'.is_part)) meet'.is_there)
@@ -843,7 +842,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Option Ru
               (stays,
                 count-on rule keeps_to rule_so meet.node.known f n line meet'.node.at (count_at counts name) s.core s' meet.node.marks here.there follows ran
                   meet'.places.0 omega at_frame top known tally
-                  (λ m size. among-some first m₀ rule keeps_to (λ a. ¬ Shared a) apart f n s.core beside known tally m size) sparing _ after_known count_so)))
+                  (λ m size. among-some first m₀ rule keeps_to (λ a. ¬ Shared a) apart f n s.core beside known tally m size) _ after_known count_so)))
         where
           f : Facts
           f = facts_at facts at.name
@@ -960,16 +959,15 @@ vouched-in-ranges steady lines it rule reach told apart facts spills counts chec
         let (_, wants) = both (limit_covered told its.register its.limit) _ is in
         let word = load_bytes s.core.mem 4 (s.core.gpr its.register + its.place) in
         (word,
-          count-gives its s.core.gpr (limit_of its s.core.gpr s.core.mem its.limit) at_first s.core.gpr word 0 (part_of at_start) false none _ s.core
+          count-gives its s.core.gpr (limit_of its s.core.gpr s.core.mem its.limit) at_first s.core.gpr word 0 (part_of at_start) false none false _ s.core
             (first-holds s.core) wants record {
               below = keeps.below;
               whole = keeps.whole;
-              word = let e : word ≡ word + 0 = omega in e;
-              room = room_of its keeps sound;
+              enough = keeps.enough;
+              there = λ _. (let e : word ≡ word + 0 = omega in e, (room_of its keeps sound, by_limit its.limit refl));
               parts_are = λ _. tt;
               zero_is = λ never. grind_qf;
               test_is = tt;
-              limited = by_limit its.limit refl;
             })
       where
         room_of : (its : Rule) → Keeps its s.core.gpr s.core.mem → is_sound_rule its ≡ true → load_bytes s.core.mem 4 (s.core.gpr its.register + its.place) + 0 < 2 ^ 32

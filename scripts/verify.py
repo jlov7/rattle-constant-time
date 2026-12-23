@@ -34,6 +34,8 @@ MODULES = {
     "AppendLanesExample": ("message_shows", "runs of it, and why it has to know how full the state can be"),
     "AppendByte": ("on_the_processor", "taking in a single byte is constant-time"),
     "AppendByteExample": ("theorem_applies", "a run of that"),
+    "AppendBytes": ("on_the_processor", "taking in any number of bytes that there is room for is constant-time"),
+    "AppendBytesExample": ("message_shows", "runs of that, and why there has to be room"),
 }
 # A change to a certificate, and the declaration that AnTT then has to refuse.
 FIRST_BYTE = ("the code has another first byte", r"(\(fork START \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled")
@@ -55,6 +57,12 @@ INPUT = [
     ("how full the state is may be secret", r"(^told = .*?to = )208", r"\g<1>204", "ranged"),
 ]
 ONE_BYTE = [FIRST_BYTE, ("the state may hold 201 bytes, not 200", r"(^rule = .*?most = )200", r"\g<1>201", "ranged")]
+BYTES = [
+    FIRST_BYTE,
+    ("the state may hold 201 bytes, not 200", r"(^rule = .*?most = )200", r"\g<1>201", "ranged"),
+    ("nothing is said of how much room there is", r"(^rule = .*?asked = )some 2", r"\g<1>none", "ranged"),
+    ("the length may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){2})public", r"\1secret", "accepted"),
+]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
@@ -62,6 +70,7 @@ CERTIFICATES = {
     "ExtractLanes": (16544, "SHA-3 output", OUTPUT),
     "AppendLanes": (15472, "SHA-3 input", INPUT),
     "AppendByte": (18272, "SHA-3 input, one byte", ONE_BYTE),
+    "AppendBytes": (18592, "SHA-3 input, bytes", BYTES),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 

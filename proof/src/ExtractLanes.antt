@@ -21,7 +21,7 @@ from RattleIntegers.Integer use negsuc, pos
 from Timing.Together use are_inside, listed-is-careful
 from Timing.Bounds use Bound, Facts, Test, against, anything, compared, exactly, parameter, short, under, untested
 from Timing.Ranged use Every, KeepsTo, Span, all_ranged, same-with-ranges
-from Timing.Counted use Count, Over, Rule, over, unclear
+from Timing.Counted use Count, Over, Rule, beneath, over, unclear
 from Timing.Spilled use Spill
 from Timing.Statement use Comparable, Placed
 from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
@@ -2234,8 +2234,8 @@ spills = (fork 175 [ spill 216 (parameter 13), spill 224 (parameter 12), spill 2
          (fork 326 [ spill 216 (parameter 13), spill 224 (parameter 12), spill 232 (parameter 5), spill 240 (parameter 3), spill 272 (parameter 7), spill 280 (parameter 1), spill 288 (parameter 6), spill 296 (under 1 1) ] leaf leaf)
          (fork 328 [ spill 216 (parameter 13), spill 224 (parameter 12), spill 232 (parameter 5), spill 240 (parameter 3), spill 272 (parameter 7), spill 280 (parameter 1), spill 288 (parameter 6), spill 296 (under 1 1) ] leaf leaf))))))))
 
-abbrev count_is : ℕ → List Over → Bool → Option ℕ → Count
-count_is ahead parts at_zero tested = record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested }
+abbrev count_is : ℕ → List Over → Bool → Option ℕ → Bool → Count
+count_is ahead parts at_zero tested lost = record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested; lost = lost }
 
 -- No number in memory has to keep to a rule.
 abbrev pub rule : Option Rule
