@@ -8,6 +8,7 @@ pub mod AppendBytesExample
 pub mod AppendExample
 pub mod AppendLanes
 pub mod AppendLanesExample
+pub mod AppendReturned
 pub mod Bounds
 pub mod Branch
 pub mod Calls
@@ -36,6 +37,7 @@ pub mod Reading
 pub mod Ready
 pub mod Relation
 pub mod Remaining
+pub mod Returned
 pub mod Seen
 pub mod Settled
 pub mod Sound

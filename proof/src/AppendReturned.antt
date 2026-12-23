@@ -1,0 +1,62 @@
+-- What holds once `append` has returned: the number keeps to the rule again, so another call can follow. The certificate is in Append.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌
+from Timing.Append use
+    accepted, apart, certificate, counts, facts, inside, labels, lines, long, no_open_flag, ranged, reach, rests, same_for_all, spills, told
+from Timing.Counted use Keeps, Rule
+from Timing.Ranged use Every
+from Timing.Returned use Back, OfRule, Restored, ends_well, gets_to, keeps-next, restored-by-a-call
+from Timing.Statement use Comparable, Elsewhere, Placed
+from Timing.Steady use listed
+from Timing.Together use listed-is-careful
+from Timing.Watched use watched
+from Rattle.machine.types use Scale
+from Rattle.x64.specs.State use State
+from std.Bool use true
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- The rule of the certificate.
+abbrev pub its_rule : Rule
+its_rule = record { register = 7; place = 204; limit = some 200; step = Scale.X1; most = 200; asked = none; rounded = true }
+
+pub ends : ends_well counts long rests certificate.exits lines certificate.main.nodes ≡ true
+ends = refl
+
+-- Under what `same_for_all` asks: if the first call has returned after so many steps, the second has returned to the same place, after as many. In both memories the
+-- number keeps to the rule again, with the limit that it had, and every public byte is the same in both.
+pub restored : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → Every (Elsewhere base low Shared certificate.main.layout) s.core.gpr reach
+    → Every Shared s.core.gpr told
+    → Every (λ a. ¬ Shared a) s.core.gpr apart
+    → Keeps its_rule s.core.gpr s.core.mem
+    → (steps : ℕ) (s' : State)
+    → gets_to lines base steps s ≡ some s'
+    → Back lines certificate.exits base s'.pc
+    → (t' : State) × ((gets_to lines base steps t ≡ some t') × (t'.pc ≡ s'.pc) × Restored its_rule s.core.gpr s.core.mem Shared s'.core.mem t'.core.mem)
+restored = restored-by-a-call listed lines certificate labels its_rule reach told apart facts spills counts long rests listed-is-careful accepted no_open_flag inside ranged ends
+
+-- So the rule doesn't have to be asked for again. `s'` is where a call has returned, and `s` and `t` are two calls that come after it, for
+-- the same state, with nothing written since over how much it has taken or how much it takes between stirs.
+pub same_again : (base low : ℕ) (Shared : ℕ → Type 0) (first : ℕ → ℕ) (s' s t : State)
+    → Keeps its_rule first s'.core.mem
+    → s.core.gpr its_rule.register ≡ first its_rule.register
+    → ((a : ℕ) → OfRule its_rule first a → s.core.mem a ≡ s'.core.mem a)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → Every (Elsewhere base low Shared certificate.main.layout) s.core.gpr reach
+    → Every Shared s.core.gpr told
+    → Every (λ a. ¬ Shared a) s.core.gpr apart
+    → (steps : ℕ)
+    → watched listed lines base steps s ≡ watched listed lines base steps t
+same_again base low Shared first s' s t keeps at_same same room small placed alike off opened beside steps =
+    same_for_all base low Shared s t room small placed alike off opened beside
+      (keeps-next its_rule first s.core.gpr s'.core.mem s.core.mem refl at_same same keeps) steps
