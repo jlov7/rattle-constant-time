@@ -268,14 +268,17 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
 def can_be_met(claim: Claim) -> None:
     """Refuses a claim about ranges that contradict each other. No call would meet it, so the theorem would say nothing."""
     told, apart = claim.told or (), claim.apart or ()
-    for r in (*claim.writes, *told, *apart):
-        if any(name not in (*claim.public, "rsp") for name in (r.register, r.count) if name):
+    stack = claim.below + claim.above
+    for r, room in [(r, stack) for r in (*claim.writes, *told)] + [(r, 0) for r in apart]:
+        if r.register not in (*claim.public, "rsp") or (r.count and r.count not in claim.public):
             sys.exit("audit: a range goes by a register that may differ between the calls")
-        if r.end + r.unit > 2**64:
+        # What has to be off the function's part of the stack has to leave room for it.
+        if r.end + r.unit + room > 2**64:
             sys.exit("audit: no caller can meet this: a range is larger than memory")
     if any(r.register == "rsp" and r.start < claim.above for r in (*claim.writes, *told)):
         sys.exit("audit: no caller can meet this: bytes of the function's own part of the stack have to be off it")
-    # Ranges whose length depends on a register are compared as if it held 1. That finds no overlap that starts further on.
+    # Ranges whose length depends on a register are compared as if it held 1. An overlap that starts further on
+    # only limits how long they can be, and `describe` says that they may not overlap.
     if any(a.register == b.register and a.start < b.end + b.unit and b.start < a.end + a.unit for a in told for b in apart):
         sys.exit("audit: no caller can meet this: some bytes have to be public, and may not be")
 
@@ -306,6 +309,7 @@ def describe(claim: Claim, covered: dict[int, int]) -> str:
     if claim.told is not None and claim.apart is not None:
         lines.insert(4, f"  in memory, has to be public, and off its own part of the stack: {in_words(claim.told)}")
         lines.insert(5, f"  may not be public, as secrets are stored there: {in_words(claim.apart)}")
+        lines.insert(6, "    (so a call where these overlap isn't covered, and that can limit how long they may be)")
     lines.append("  and as always: its part of the stack and these ranges lie within memory, and the program below 2^47")
     if claim.tilt is not None:
         lines.append(f"  only for calls where the stack pointer leaves {claim.tilt} when divided by 64")

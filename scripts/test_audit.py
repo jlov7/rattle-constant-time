@@ -69,6 +69,13 @@ RANGES_REFUSED = [
     ("ask that its own stack is off its stack", r"\nreach = \[ ", r"\nreach = [ record { register = 4; from = 0; to = 8; unit = 0; count = 0 }, "),
     ("ask that the buffer is public and not", r"\ntold = \[ ", r"\ntold = [ record { register = 6; from = 0; to = 0; unit = 8; count = 1 }, "),
     ("give a range that is larger than memory", r"(\ntold = .*?from = )200; to = 208", rf"\g<1>{2**64}; to = {2**64 + 8}"),
+    ("give a range that leaves no room for the stack", r"(\ntold = .*?from = )200; to = 208", rf"\g<1>{2**64 - 16}; to = {2**64 - 8}"),
+    (
+        "write and store secrets in a range that leaves no room for the stack",
+        r"(?s)(\nreach = \[ )(.*?\napart = \[ )",
+        rf"\1record {{ register = 6; from = 0; to = {2**64 - 8}; unit = 0; count = 0 }}, \2record {{ register = 6; from = 0; to = {2**64 - 8}; unit = 0; count = 0 }}, ",
+    ),
+    ("count with the stack pointer", r"(\nreach = \[ .*?count = )1", r"\g<1>4"),
     ("say what is public by a register that may differ", r"(\ntold = \[ record \{ register = )7", r"\g<1>8"),
     ("count with a register that may differ", r"(\napart = \[ .*?count = )1", r"\g<1>8"),
     ("compute what is public", r"(\ntold = )(\[.*?\])\n", r"\1(λ x. x) \2\n"),
