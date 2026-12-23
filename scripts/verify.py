@@ -30,6 +30,10 @@ MODULES = {
     "Example": ("is_needed", "a small example, and why the condition on the result is needed"),
     "ExtractLanes": ("on_the_processor", "a step of writing out SHA-3's result is constant-time"),
     "ExtractLanesExample": ("state_shows", "runs of it, and why its result can't go over public data"),
+    "AppendLanes": ("on_the_processor", "a step of taking a message into SHA-3 is constant-time"),
+    "AppendLanesExample": ("message_shows", "runs of it, and why it has to know how full the state can be"),
+    "AppendByte": ("on_the_processor", "taking in a single byte is constant-time"),
+    "AppendByteExample": ("theorem_applies", "a run of that"),
 }
 # A change to a certificate, and the declaration that AnTT then has to refuse.
 FIRST_BYTE = ("the code has another first byte", r"(\(fork START \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled")
@@ -38,17 +42,26 @@ X25519 = [
     ("it writes 31 bytes, not 32", r"(\(fork 0 \[ record \{ register = 7; from = 0; to = )32", r"\g<1>31", "pointed"),
     ("the secret key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){6})public", r"\1secret", "accepted"),
 ]
-SHA3 = [
+OUTPUT = [
     FIRST_BYTE,
     ("only half of its place in the state is public", r"(^told = .*?to = )208", r"\g<1>204", "ranged"),
     ("secrets may go over what is public", r"^apart = .*$", "apart = []", "ranged"),
     ("the length may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){1})public", r"\1secret", "accepted"),
 ]
+INPUT = [
+    FIRST_BYTE,
+    ("the state may hold 208 bytes, not 200", r"(^rule = .*?most = )200", r"\g<1>208", "ranged"),
+    ("nothing is said of how full the state is", r"^rule = .*$", "rule = none", "ranged"),
+    ("how full the state is may be secret", r"(^told = .*?to = )208", r"\g<1>204", "ranged"),
+]
+ONE_BYTE = [FIRST_BYTE, ("the state may hold 201 bytes, not 200", r"(^rule = .*?most = )200", r"\g<1>201", "ranged")]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
     "PublicKey": (45504, "public key", X25519),
-    "ExtractLanes": (16544, "SHA-3 output", SHA3),
+    "ExtractLanes": (16544, "SHA-3 output", OUTPUT),
+    "AppendLanes": (15472, "SHA-3 input", INPUT),
+    "AppendByte": (18272, "SHA-3 input, one byte", ONE_BYTE),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 

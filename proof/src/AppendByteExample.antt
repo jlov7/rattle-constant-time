@@ -1,0 +1,131 @@
+-- What the theorem asks can be met, for `append_byte` as it was compiled.
+--
+-- The state is at 2^24. Its first 200 bytes are secret. The four from byte 204 on are public: how many bytes it has taken since it
+-- was last stirred. All else from 2^24 on is secret, and so is the byte that is added.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.AppendByte use certificate, lines, same_for_all
+from Timing.Known use is_public, secret
+from Timing.Statement use Comparable, Placed
+from Timing.Steady use listed
+from Timing.Watched use leaves, watched
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.State use State
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from X86.Arith.Scalar use AluOp-apply, resultFlags
+unfoldable from X86.Base.Bits use bit
+unfoldable from X86.Std.BitVec use ofNat, toNat, ◌&&&◌
+unfoldable from Rattle.x64.specs.Values use alu_flags, alu_val
+unfoldable from RattleLemmas.Instructions use perform
+unfoldable from RattleLemmas.Memory use allowed, load_bytes, store_bytes, update
+from RattleLemmas.Memory use writable
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inr
+from std.Option use none
+from std.Path use refl, subst, ◌≡◌
+
+abbrev state : ℕ
+state = 16777216
+
+abbrev low : ℕ
+low = 1048576
+
+-- So many bytes taken, and these secrets.
+abbrev memory : (n : ℕ) (secrets : ℕ → ℕ) → ℕ → ℕ
+memory n secrets a = cond (leb (state + 204) a && ltb a (state + 208)) (cond (eqb a (state + 204)) n 0) (cond (leb state a) (secrets a) 0)
+
+abbrev start : (n byte : ℕ) → (secrets : ℕ → ℕ) → State
+start n byte secrets = record {
+  core = record {
+    gpr = λ r. cond (eqb r 7) state (cond (eqb r 6) (state + 204) (cond (eqb r 2) byte (cond (eqb r 4) (low + certificate.main.layout.depth) 0)));
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = memory n secrets;
+    perm = λ _. writable;
+  };
+  pc = 4096 + certificate.main.start;
+}
+
+abbrev place : ℕ → Type 0
+place a = (state + 204 ≤ a) × (a < state + 208)
+
+no : false ≡ true → ⊥
+no is = grind_qf
+
+outside : (n : ℕ) (one other : ℕ → ℕ) (a : ℕ) → leb state a ≡ false → memory n one a ≡ memory n other a
+outside n one other a is = by_place (leb (state + 204) a && ltb a (state + 208)) (leb state a) is
+  where
+    by_place : (there secret_there : Bool) → secret_there ≡ false
+        → cond there (cond (eqb a (state + 204)) n 0) (cond secret_there (one a) 0) ≡ cond there (cond (eqb a (state + 204)) n 0) (cond secret_there (other a) 0)
+    by_place true _ _ = refl
+    by_place false false _ = refl
+    by_place false true never = grind_qf
+
+before : (a : ℕ) → a < state → leb state a ≡ false
+before _ below = grind_qf
+
+within : (n : ℕ) (one other : ℕ → ℕ) (a : ℕ) → place a → memory n one a ≡ memory n other a
+within n one other a (above, below) = by_place (leb (state + 204) a && ltb a (state + 208)) (is a above below)
+  where
+    is : (a : ℕ) → state + 204 ≤ a → a < state + 208 → (leb (state + 204) a && ltb a (state + 208)) ≡ true
+    is a above below = grind_qf
+    by_place : (there : Bool) → there ≡ true
+        → cond there (cond (eqb a (state + 204)) n 0) (cond (leb state a) (one a) 0) ≡ cond there (cond (eqb a (state + 204)) n 0) (cond (leb state a) (other a) 0)
+    by_place true _ = refl
+    by_place false never = grind_qf
+
+by_register : (n : ℕ) (byte : ℕ) (secrets : ℕ → ℕ) → byte < 256 → (r : ℕ) → (start n byte secrets).core.gpr r < 2 ^ 64
+by_register n byte _ small r = by_four (eqb r 7) (eqb r 6) (eqb r 2) (eqb r 4)
+  where
+    by_four : (a b c d : Bool) → cond a state (cond b (state + 204) (cond c byte (cond d (low + certificate.main.layout.depth) 0))) < 2 ^ 64
+    by_four true _ _ _ = omega
+    by_four false true _ _ = omega
+    by_four false false true _ = omega
+    by_four false false false true = omega
+    by_four false false false false = omega
+
+at_two : (r : ℕ) → eqb r 2 ≡ true → r ≡ 2
+at_two _ is = grind_qf
+
+-- Of the registers, the byte is in one that is secret, and only that one is different.
+public_so : (n byte byte' : ℕ) (one other : ℕ → ℕ) (r : ℕ)
+    → is_public (get_or certificate.main.parameters r secret) ≡ true
+    → (start n byte one).core.gpr r ≡ (start n byte' other).core.gpr r
+public_so n byte byte' one other r is = by_two (eqb r 2) refl is
+  where
+    by_two : (it : Bool) → eqb r 2 ≡ it → is_public (get_or certificate.main.parameters r secret) ≡ true
+        → cond (eqb r 7) state (cond (eqb r 6) (state + 204) (cond it byte (cond (eqb r 4) (low + certificate.main.layout.depth) 0)))
+          ≡ cond (eqb r 7) state (cond (eqb r 6) (state + 204) (cond it byte' (cond (eqb r 4) (low + certificate.main.layout.depth) 0)))
+    by_two false _ _ = refl
+    by_two true e is = absurd (no (subst (λ q. is_public (get_or certificate.main.parameters q secret) ≡ true) (at_two r e) is))
+
+-- Whatever the state is and whatever byte is added, both runs look the same.
+pub theorem_applies : (n byte byte' : ℕ) (one other : ℕ → ℕ) (steps : ℕ)
+    → n < 200
+    → byte < 256
+    → watched listed lines 4096 steps (start n byte one) ≡ watched listed lines 4096 steps (start n byte' other)
+unfolding load_bytes
+theorem_applies n byte byte' one other steps below small =
+    same_for_all 4096 low place (start n byte one) (start n byte' other) omega (by_register n byte one small)
+      record { room = omega; code_room = omega; off_stack = λ _ (above, _). inr omega; frozen = λ never. absurd (no never); aligned = λ never. absurd (no never) }
+      record {
+        return_address = λ k under. outside n one other (low + certificate.main.layout.depth + k) (before _ omega);
+        returns_away = (omega, refl); starts = (refl, refl); public_parameters = public_so n byte byte' one other;
+        public_arguments = λ _ never. grind_qf; stack = (refl, refl);
+        shared = λ a there. within n one other a there; permissions = refl;
+      }
+      ((omega, λ a _ _. inr omega), ((omega, λ a _ _. inr omega), tt))
+      ((omega, λ a above under. (omega, omega)), tt)
+      ((omega, λ a from to (above, under). omega), tt)
+      record { below = omega; at_most = omega; whole = omega; limit_whole = refl }
+      steps
+
+-- A run that returns.
+gets_there : (watched listed lines 4096 20 (start 199 77 λ a. a % 256)).end ≡ leaves
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word
+gets_there = refl
