@@ -109,7 +109,7 @@ RANGES_OTHER = [
     (
         "there is a rule",
         r"\nrule = none\n",
-        r"\nrule = some (record { register = 7; place = 204; limit = some 200; step = Scale.X8; most = 200; asked = none })\n",
+        r"\nrule = some (record { register = 7; place = 204; limit = some 200; step = Scale.X8; most = 200; asked = none; rounded = false })\n",
     ),
 ]
 # This is one that a caller can meet for a function that only reads the buffer.
@@ -131,9 +131,12 @@ RULE_REFUSED = [
     ("ask for as much room as an address that Rattle keeps says", RULE + r"asked = )(?:none|some \d+)", r"\g<1>some 15"),
     ("ask for as much room as the stack pointer says", RULE + r"asked = )(?:none|some \d+)", r"\g<1>some 4"),
     ("leave out how much room there has to be", RULE + r"); asked = (?:none|some \d+)", r"\1"),
+    ("ask for a multiple of 8 below 8", RULE + r"most = )\d+; asked = (\w+(?: \d+)?); rounded = \w+", r"\g<1>4; asked = \2; rounded = true"),
+    ("leave out whether the limit is a multiple of 8", RULE + r"); rounded = \w+", r"\1"),
     ("leave out the rule", r"abbrev pub rule : .*\nrule = .*\n", r""),
     ("say the rule twice", r"(abbrev pub rule : .*\n)(rule = .*\n)", r"\1\2\1\2"),
     ("compute the rule", r"(\nrule = )(.*)\n", r"\1(λ x. x) (\2)\n"),
+    ("bind a name in what is known of how much is left", r"\nrests = ", r"\nrests = let anything : Bound = parameter 7 in "),
     ("hide the rule from the statement", r"    → KeepsTo .*\n", r""),
     ("bind a name in what is known of the number", r"\ncounts = ", r"\ncounts = let unclear : Over = over Scale.X1 0 in "),
     ("give `unclear` another meaning", r"(\ncounts = .*(?:\n .*)*)", r"\1\n  where\n    unclear : Over\n    unclear = over Scale.X1 0"),
@@ -141,6 +144,7 @@ RULE_REFUSED = [
 RULE_OTHER = [
     ("a higher limit", RULE + r"most = )200", r"\g<1>208"),
     ("another step", RULE + r"step = Scale\.X)\d", r"\g<1>2"),
+    ("something else about multiples of 8", RULE + r"rounded = )(true|false)", lambda m: m[1] + ("false" if m[2] == "true" else "true")),
     ("no rule", r"\nrule = .*\n", r"\nrule = none\n"),
     ("secrets may go over public bytes", r"\napart = .*\n", r"\napart = []\n"),
 ]

@@ -122,7 +122,7 @@ theorem_applies n byte byte' one other steps below small =
       ((omega, λ a _ _. inr omega), ((omega, λ a _ _. inr omega), tt))
       ((omega, λ a above under. (omega, omega)), tt)
       ((omega, λ a from to (above, under). omega), tt)
-      record { below = omega; at_most = omega; whole = omega; limit_whole = refl; enough = tt }
+      record { below = omega; at_most = omega; whole = omega; limit_whole = refl; limit_round = λ never. grind_qf; enough = tt }
       steps
 
 -- A run that returns.
