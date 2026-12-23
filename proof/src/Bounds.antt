@@ -1,0 +1,663 @@
+-- How far a register is from what another one held when the function was called, along one run.
+--
+-- To say that `p[i]` stays within a buffer, a certificate says at each node of the first function what is known of its
+-- registers: that one still holds a parameter, or that it is at least so far below one, such as a length. This goes over that
+-- once. An instruction that isn't in the list below leaves nothing known of what it writes. What a comparison says is known
+-- after the branch that follows it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Known use assign
+from Timing.Relation use both
+from Timing.Writing use assign-other, assign-same
+from Rattle.machine.types use Size, Width as Written
+from Rattle.x64.specs.Exec use goto
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use Flags
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, distance
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.specs.Values use alu_flags, alu_val
+from Rattle.x64.types use AluOp, Coding, Cond, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rm, UnaryOp
+from Rattle.x64_theory.specs.Lemmas.Alu use add_is, alu_flags_cut, xor_same
+from Rattle.x64_theory.specs.Lemmas.Conds use answer, holds_is
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLanguage.Options use only_if, ◌>>=◌
+from RattleLemmas.Instructions use
+    read_all, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, write, write_all
+unfoldable from RattleLemmas.Instructions use perform
+unfoldable from RattleLemmas.Memory use update
+from RattleLemmas.Memory use allowed, can_write
+from RattleLemmas.Options use IfSome
+from RattleLemmas.Processor use at, set_flags, set_gpr, set_high, store
+unfoldable from RattleLemmas.Processor use store_lanes
+from RattleLemmas.Proofs.Memory use update_other, update_same
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Widths use w32, w64
+from RattleLemmas.Words use displace, low_part
+from native.Bits use bit_and_self
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What is said
+
+-- Of a register, by what register `e` held when the function was called.
+pub data Bound : Type 0 where
+  anything : Bound
+  -- The same.
+  parameter : (e : ℕ) → Bound
+  -- That, less `c`.
+  short : (e c : ℕ) → Bound
+  -- At most that, less `c`.
+  under : (e c : ℕ) → Bound
+  -- This number.
+  exactly : ℕ → Bound
+
+-- What the carry and the zero flag say.
+pub data Test : Type 0 where
+  untested : Test
+  -- They are from comparing one register with another, or with a number.
+  compared : (r x : ℕ) → Test
+  against : (r n : ℕ) → Test
+
+pub record Facts : Type 0 where
+  -- By register.
+  pub regs : List Bound
+  -- What each register held at least when the function was called.
+  pub least : List ℕ
+  pub test : Test
+
+abbrev pub bound : Facts → ℕ → Bound
+bound f r = get_or f.regs r anything
+
+abbrev pub at_least : Facts → ℕ → ℕ
+at_least f e = get_or f.least e 0
+
+abbrev pub no_facts : Facts
+no_facts = record { regs = []; least = []; test = untested }
+
+-- ## What it means
+
+mod _ (first : ℕ → ℕ) where
+  abbrev pub Bounded : Bound → ℕ → Type 0
+  Bounded anything _ = Unit {0}
+  Bounded (parameter e) a = a ≡ first e
+  Bounded (short e c) a = a + c ≡ first e
+  Bounded (under e c) a = a + c ≤ first e
+  Bounded (exactly n) a = (a ≡ n) × (n < 2 ^ 64)
+
+  abbrev pub Says : (a b : ℕ) → Flags → Type 0
+  Says a b f = (f.cf ≡ some (ltb a b)) × (f.zf ≡ some (eqb a b))
+
+  abbrev pub Tested : Test → Core → Type 0
+  Tested untested _ = Unit {0}
+  Tested (compared r x) c = Says (c.gpr r % 2 ^ 64) (c.gpr x % 2 ^ 64) c.flags
+  Tested (against r n) c = Says (c.gpr r % 2 ^ 64) n c.flags
+
+  pub record Holds (f : Facts) (c : Core) : Type 0 where
+    pub regs : (r : ℕ) → Bounded (bound f r) (c.gpr r)
+    pub least : (e : ℕ) → at_least f e ≤ first e
+    pub test : Tested f.test c
+
+-- ## What an operation leaves
+
+abbrev pub raised : Bound → ℕ → Bound
+raised (under e c) n = cond (leb n c) (under e (c - n)) anything
+raised (exactly m) n = cond (ltb (m + n) (2 ^ 64)) (exactly (m + n)) anything
+raised _ _ = anything
+
+abbrev pub lowered : (least : ℕ) → Bound → ℕ → Bound
+lowered least (parameter e) n = cond (leb n least) (short e n) anything
+lowered _ _ _ = anything
+
+abbrev pub least_of : Facts → Bound → ℕ
+least_of f (parameter e) = at_least f e
+least_of _ _ = 0
+
+-- What it puts in the one register that it writes, if any.
+abbrev pub worth : Facts → Op → Bound
+worth f (Op.Mov Size.S64 _ (Rm.Reg r)) = bound f r.n
+worth f (Op.Lea Size.S64 _ (Mem.Base b (negsuc n))) = lowered (least_of f (bound f b.n)) (bound f b.n) (suc n)
+worth f (Op.Unary UnaryOp.Inc Written.W64 (Rm.Reg r)) = raised (bound f r.n) 1
+worth f (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos n))) = cond (ltb n (2 ^ 63)) (raised (bound f r.n) n) anything
+worth _ (Op.Alu AluOp.Xor Written.W32 d (Rm.Reg r)) = cond (eqb d.n r.n) (exactly 0) anything
+worth _ (Op.Alu AluOp.Xor Written.W64 d (Rm.Reg r)) = cond (eqb d.n r.n) (exactly 0) anything
+worth _ _ = anything
+
+abbrev pub tests : Op → Test
+tests (Op.Alu AluOp.Cmp Written.W64 r (Rm.Reg x)) = compared r.n x.n
+tests (Op.AluImm AluOp.Cmp (Rm.Reg r) (Imm.I64 (pos n))) = cond (ltb n (2 ^ 63)) (against r.n n) untested
+tests (Op.Test Written.W64 (Rm.Reg a) b) = cond (eqb a.n b.n) (against a.n 0) untested
+tests _ = untested
+
+abbrev pub put_in : List Dst → Bound → List Bound → List Bound
+put_in [] _ regs = regs
+put_in (to_gpr r ∷ rest) v regs = put_in rest v (assign anything regs r v)
+put_in (_ ∷ rest) v regs = put_in rest v regs
+
+abbrev pub after_op : Facts → Op → Facts
+after_op f op = record { regs = put_in (meaning op).writes (worth f op) f.regs; least = f.least; test = tests op }
+
+-- ## What a branch says
+
+-- Which way it went, of a comparison of `a` with `b`.
+pub data Way : Type 0 where
+  less : Way
+  not_less : Way
+  same : Way
+  other : Way
+  either : Way
+
+abbrev pub way : Cond → (taken : Bool) → Way
+way Cond.B true = less
+way Cond.B false = not_less
+way Cond.Ae true = not_less
+way Cond.Ae false = less
+way Cond.E true = same
+way Cond.E false = other
+way Cond.Ne true = other
+way Cond.Ne false = same
+way _ _ = either
+
+abbrev pub below : Bound → Bound
+below (parameter e) = under e 1
+below (short e c) = under e (suc c)
+below (under e c) = under e (suc c)
+below _ = anything
+
+-- What was known, unless more is known now. A comparison is of the lower 64 bits, so it says nothing of a register of which
+-- nothing is known.
+abbrev pub sharper : (was now : Bound) → Bound
+sharper (under _ _) (under e c) = under e c
+sharper (exactly _) (under e c) = under e c
+sharper was _ = was
+
+abbrev pub apart_from : (was limit : Bound) → Bound
+apart_from (under e zero) (parameter e') = cond (eqb e e') (under e 1) (under e 0)
+apart_from was _ = was
+
+abbrev pub raise_least : Bound → ℕ → List ℕ → List ℕ
+raise_least (parameter e) n least = cond (leb n (get_or least e 0)) least (assign 0 least e n)
+raise_least _ _ least = least
+
+abbrev pub learned : Facts → Test → Way → Facts
+learned f (compared r x) less = record f { regs = assign anything f.regs r (sharper (bound f r) (below (bound f x))); test = untested }
+learned f (compared r x) other = record f { regs = assign anything f.regs r (apart_from (bound f r) (bound f x)); test = untested }
+learned f (against r n) not_less = record f { least = raise_least (bound f r) n f.least; test = untested }
+learned f (against r zero) other = record f { least = raise_least (bound f r) 1 f.least; test = untested }
+learned f _ _ = record f { test = untested }
+
+-- A jump that goes somewhere else than on.
+abbrev pub leaves_line : ℤ → Bool
+leaves_line (pos n) = ltb 0 n && ltb n (2 ^ 63)
+leaves_line (negsuc n) = ltb n (2 ^ 63)
+
+-- What is known at the line at `to`, after the one before `next`.
+abbrev pub after_line : Facts → Inst → (next to : ℕ) → Facts
+after_line f (Inst.Op _ op) _ _ = after_op f op
+after_line f (Inst.Jmp _) _ _ = record f { test = untested }
+after_line f (Inst.Jcc k r) next to =
+    cond (eqb to next)
+      (cond (leaves_line (distance r)) (learned f f.test (way k false)) (record f { test = untested }))
+      (learned f f.test (way k true))
+after_line f _ _ _ = record no_facts { least = f.least }
+
+-- ## Proofs
+
+same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same-key _ _ is = grind_qf
+
+other-key : (a b : ℕ) → eqb a b ≡ false → a ≢ b
+other-key _ _ is = grind_qf
+
+is-ltb : (a b : ℕ) → ltb a b ≡ true → a < b
+is-ltb _ _ is = grind_qf
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+-- One of two, by a test.
+either-way : {A : Type 0} (P : A → Type 0) (test : Bool) (a b : A) → (test ≡ true → P a) → (test ≡ false → P b) → P (cond test a b)
+either-way _ true _ _ on _ = on refl
+either-way _ false _ _ _ off = off refl
+
+by-key : {A : Type 0} (P : A → Type 0) (default : A) (l : List A) (at' : ℕ) (a : A) (r : ℕ)
+    → (r ≡ at' → P a)
+    → (r ≢ at' → P (get_or l r default))
+    → P (get_or (assign default l at' a) r default)
+by-key P default l at' a r here there = by_test (eqb r at') refl
+  where
+    by_test : (test : Bool) → eqb r at' ≡ test → P (get_or (assign default l at' a) r default)
+    by_test true is =
+        let same = same-key r at' is in
+        subst (λ n. P (get_or (assign default l at' a) n default)) (sym same) (subst P (sym (assign-same default l at' a)) (here same))
+    by_test false is = subst P (sym (assign-other default l at' a r (other-key r at' is))) (there (other-key r at' is))
+
+mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
+  raised-holds : (b : Bound) (a n : ℕ) → Bounded first b a → Bounded first (raised b n) ((a + n) % 2 ^ 64)
+  raised-holds (under e c) a n is =
+      either-way (λ b. Bounded first b ((a + n) % 2 ^ 64)) (leb n c) _ _
+        (λ fits. let fits = is-leb n c fits in let top = small e in omega) λ _. tt
+  raised-holds (exactly m) a n (is, _) =
+      either-way (λ b. Bounded first b ((a + n) % 2 ^ 64)) (ltb (m + n) (2 ^ 64)) _ _
+        (λ fits. let fits = is-ltb (m + n) (2 ^ 64) fits in (omega, fits)) λ _. tt
+  raised-holds anything _ _ _ = tt
+  raised-holds (parameter _) _ _ _ = tt
+  raised-holds (short _ _) _ _ _ = tt
+
+  lowered-holds : (f : Facts) (b : Bound) (a n : ℕ)
+      → ((e : ℕ) → at_least f e ≤ first e)
+      → Bounded first b a
+      → Bounded first (lowered (least_of f b) b (suc n)) (displace a (negsuc n))
+  lowered-holds f (parameter e) a n least is =
+      either-way (λ b. Bounded first b (displace a (negsuc n))) (leb (suc n) (at_least f e)) _ _
+        (λ fits. let fits = is-leb (suc n) (at_least f e) fits in let above = least e in let top = small e in omega) λ _. tt
+  lowered-holds _ anything _ _ _ _ = tt
+  lowered-holds _ (short _ _) _ _ _ _ = tt
+  lowered-holds _ (under _ _) _ _ _ _ = tt
+  lowered-holds _ (exactly _) _ _ _ _ = tt
+
+  -- ## What a comparison says
+
+  equal-is : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → eqb ((a + 2 ^ 64 - b) % 2 ^ 64) 0 ≡ eqb a b
+  equal-is a b p q = by_test (eqb a b) refl
+    where
+      zero-is : (n : ℕ) → n ≡ 0 → eqb n 0 ≡ true
+      zero-is _ is = grind_qf
+      not-zero : (n : ℕ) → n ≢ 0 → eqb n 0 ≡ false
+      not-zero _ is = grind_qf
+      by_test : (test : Bool) → eqb a b ≡ test → eqb ((a + 2 ^ 64 - b) % 2 ^ 64) 0 ≡ test
+      by_test true is = let same = same-key a b is in zero-is _ omega
+      by_test false is = let apart = other-key a b is in not-zero _ omega
+
+  compare-says : (a b : ℕ) → Says first (a % 2 ^ 64) (b % 2 ^ 64) (alu_flags AluOp.Cmp 0 w64 a b)
+  compare-says a b =
+      subst (Says first (a % 2 ^ 64) (b % 2 ^ 64)) (sym (alu_flags_cut AluOp.Cmp false w64 a b))
+        (refl, ap some (equal-is (a % 2 ^ 64) (b % 2 ^ 64) omega omega))
+
+  test-says : (a : ℕ) → Says first (a % 2 ^ 64) 0 (alu_flags AluOp.And 0 w64 a a)
+  test-says a =
+      subst (Says first (a % 2 ^ 64) 0) (sym (alu_flags_cut AluOp.And false w64 a a))
+        (ap some (never (a % 2 ^ 64)), ap (λ n. some (eqb n 0)) (bit_and_self (a % 2 ^ 64)))
+    where
+      never : (n : ℕ) → false ≡ ltb n 0
+      never _ = grind_qf
+
+  -- ## What an operation writes
+
+  abbrev Valued : Bound → List Dst → List ℕ → Type 0
+  Valued _ [] _ = Unit {0}
+  Valued _ (_ ∷ _) [] = Unit {0}
+  Valued b (to_gpr _ ∷ rest) (v ∷ vs) = Bounded first b v × Valued b rest vs
+  Valued b (_ ∷ rest) (_ ∷ vs) = Valued b rest vs
+
+  valued-anything : (rows : List Dst) (vs : List ℕ) → Valued anything rows vs
+  valued-anything [] _ = tt
+  valued-anything (_ ∷ _) [] = tt
+  valued-anything (to_gpr _ ∷ rest) (_ ∷ vs) = (tt, valued-anything rest vs)
+  valued-anything (to_vec _ ∷ rest) (_ ∷ vs) = valued-anything rest vs
+  valued-anything (to_whole _ ∷ rest) (_ ∷ vs) = valued-anything rest vs
+  valued-anything (to_mask _ ∷ rest) (_ ∷ vs) = valued-anything rest vs
+  valued-anything (to_mem _ _ ∷ rest) (_ ∷ vs) = valued-anything rest vs
+  valued-anything (to_counted _ _ ∷ rest) (_ ∷ vs) = valued-anything rest vs
+  valued-anything (to_spread _ ∷ rest) (_ ∷ vs) = valued-anything rest vs
+
+  abbrev Leaving : (ℕ → ℕ) → Option Core → Type 0
+  Leaving g it = IfSome it λ (d : Core). d.gpr ≡ g
+
+  allowed-keeps : (may : Bool) (d : Core) → Leaving d.gpr (only_if may d)
+  allowed-keeps true _ = refl
+  allowed-keeps false _ = tt
+
+  lanes-keep : (c : Core) (bytes : ℕ) (places : List (Option ℕ)) (v : ℕ) → Leaving c.gpr (store_lanes c bytes places v)
+  unfolding store_lanes
+  lanes-keep _ _ [] _ = refl
+  lanes-keep c bytes (none ∷ rest) v = lanes-keep c bytes rest _
+  lanes-keep c bytes (some a ∷ rest) v =
+      then_on (store c bytes a v) (allowed-keeps (allowed can_write c.perm bytes a) _) λ d. lanes-keep d bytes rest _
+    where
+      then_on : (it : Option Core)
+          → Leaving c.gpr it
+          → ((d : Core) → Leaving d.gpr (store_lanes d bytes rest (v / 256 ^ bytes)))
+          → Leaving c.gpr (it >>= λ d. store_lanes d bytes rest (v / 256 ^ bytes))
+      then_on none _ _ = tt
+      then_on (some d) is each = subst (λ f. Leaving f (store_lanes d bytes rest (v / 256 ^ bytes))) is (each d)
+
+  abbrev pub Known-of : List Bound → (ℕ → ℕ) → Type 0
+  Known-of regs g = (r : ℕ) → Bounded first (get_or regs r anything) (g r)
+
+  pub set-holds : (regs : List Bound) (g : ℕ → ℕ) (r v : ℕ) (b : Bound) → Known-of regs g → Bounded first b v
+      → Known-of (assign anything regs r b) (update g r v)
+  set-holds regs g r v b known is q =
+      by-key (λ x. Bounded first x (update g r v q)) anything regs r b q
+        (λ same. subst (λ n. Bounded first b (update g r v n)) (sym same) (subst (Bounded first b) (sym (update_same g r v)) is))
+        λ apart. subst (Bounded first (get_or regs q anything)) (sym (update_other g r v q apart)) (known q)
+
+  writes-hold : (before : ℕ → ℕ) (rows : List Dst) (vs : List ℕ) (c d : Core) (regs : List Bound) (b : Bound)
+      → write_all before rows vs c ≡ some d
+      → Known-of regs c.gpr
+      → Valued b rows vs
+      → Known-of (put_in rows b regs) d.gpr
+  writes-hold _ [] _ _ _ regs _ is known _ = subst (λ (e : Core). Known-of regs e.gpr) (some-injective _ _ is) known
+  writes-hold _ (_ ∷ _) [] _ _ _ _ never _ _ = grind_qf
+  writes-hold before (to_gpr r ∷ rest) (v ∷ vs) c d regs b is known (this, others) =
+      writes-hold before rest vs (set_gpr c r v) d (assign anything regs r b) b is (set-holds regs c.gpr r v b known this) others
+  writes-hold before (to_vec x ∷ rest) (v ∷ vs) c d regs b is known others = writes-hold before rest vs _ d regs b is known others
+  writes-hold before (to_whole x ∷ rest) (v ∷ vs) c d regs b is known others = writes-hold before rest vs _ d regs b is known others
+  writes-hold before (to_mask x ∷ rest) (v ∷ vs) c d regs b is known others = writes-hold before rest vs _ d regs b is known others
+  writes-hold before (to_mem m n ∷ rest) (v ∷ vs) c d regs b is known others =
+      by_bind (write before c (to_mem m n) v) _ is λ e wrote later.
+        writes-hold before rest vs e d regs b later
+          (subst (Known-of regs) (sym (subst (Leaving c.gpr) wrote (allowed-keeps (allowed can_write c.perm n _) _))) known) others
+  writes-hold before (to_counted m n ∷ rest) (v ∷ vs) c d regs b is known others =
+      by_bind (write before c (to_counted m n) v) _ is λ e wrote later.
+        writes-hold before rest vs e d regs b later
+          (subst (Known-of regs) (sym (subst (Leaving c.gpr) wrote (allowed-keeps (allowed can_write c.perm (before n) _) _))) known) others
+  writes-hold before (to_spread it ∷ rest) (v ∷ vs) c d regs b is known others =
+      by_bind (write before c (to_spread it) v) _ is λ e wrote later.
+        writes-hold before rest vs e d regs b later
+          (subst (Known-of regs) (sym (subst (Leaving c.gpr) wrote (lanes-keep c it.size _ v))) known) others
+
+  -- ## What an operation leaves
+
+  abbrev Quiet : Test → List Dst → Type 0
+  Quiet untested _ = Unit {0}
+  Quiet _ rows = rows ≡ []
+
+  abbrev TestedIn : Test → (ℕ → ℕ) → Flags → Type 0
+  TestedIn untested _ _ = Unit {0}
+  TestedIn (compared r x) g f = Says first (g r % 2 ^ 64) (g x % 2 ^ 64) f
+  TestedIn (against r n) g f = Says first (g r % 2 ^ 64) n f
+
+  abbrev Leaves-as : Facts → Op → Core → (List ℕ × Flags) → Type 0
+  Leaves-as f op c out =
+      Valued (worth f op) (meaning op).writes out.0 × (TestedIn (tests op) c.gpr out.1 × Quiet (tests op) (meaning op).writes)
+
+  -- Of most, nothing is said.
+  nothing-said : (b : Bound) (t : Test) (rows : List Dst) (c : Core) (it : Option (List ℕ × Flags))
+      → b ≡ anything
+      → t ≡ untested
+      → IfSome it λ (out : List ℕ × Flags). Valued b rows out.0 × (TestedIn t c.gpr out.1 × Quiet t rows)
+  nothing-said _ _ _ _ none _ _ = tt
+  nothing-said b t rows c (some out) no_bound no_test =
+      (subst (λ b. Valued b rows out.0) (sym no_bound) (valued-anything rows out.0),
+        (subst (λ t. TestedIn t c.gpr out.1) (sym no_test) tt, subst (λ t. Quiet t rows) (sym no_test) tt))
+
+  small-number : (n : ℕ) → ltb n (2 ^ 63) ≡ true → n % 2 ^ 64 ≡ n
+  small-number n is = let less = is-ltb n (2 ^ 63) is in omega
+
+  given : (f : Facts) (op : Op) (c : Core) {ys xs : List ℕ}
+      → some ys ≡ some xs
+      → IfSome ((meaning op).run ys c.flags) (Leaves-as f op c)
+      → IfSome ((meaning op).run xs c.flags) (Leaves-as f op c)
+  given f op c is = subst (λ xs. IfSome ((meaning op).run xs c.flags) (Leaves-as f op c)) (some-injective _ _ is)
+
+  op-leaves : (f : Facts) (op : Op) (c : Core) (xs : List ℕ)
+      → Holds first f c
+      → read_all c (meaning op).reads ≡ some xs
+      → IfSome ((meaning op).run xs c.flags) (Leaves-as f op c)
+  unfolding meaning
+  op-leaves f (Op.Mov Size.S64 d (Rm.Reg r)) c xs known is =
+      given f (Op.Mov Size.S64 d (Rm.Reg r)) c is ((known.regs r.n, tt), (tt, tt))
+  op-leaves f (Op.Lea Size.S64 d (Mem.Base b (negsuc n))) c xs known is =
+      given f (Op.Lea Size.S64 d (Mem.Base b (negsuc n))) c is ((lowered-holds f (bound f b.n) (c.gpr b.n) n known.least (known.regs b.n), tt), (tt, tt))
+  op-leaves f (Op.Unary UnaryOp.Inc Written.W64 (Rm.Reg r)) c xs known is =
+      given f (Op.Unary UnaryOp.Inc Written.W64 (Rm.Reg r)) c is
+        ((subst (Bounded first (raised (bound f r.n) 1)) (sym (add_is w64 (c.gpr r.n) 1)) (raised-holds (bound f r.n) (c.gpr r.n) 1 (known.regs r.n)), tt), (tt, tt))
+  op-leaves f (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos n))) c xs known is =
+      given f (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos n))) c is
+        ((either-way (λ b. Bounded first b (alu_val AluOp.Add 0 w64 (c.gpr r.n) (n % 2 ^ 64))) (ltb n (2 ^ 63)) _ _
+            (λ fits. subst (Bounded first (raised (bound f r.n) n))
+              (sym (add_is w64 (c.gpr r.n) (n % 2 ^ 64) ∙ ap (λ m. (c.gpr r.n + m) % 2 ^ 64) (small-number n fits)))
+              (raised-holds (bound f r.n) (c.gpr r.n) n (known.regs r.n)))
+            λ _. tt, tt), (tt, tt))
+  op-leaves f (Op.Alu AluOp.Xor Written.W32 d (Rm.Reg r)) c xs known is =
+      given f (Op.Alu AluOp.Xor Written.W32 d (Rm.Reg r)) c is
+        ((either-way (λ b. Bounded first b (alu_val AluOp.Xor 0 w32 (low_part w32 (c.gpr d.n)) (low_part w32 (c.gpr r.n)))) (eqb d.n r.n) _ _
+            (λ same. (subst (λ q. alu_val AluOp.Xor 0 w32 (low_part w32 (c.gpr d.n)) (low_part w32 (c.gpr q)) ≡ 0) (same-key d.n r.n same) (xor_same w32 _), omega))
+            λ _. tt, tt), (tt, tt))
+  op-leaves f (Op.Alu AluOp.Xor Written.W64 d (Rm.Reg r)) c xs known is =
+      given f (Op.Alu AluOp.Xor Written.W64 d (Rm.Reg r)) c is
+        ((either-way (λ b. Bounded first b (alu_val AluOp.Xor 0 w64 (c.gpr d.n) (c.gpr r.n))) (eqb d.n r.n) _ _
+            (λ same. (subst (λ q. alu_val AluOp.Xor 0 w64 (c.gpr d.n) (c.gpr q) ≡ 0) (same-key d.n r.n same) (xor_same w64 _), omega))
+            λ _. tt, tt), (tt, tt))
+  op-leaves f (Op.Alu AluOp.Cmp Written.W64 r (Rm.Reg x)) c xs known is =
+      given f (Op.Alu AluOp.Cmp Written.W64 r (Rm.Reg x)) c is (tt, (compare-says (c.gpr r.n) (c.gpr x.n), refl))
+  op-leaves f (Op.AluImm AluOp.Cmp (Rm.Reg r) (Imm.I64 (pos n))) c xs known is =
+      given f (Op.AluImm AluOp.Cmp (Rm.Reg r) (Imm.I64 (pos n))) c is
+        (tt, either-way (λ t. TestedIn t c.gpr (alu_flags AluOp.Cmp 0 w64 (c.gpr r.n) (n % 2 ^ 64)) × Quiet t []) (ltb n (2 ^ 63)) _ _
+          (λ fits.
+            (subst (λ m. Says first (c.gpr r.n % 2 ^ 64) m (alu_flags AluOp.Cmp 0 w64 (c.gpr r.n) (n % 2 ^ 64)))
+              (ap (λ m. m % 2 ^ 64) (small-number n fits) ∙ small-number n fits) (compare-says (c.gpr r.n) (n % 2 ^ 64)), refl))
+          λ _. (tt, tt))
+  op-leaves f (Op.Test Written.W64 (Rm.Reg a) b) c xs known is =
+      given f (Op.Test Written.W64 (Rm.Reg a) b) c is
+        (tt, either-way (λ t. TestedIn t c.gpr (alu_flags AluOp.And 0 w64 (c.gpr a.n) (c.gpr b.n)) × Quiet t []) (eqb a.n b.n) _ _
+          (λ same. (subst (λ q. Says first (c.gpr a.n % 2 ^ 64) 0 (alu_flags AluOp.And 0 w64 (c.gpr a.n) (c.gpr q))) (same-key a.n b.n same) (test-says (c.gpr a.n)), refl))
+          λ _. (tt, tt))
+  op-leaves f op c xs _ _ = nothing-said (worth f op) (tests op) (meaning op).writes c ((meaning op).run xs c.flags) refl refl
+
+  op-holds : (f : Facts) (op : Op) (c d : Core) → perform (meaning op) c ≡ some d → Holds first f c → Holds first (after_op f op) d
+  unfolding perform
+  op-holds f op c d ran known =
+      by_bind (read_all c (meaning op).reads) _ ran λ xs is ran.
+        by_bind ((meaning op).run xs c.flags) _ ran λ out gave wrote.
+          let (valued, (says, quiet)) = subst (λ o. IfSome o (Leaves-as f op c)) gave (op-leaves f op c xs known is) in
+          record {
+            regs = writes-hold c.gpr (meaning op).writes out.0 (set_flags c out.1) d f.regs (worth f op) wrote known.regs valued;
+            least = known.least;
+            test = still (tests op) (meaning op).writes out.0 out.1 says quiet wrote;
+          }
+    where
+      still : (t : Test) (rows : List Dst) (vs : List ℕ) (g : Flags) → TestedIn t c.gpr g → Quiet t rows
+          → write_all c.gpr rows vs (set_flags c g) ≡ some d
+          → Tested first t d
+      still untested _ _ _ _ _ _ = tt
+      still (compared r x) rows vs g says quiet wrote =
+          subst (Tested first (compared r x)) (some-injective _ _ (subst (λ rows. write_all c.gpr rows vs (set_flags c g) ≡ some d) quiet wrote)) says
+      still (against r n) rows vs g says quiet wrote =
+          subst (Tested first (against r n)) (some-injective _ _ (subst (λ rows. write_all c.gpr rows vs (set_flags c g) ≡ some d) quiet wrote)) says
+
+  -- ## What a branch says
+
+  abbrev Went : Way → (a b : ℕ) → Type 0
+  Went less a b = a < b
+  Went not_less a b = b ≤ a
+  Went same a b = a ≡ b
+  Went other a b = a ≢ b
+  Went either _ _ = Unit {0}
+
+  went-by : (k : Cond) (taken : Bool) (a b : ℕ) (f : Flags) → Says first a b f → holds k f ≡ some taken → Went (way k taken) a b
+  went-by k taken a b f (carry, zero_flag) is = by_cond k taken (sym (holds_is k f) ∙ is)
+    where
+      by_cond : (k : Cond) (taken : Bool) → answer k f ≡ some taken → Went (way k taken) a b
+      by_cond Cond.B true is = is-ltb a b (some-injective _ _ (sym carry ∙ is))
+      by_cond Cond.B false is = let no : ltb a b ≡ false = some-injective _ _ (sym carry ∙ is) in grind_qf
+      by_cond Cond.Ae true is =
+          let no : some (not (ltb a b)) ≡ some true = subst (λ o. (o >>= λ c. some (not c)) ≡ some true) carry is in
+          let no : not (ltb a b) ≡ true = some-injective _ _ no in grind_qf
+      by_cond Cond.Ae false is =
+          let yes : some (not (ltb a b)) ≡ some false = subst (λ o. (o >>= λ c. some (not c)) ≡ some false) carry is in
+          let yes : not (ltb a b) ≡ false = some-injective _ _ yes in grind_qf
+      by_cond Cond.E true is = same-key a b (some-injective _ _ (sym zero_flag ∙ is))
+      by_cond Cond.E false is = other-key a b (some-injective _ _ (sym zero_flag ∙ is))
+      by_cond Cond.Ne true is =
+          let no : some (not (eqb a b)) ≡ some true = subst (λ o. (o >>= λ c. some (not c)) ≡ some true) zero_flag is in
+          other-key a b (is-not _ (some-injective _ _ no))
+        where
+          is-not : (t : Bool) → not t ≡ true → t ≡ false
+          is-not true never = grind_qf
+          is-not false _ = refl
+      by_cond Cond.Ne false is =
+          let yes : some (not (eqb a b)) ≡ some false = subst (λ o. (o >>= λ c. some (not c)) ≡ some false) zero_flag is in
+          same-key a b (is-so _ (some-injective _ _ yes))
+        where
+          is-so : (t : Bool) → not t ≡ false → t ≡ true
+          is-so true _ = refl
+          is-so false never = grind_qf
+      by_cond _ _ _ = tt
+
+  below-holds : (b : Bound) (a v : ℕ) → a < v % 2 ^ 64 → Bounded first b v → Bounded first (below b) a
+  below-holds (parameter e) a v lower is = let top = small e in omega
+  below-holds (short e c) a v lower is = let top = small e in omega
+  below-holds (under e c) a v lower is = let top = small e in omega
+  below-holds anything _ _ _ _ = tt
+  below-holds (exactly _) _ _ _ _ = tt
+
+  sharper-holds : (was now : Bound) (a : ℕ) → Bounded first was a → (a < 2 ^ 64 → Bounded first now a) → Bounded first (sharper was now) a
+  sharper-holds (under e c) (under _ _) a is now = let top = small e in now omega
+  sharper-holds (exactly n) (under _ _) a (is, fits) now = now omega
+  sharper-holds was _ _ is _ = is
+
+  apart-holds : (was limit : Bound) (a v : ℕ) → a % 2 ^ 64 ≢ v % 2 ^ 64 → Bounded first was a → Bounded first limit v
+      → Bounded first (apart_from was limit) a
+  apart-holds (under e zero) (parameter e') a v apart is at_limit =
+      either-way (λ b. Bounded first b a) (eqb e e') _ _
+        (λ same.
+          let limit : v ≡ first e = at_limit ∙ ap first (sym (same-key e e' same)) in
+          let differs : a ≢ first e = λ is'. apart (ap (λ n. n % 2 ^ 64) (is' ∙ sym limit)) in
+          omega)
+        λ _. is
+  apart-holds was _ _ _ _ is _ = is
+
+  raise-holds : (b : Bound) (n v : ℕ) (least : List ℕ) → n ≤ v % 2 ^ 64 → Bounded first b v
+      → ((e : ℕ) → get_or least e 0 ≤ first e)
+      → (e : ℕ) → get_or (raise_least b n least) e 0 ≤ first e
+  raise-holds (parameter e) n v least fits is so q =
+      either-way (λ (l : List ℕ). get_or l q 0 ≤ first q) (leb n (get_or least e 0)) _ _ (λ _. so q)
+        λ _. by-key (λ m. m ≤ first q) 0 least e n q
+          (λ same. let top = small e in let e' : first q ≡ first e = ap first same in omega)
+          λ _. so q
+  raise-holds anything _ _ _ _ _ so q = so q
+  raise-holds (short _ _) _ _ _ _ _ so q = so q
+  raise-holds (under _ _) _ _ _ _ _ so q = so q
+  raise-holds (exactly _) _ _ _ _ _ so q = so q
+
+  -- The same registers, and one of them known better.
+  sharpened : (regs : List Bound) (g : ℕ → ℕ) (r : ℕ) (b : Bound) → Known-of regs g → Bounded first b (g r)
+      → Known-of (assign anything regs r b) g
+  sharpened regs g r b known is q =
+      by-key (λ x. Bounded first x (g q)) anything regs r b q (λ same. subst (λ n. Bounded first b (g n)) (sym same) is) λ _. known q
+
+  abbrev AsTold : Test → Way → Core → Type 0
+  AsTold untested _ _ = Unit {0}
+  AsTold (compared r x) w c = Went w (c.gpr r % 2 ^ 64) (c.gpr x % 2 ^ 64)
+  AsTold (against r n) w c = Went w (c.gpr r % 2 ^ 64) n
+
+  gone : (place : ℕ) (c : Core) (s : State) → goto place c ≡ some s → (s.core ≡ c) × ((s.pc ≡ place) × (place < 2 ^ 47))
+  gone place c s is = by_low (ltb place (2 ^ 47)) refl is
+    where
+      by_low : (may : Bool) → ltb place (2 ^ 47) ≡ may → only_if may (at place c) ≡ some s → (s.core ≡ c) × ((s.pc ≡ place) × (place < 2 ^ 47))
+      by_low true low is =
+          let same = sym (some-injective _ _ is) in
+          (ap (λ (t : State). t.core) same, (ap (λ (t : State). t.pc) same, is-ltb place _ low))
+      by_low false _ never = grind_qf
+
+  untested-holds : (f : Facts) (c : Core) → Holds first f c → Holds first (record f { test = untested }) c
+  untested-holds _ _ known = record { regs = known.regs; least = known.least; test = tt }
+
+  learned-holds : (f : Facts) (t : Test) (w : Way) (c : Core)
+      → Holds first f c
+      → AsTold t w c
+      → Holds first (learned f t w) c
+  learned-holds f (compared r x) less c known told =
+      record {
+        regs = sharpened f.regs c.gpr r _ known.regs
+          (sharper-holds (bound f r) (below (bound f x)) (c.gpr r) (known.regs r)
+            λ fits. below-holds (bound f x) (c.gpr r) (c.gpr x) omega (known.regs x));
+        least = known.least;
+        test = tt;
+      }
+  learned-holds f (compared r x) other c known told =
+      record {
+        regs = sharpened f.regs c.gpr r _ known.regs
+          (apart-holds (bound f r) (bound f x) (c.gpr r) (c.gpr x) told (known.regs r) (known.regs x));
+        least = known.least;
+        test = tt;
+      }
+  learned-holds f (against r n) not_less c known told =
+      record { regs = known.regs; least = raise-holds (bound f r) n (c.gpr r) f.least told (known.regs r) known.least; test = tt }
+  learned-holds f (against r zero) other c known told =
+      record {
+        regs = known.regs;
+        least = raise-holds (bound f r) 1 (c.gpr r) f.least (not-none _ told) (known.regs r) known.least;
+        test = tt;
+      }
+    where
+      not-none : (n : ℕ) → n ≢ 0 → 1 ≤ n
+      not-none _ is = omega
+  learned-holds f _ _ c known _ = untested-holds f c known
+
+  -- ## What a line leaves
+
+  goes-off : (next : ℕ) (d : ℤ) → leaves_line d ≡ true → next < 2 ^ 47 → displace next d ≢ next
+  goes-off next (pos n) off low is =
+      let (some_way, short_way) = both (ltb 0 n) _ off in
+      let some_way = is-ltb 0 n some_way in
+      let short_way = is-ltb n (2 ^ 63) short_way in
+      omega
+  goes-off next (negsuc n) off low is = let short_way = is-ltb n (2 ^ 63) off in omega
+
+  pub line-holds : (f : Facts) (i : Inst) (base next to : ℕ) (c : Core) (s : State)
+      → exec i (base + next) c ≡ some s
+      → s.pc ≡ base + to
+      → Holds first f c
+      → Holds first (after_line f i next to) s.core
+  unfolding exec
+  line-holds f (Inst.Op Coding.Plain op) base next to c s ran _ known =
+      by_bind (perform (meaning op) c) _ ran λ d did last.
+        let it = op-holds f op c d did known in
+        subst (λ (u : State). Holds first (after_op f op) u.core) (some-injective _ _ last) (record { regs = it.regs; least = it.least; test = still (tests op) d it.test })
+    where
+      still : (t : Test) (d : Core) → Tested first t d → Tested first t (set_high d c.high)
+      still untested _ is = is
+      still (compared _ _) _ is = is
+      still (against _ _) _ is = is
+  line-holds f (Inst.Op Coding.Vex op) base next to c s ran _ known =
+      by_bind (perform (meaning op) c) _ ran λ d did last.
+        subst (λ (u : State). Holds first (after_op f op) u.core) (some-injective _ _ last) (op-holds f op c d did known)
+  line-holds f (Inst.Jmp r) base next to c s ran _ known =
+      subst (Holds first (record f { test = untested })) (sym (gone _ c s ran).0) (untested-holds f c known)
+  line-holds f (Inst.Jcc k r) base next to c s ran there known =
+      by_bind (holds k c.flags) _ ran λ taken is went. by_way taken is went
+    where
+      by_way : (taken : Bool) → holds k c.flags ≡ some taken
+          → cond taken (goto (displace (base + next) (distance r)) c) (some (at (base + next) c)) ≡ some s
+          → Holds first (after_line f (Inst.Jcc k r) next to) s.core
+      by_way true is went =
+          let (same_core, (is_pc, low)) = gone _ c s went in
+          subst (Holds first (after_line f (Inst.Jcc k r) next to)) (sym same_core)
+            (either-way (λ g. Holds first g c) (eqb to next) _ _
+              (λ e. either-way (λ g. Holds first g c) (leaves_line (distance r)) _ _
+                (λ off.
+                  let e = same-key to next e in
+                  let stays : displace (base + next) (distance r) ≡ base + next = sym is_pc ∙ there ∙ ap (λ n. base + n) e in
+                  absurd (goes-off (base + next) (distance r) off omega stays))
+                λ _. untested-holds f c known)
+              λ _. learned-holds f f.test (way k true) c known (told f.test known.test))
+        where
+          told : (t : Test) → Tested first t c → AsTold t (way k true) c
+          told untested _ = tt
+          told (compared _ _) says = went-by k true _ _ c.flags says is
+          told (against _ _) says = went-by k true _ _ c.flags says is
+      by_way false is went =
+          let same_state = some-injective _ _ went in
+          let e : base + to ≡ base + next = sym there ∙ sym (ap (λ (u : State). u.pc) same_state) in
+          let e : eqb to next ≡ true = grind_qf in
+          subst (λ (u : State). Holds first (after_line f (Inst.Jcc k r) next to) u.core) same_state
+            (subst (λ b. Holds first (cond b (cond (leaves_line (distance r)) (learned f f.test (way k false)) (record f { test = untested })) (learned f f.test (way k true))) c)
+              (sym e)
+              (either-way (λ g. Holds first g c) (leaves_line (distance r)) _ _
+                (λ _. learned-holds f f.test (way k false) c known (told f.test known.test))
+                λ _. untested-holds f c known))
+        where
+          told : (t : Test) → Tested first t c → AsTold t (way k false) c
+          told untested _ = tt
+          told (compared _ _) says = went-by k false _ _ c.flags says is
+          told (against _ _) says = went-by k false _ _ c.flags says is
+  line-holds f _ base next to c s ran _ known = record { regs = λ _. tt; least = known.least; test = tt }

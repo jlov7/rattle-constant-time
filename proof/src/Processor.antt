@@ -2,16 +2,19 @@
 -- result, the processor may run the instruction, and wherever it goes then, `exec` says where.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌%◌, ◌^◌
+from Timing.Bounds use Facts
 from Timing.Checker use Certificate, check
 from Timing.LabelCheck use Labels, flags_settled
 from Timing.LinesCheck use are_real
 from Timing.Ordinary use IsVersion3
 from Timing.Pointed use OffStack, Reach, all_pointed, reached_by, vouched-for
+from Timing.Ranged use Every, Span, all_ranged, vouched-in-ranges
+from Timing.Spilled use Spill
 from Timing.Statement use Comparable, Elsewhere, Vouched
 from Timing.Text use Text, spelled
 from Timing.There use HasLines
 from Timing.Together use Careful, are_inside, same-to-a-watcher
-from Timing.Watched use Code, Line, Watched, goes_on, goes_to, line_at, runs, shows, watched, watched_line
+from Timing.Watched use Code, Line, Tree, Watched, goes_on, goes_to, line_at, runs, shows, watched, watched_line
 from Timing.Addresses use addresses, quiet-shows, skips
 from Timing.Lines use HasText, lines-are-there
 from Rattle.parts.specs.Lemmas.Valid use valid
@@ -228,4 +231,50 @@ mod _ (machine : Host) (image : Image) (readable writable : ℕ → Bool) where
             aligned = aligned;
           })
           same off count)
+        goes_one goes_other
+
+  -- The same, if all that the certificate claims is of ranges that the caller can speak for, as in `same-with-ranges`.
+  pub real-calls-with-ranges : (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) (text : Text)
+      (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill))
+      → Careful steady
+      → check steady code it ≡ true
+      → flags_settled labels code it ≡ true
+      → are_inside it.main.layout code ≡ true
+      → are_real it.main.layout.size code ≡ true
+      → spelled text code ≡ true
+      → all_ranged it reach told apart facts spills code ≡ true
+      → IsVersion3 machine
+      → (base low : ℕ) (Shared : ℕ → Type 0)
+      → HasText image base text
+      → base + it.main.layout.size < 2 ^ 47
+      → low + it.main.layout.span < 2 ^ 64
+      → (it.main.layout.aligned ≡ true → low % 64 ≡ 0)
+      → ((a : ℕ) → Shared a →
+        Elsewhere base low Shared it.main.layout a
+        × (it.main.layout.frozen ≡ true → can_write (permissions image (plain readable writable) a) ≡ false))
+      → (one other : Cpu Registers)
+      → Comparable base low Shared it.main.layout code it.main.start it.main.parameters it.main.arguments (state_of one) (state_of other)
+      → ((r : ℕ) → (state_of one).core.gpr r < 2 ^ 64)
+      → Every (Elsewhere base low Shared it.main.layout) (state_of one).core.gpr reach
+      → Every Shared (state_of one).core.gpr told
+      → Every (λ a. ¬ Shared a) (state_of one).core.gpr apart
+      → (count : ℕ) {end_one end_other : Cpu Registers}
+      → (goes_one : Steps count one end_one) (goes_other : Steps count other end_other)
+      → let seen = watched steady code base count (state_of one) in
+        (seen ≡ watched steady code base count (state_of other))
+        × Begins (addresses seen.events) (went goes_one)
+        × Begins (addresses seen.events) (went goes_other)
+  real-calls-with-ranges steady code it labels text reach told apart facts spills careful checked settled inside real spells ranged version
+        base low Shared loaded room fits aligned shared one other same small off opened beside count goes_one goes_other =
+      real-calls-look-the-same steady code it labels text careful checked settled inside real spells version base low Shared loaded room
+        fits aligned shared one other same count
+        (vouched-in-ranges steady code it reach told apart facts spills checked ranged base low Shared (state_of one) (state_of other) small
+          (record {
+            room = fits;
+            code_room = omega room;
+            off_stack = λ a is. (shared a is).0;
+            frozen = λ holds a is. (shared a is).1 holds;
+            aligned = aligned;
+          })
+          same off opened beside count)
         goes_one goes_other

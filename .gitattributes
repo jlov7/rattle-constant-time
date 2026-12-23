@@ -1,3 +1,4 @@
 proof/src/X25519.antt linguist-generated=true -diff
 proof/src/PublicKey.antt linguist-generated=true -diff
+proof/src/ExtractLanes.antt linguist-generated=true -diff
 *.elf binary

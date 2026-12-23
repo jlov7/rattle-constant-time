@@ -8,8 +8,8 @@ This repository includes material from other projects.
 Rattle
   https://github.com/anthropics/rattle, commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
   Copyright 2026 Anthropic PBC. Apache License 2.0, the same text as LICENSE.
-  proof/src/Ordinary.antt has a record and three lemmas from it, and is modified. x25519/library.elf has parts of its
-  standard library, compiled.
+  proof/src/Ordinary.antt has a record and three lemmas from it, and is modified. x25519/library.elf and
+  sha3/library.elf have parts of its standard library, compiled.
 
 rattle-x25519
   https://github.com/mikekelly/rattle-x25519, commit aa7dc37391d087467352f258f82ad1fdb52818e5
@@ -41,3 +41,13 @@ rattle-x25519
 HACL*, through Cryspen's libcrux
   https://github.com/hacl-star/hacl-star and https://github.com/cryspen/libcrux
   Apache License 2.0. rattle-x25519 is ported from them, with changes that it lists.
+
+rattle-sha3
+  https://github.com/mikekelly/rattle-sha3, commit 74185faa48d67e42f3b32d1404e2fdb7fa183626
+  Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
+  sha3/library.elf is compiled from it, and proof/src/ExtractLanes.antt has some of the same code as numbers.
+
+Microsoft SymCrypt
+  https://github.com/microsoft/SymCrypt, commit c2e575ace0ea4b6b7a4184c1f19b81d1d5b2b5be
+  Copyright (c) Microsoft Corporation. All rights reserved. MIT License, with the same permission notice and disclaimer as
+  for rattle-x25519 above. rattle-sha3 is ported from it, with changes that it lists.

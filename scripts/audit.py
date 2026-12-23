@@ -5,9 +5,10 @@ AnTT proves a theorem about the bytes that are written in a certificate. It neve
 that gap: it reads the functions out of the program and checks that they are the ones in the certificate. It also reads the
 parts of a certificate that belong to the statement: where it starts, what is public, where the watch may end, how much stack
 counts as the function's own, and what it writes through its parameters. All that isn't data, such as where each name comes
-from and what the theorems say, has to be as in scripts/frame.antt. What it can't read in full, it refuses.
+from and what the theorems say, has to be as in scripts/frame.antt, or in scripts/frame-ranges.antt for a certificate that also
+says what in memory is public. What it can't read in full, it refuses.
 
-usage: scripts/audit.py                           the two certificates here, which have to claim what the README says
+usage: scripts/audit.py                           the certificates here, which have to claim what docs/PROOF.md says
        scripts/audit.py PROGRAM CERTIFICATE...    others. Whether what they claim is enough is for you to judge.
 """
 import re
@@ -17,10 +18,21 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
+# What a certificate has apart from its data. The second kind also speaks of ranges of memory.
 FRAME = (ROOT / "scripts/frame.antt").read_text()
+RANGES = (ROOT / "scripts/frame-ranges.antt").read_text()
 REGISTERS = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 
 Library = dict[int, tuple[str, bytes]]
+
+
+class Range(NamedTuple):
+    """Bytes from where a register points on entry: from `start` up to `end`, and `unit` more for each one that `count` holds."""
+    register: str
+    start: int
+    end: int
+    unit: int = 0
+    count: str = ""
 
 
 class Claim(NamedTuple):
@@ -30,24 +42,40 @@ class Claim(NamedTuple):
     # The function's own part of the stack: this far down from the stack pointer on entry, and this far up.
     below: int
     above: int
-    # What it writes through its parameters: the register, and the bytes from where it points.
-    writes: tuple[tuple[str, int, int], ...]
+    # What it writes through its parameters.
+    writes: tuple[Range, ...]
     # Where the watch may end, other than by returning.
     exits: tuple[str, ...]
     # Parameters on the stack that are taken to be the same, by number.
     arguments: tuple[int, ...] = ()
     # What the stack pointer has to leave on entry when divided by 64, if that matters.
     tilt: int | None = None
+    # What in memory has to be public, and what may not be, as secrets are stored there. None if the certificate doesn't say.
+    told: tuple[Range, ...] | None = None
+    apart: tuple[Range, ...] | None = None
 
 
-RESULT = (("rdi", 0, 32),)
+RESULT = (Range("rdi", 0, 32),)
+WORDS_OUT = Range("rsi", 0, 0, 8, "rcx")
 CLAIMS = {
     "X25519": Claim("x25519::curve25519_51::ecdh", ("rdx", "rsi", "rdi", "r14", "r15"), 1464, 8, RESULT, ("_overflow",)),
     "PublicKey": Claim("x25519::curve25519_51::secret_to_public", ("rsi", "rdi", "r14", "r15"), 1432, 8, RESULT, ("_overflow",)),
+    "ExtractLanes": Claim(
+        "sha3::sponge::impl-KeccakState::extract_lanes",
+        ("rcx", "rsi", "rdi", "r14", "r15"),
+        312,
+        8,
+        (WORDS_OUT, Range("rdi", 0, 208)),
+        ("_overflow",),
+        told=(Range("rdi", 200, 208),),
+        apart=(WORDS_OUT, Range("rdi", 0, 200)),
+    ),
 }
+# The compiled program that each is about.
+PROGRAMS = {"X25519": "x25519/library.elf", "PublicKey": "x25519/library.elf", "ExtractLanes": "sha3/library.elf"}
 # The part that the theorem is about, in full.
 PART = re.compile(
-    r"  layout = record \{ depth = (\d+); span = (\d+); size = (\d+); frozen = true; aligned = (true|false) \};\n"
+    r"  layout = record \{ depth = (\d+); span = (\d+); size = (\d+); frozen = (true|false); aligned = (true|false) \};\n"
     r"  start = (\d+);\n"
     r"  parameters = \[ ((?:public|secret)(?:, (?:public|secret)){15}) \];\n"
     r"  arguments = (?:\[\]|\[ ((?:true|false)(?:, (?:true|false))*) \]);\n"
@@ -56,6 +84,7 @@ PART = re.compile(
 # The definitions that differ from one certificate to another. The rest of the file is the frame.
 DATA = re.compile(
     r"^abbrev (?:pub )?(lines : Code|text : Text|labels : Labels|reach : Reach|certificate : Certificate|part\d* : Part"
+    r"|(?:reach|told|apart) : List Span|facts : Tree Facts|spills : Tree \(List Spill\)"
     r"|nodes\d* : Tree Node|s\d+ : List (?:Value|Slot|Bool))\n(\w+) = .*\n(?:[ }].*\n)*",
     re.M,
 )
@@ -66,6 +95,7 @@ WORDS = re.compile(
     r"|public|secret|frame|code|home|number|saved|kept|beyond"
     r"|layout|depth|span|size|frozen|aligned|start|parameters|arguments|entry|left|registers|vectors|highs"
     r"|main|others|exits|register|from|to"
+    r"|unit|count|told_public|off_apart|facts_are|spill|anything|parameter|short|under|exactly|untested|compared|against"
 )
 # What is claimed of the whole: which part is the first, and where the watch may end.
 WHOLE = re.compile(r"  main = part;\n  others = ([^;]*);\n  exits = ([^;]*);\n")
@@ -156,6 +186,20 @@ def read_list(text: str, item: str) -> list[tuple[str, ...]]:
     return [i.groups() for i in items if i]
 
 
+def read_ranges(text: str) -> tuple[Range, ...]:
+    """A list of ranges in a certificate."""
+    if text == "[]":
+        return ()
+    item = r"record \{ register = (\d+); from = (\d+); to = (\d+)(?:; unit = (\d+); count = (\d+))? \}"
+    found = []
+    for numbers in read_list(text, item):
+        register, start, end, unit, count = (int(n or 0) for n in numbers)
+        if max(register, count) >= len(REGISTERS) or not (start < end or (unit and start == end)):
+            sys.exit("audit: a range of memory can't be read")
+        found.append(Range(REGISTERS[register], start, end, unit, REGISTERS[count] if unit else ""))
+    return tuple(found)
+
+
 def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
     """Stops at the first thing that is wrong. Gives the claim, and the functions in the certificate: address to length."""
     certificate = without_comments(certificate)
@@ -169,8 +213,9 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
             sys.exit(f"audit: the definition of {name} can't be read" + (f" at {odd[:40]!r}" if odd else ""))
         names.add(name)
     frame = re.sub(r"\n{3,}", "\n\n", DATA.sub("", certificate)).strip()
-    if frame != without_comments(FRAME.split("\n\n", 1)[1]).strip():
-        sys.exit("audit: what isn't data is not as in scripts/frame.antt")
+    ranges = "told" in names
+    if frame != without_comments((RANGES if ranges else FRAME).split("\n\n", 1)[1]).strip():
+        sys.exit(f"audit: what isn't data is not as in scripts/frame{'-ranges' if ranges else ''}.antt")
 
     # The certificate has the code in pieces, each with its address.
     pieces = read_tree(one(r"^abbrev pub text : Text\ntext = (.*?)\n\n", certificate))
@@ -191,7 +236,10 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
     whole = WHOLE.fullmatch(one(r"^certificate = record \{\n(.*?)^\}\n\n", certificate))
     if not part or not whole or not all(re.fullmatch(r"part\d+", other) for other in read_tree(whole[1]).values()):
         sys.exit("audit: the part that the theorem is about can't be read")
-    depth, span, size, start = (int(part[i]) for i in (1, 2, 3, 5))
+    depth, span, size, start = (int(part[i]) for i in (1, 2, 3, 6))
+    # Whether what is public can't be written. Only a certificate of the second kind may do without that.
+    if part[4] != ("false" if ranges else "true"):
+        sys.exit("audit: `frozen` is not as it has to be")
     if size != max(address + len(code) for address, (_, code) in library.items()):
         sys.exit("audit: the size of the program is another one")
     if start not in covered:
@@ -199,28 +247,56 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
     exits = read_tree(whole[2])
     if not exits.keys() <= library.keys():
         sys.exit("audit: the watch may end at a place that isn't the start of a function")
-    writes = read_tree(one(r"^reach = (.*?)\n\n", certificate)).get(0)
-    extent = r"record \{ register = (\d+); from = (\d+); to = (\d+) \}"
-    extents = [(int(r), int(a), int(b)) for r, a, b in read_list(writes, extent)] if writes else []
-    if not all(r < len(REGISTERS) and a < b for r, a, b in extents):
-        sys.exit("audit: what the function writes can't be read")
+    reach = one(r"^reach = (.*?)\n\n", certificate)
+    told, apart = (read_ranges(one(rf"^{name} = (.*?)\n\n", certificate)) if ranges else None for name in ("told", "apart"))
     claim = Claim(
         entry=library[start][0],
-        public=tuple(name for name, label in zip(REGISTERS, part[6].split(", ")) if label == "public"),
+        public=tuple(name for name, label in zip(REGISTERS, part[7].split(", ")) if label == "public"),
         below=depth,
         above=span - depth,
-        writes=tuple((REGISTERS[r], a, b) for r, a, b in extents),
+        writes=read_ranges(reach if ranges else read_tree(reach).get(0, "[]")),
         exits=tuple(library[address][0] for address in exits),
-        arguments=tuple(i for i, label in enumerate((part[7] or "").split(", ")) if label == "true"),
-        tilt=depth % 64 if part[4] == "true" else None,
+        arguments=tuple(i for i, label in enumerate((part[8] or "").split(", ")) if label == "true"),
+        tilt=depth % 64 if part[5] == "true" else None,
+        told=told,
+        apart=apart,
     )
+    can_be_met(claim)
     return claim, covered
+
+
+def can_be_met(claim: Claim) -> None:
+    """Refuses a claim about ranges that contradict each other. The theorem would say nothing, or next to it."""
+    told, apart = claim.told or (), claim.apart or ()
+    # Programs lie below 2^47. Without a limit, ranges could leave no room in memory for the stack, or for themselves.
+    if claim.below + claim.above > 2**47:
+        sys.exit("audit: the function's part of the stack is larger than the memory of a program")
+    for r in (*claim.writes, *told, *apart):
+        if r.register not in (*claim.public, "rsp") or (r.count and r.count not in claim.public):
+            sys.exit("audit: a range goes by a register that may differ between the calls")
+        if r.end + r.unit > 2**47:
+            sys.exit("audit: a range goes further than the memory of a program")
+    if any(r.register == "rsp" and r.start < claim.above for r in (*claim.writes, *told)):
+        sys.exit("audit: no caller can meet this: bytes of the function's own part of the stack have to be off it")
+    # Ranges whose length depends on a register are compared as if it held 1, as a claim about calls of length 0 alone is of
+    # no use. An overlap that starts further on only limits the length, and `describe` says that they may not overlap.
+    if any(a.register == b.register and a.start < b.end + b.unit and b.start < a.end + a.unit for a in told for b in apart):
+        sys.exit("audit: some bytes have to be public, and may not be: at best a call of length 0 meets this")
+
+
+def in_words(ranges: tuple[Range, ...]) -> str:
+    def one_range(r: Range) -> str:
+        if not r.unit:
+            return f"bytes {r.start} to {r.end - 1} from {r.register}"
+        first = f"{r.end - r.start} bytes and " if r.end > r.start else ""
+        return f"{first}{r.unit} bytes for each of {r.count}, from {f'{r.register} + {r.start}' if r.start else r.register}"
+
+    return ", and ".join(one_range(r) for r in ranges) or "nothing"
 
 
 def describe(claim: Claim, covered: dict[int, int]) -> str:
     """The claim in words."""
     public = [*claim.public, *(f"parameter {i + 1} on the stack" for i in claim.arguments)]
-    writes = [f"bytes {a} to {b - 1} from {register}" for register, a, b in claim.writes]
     lines = [
         claim.entry,
         f"  the certificate has the bytes of {len(covered)} function{'s' * (len(covered) > 1)} of the program, {sum(covered.values())} in all",
@@ -228,9 +304,14 @@ def describe(claim: Claim, covered: dict[int, int]) -> str:
         "    (and the stack pointer, the rights to memory, and the return address, which isn't in this code. r14 and r15 are Rattle's own.)",
         "  may be secret: everything else",
         f"  its own part of the stack: from {claim.below} bytes below the stack pointer on entry to {claim.above} above",
-        f"  has to be off that part: {', '.join(writes) or 'nothing'}",
+        f"  has to be off that part: {in_words(claim.writes)}",
         f"  the watch ends: on return{''.join(f', or at {name}{NOTES.get(name, '')}' for name in claim.exits)}",
     ]
+    if claim.told is not None and claim.apart is not None:
+        lines.insert(4, f"  in memory, has to be public, and off its own part of the stack: {in_words(claim.told)}")
+        lines.insert(5, f"  may not be public, as secrets are stored there: {in_words(claim.apart)}")
+        lines.insert(6, "    (so a call where these overlap isn't covered, and that can limit how long they may be)")
+    lines.append("  and as always: its part of the stack and these ranges lie within memory, and the program below 2^47")
     if claim.tilt is not None:
         lines.append(f"  only for calls where the stack pointer leaves {claim.tilt} when divided by 64")
     return "\n".join(lines)
@@ -239,7 +320,7 @@ def describe(claim: Claim, covered: dict[int, int]) -> str:
 def main() -> None:
     page = (ROOT / "docs/PROOF.md").read_text()
     for theorem in THEOREMS:
-        if one(rf"^(pub {theorem} : .*?)\n{theorem}\b", FRAME) not in page:
+        if any(one(rf"^(pub {theorem} : .*?)\n{theorem}\b", frame) not in page for frame in (FRAME, RANGES)):
             sys.exit(f"audit: `{theorem}` doesn't read as it does in docs/PROOF.md")
 
     if len(sys.argv) == 2:
@@ -250,15 +331,16 @@ def main() -> None:
             print(describe(*audit(Path(name).read_text(), library)))
         return
 
-    library = functions((ROOT / "x25519/library.elf").read_bytes())
-    everything: set[int] = set()
+    libraries = {program: functions((ROOT / program).read_bytes()) for program in PROGRAMS.values()}
+    everything: set[tuple[str, int]] = set()
     for name, expected in CLAIMS.items():
+        library = libraries[PROGRAMS[name]]
         claim, covered = audit((ROOT / f"proof/src/{name}.antt").read_text(), library)
         if claim != expected:
             sys.exit(f"audit: {name} doesn't claim what it should, but this:\n{describe(claim, covered)}")
-        everything |= covered.keys()
+        everything |= {(PROGRAMS[name], address) for address in covered}
         print(describe(claim, covered))
-    print(f"Together {len(everything)} functions, {sum(len(library[a][1]) for a in everything)} bytes.")
+    print(f"Together {len(everything)} functions, {sum(len(libraries[program][address][1]) for program, address in everything)} bytes.")
 
 
 if __name__ == "__main__":

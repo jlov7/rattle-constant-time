@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**A machine-checked proof that compiled X25519, making a public key and agreeing on a shared one, goes through the same instructions and memory addresses whatever the secret key is.**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, and one step of SHA-3.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -22,9 +22,11 @@ Cryptographic code can leak in the same way. If a secret key changes which instr
 
 It is hard to be sure of, because the compiler has the last word. Careful source code can become leaky machine code. So this project looks at the compiled bytes, and has a computer check a mathematical proof about them.
 
-[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language for software that is proved correct down to the bytes that run. Its [threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md) says what its proofs don't cover, and timing is on that list. I wanted to see how far I could get with that one gap. The proof here builds on Rattle's own proof checker and models, and leaves them unmodified.
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language for software that is proved correct down to the bytes that run. Its [threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md) says what its proofs don't cover, and timing is on that list. I wanted to see how far I could get with that one gap. The proofs here build on Rattle's own proof checker and models, and leave them unmodified.
 
 ## The result
+
+### X25519 key agreement
 
 X25519 is a way for two computers to agree on a shared key, and it is widely used in secure web connections. Each side does two things with its secret key: it makes a public key to send, and it combines the secret key with the other side's public key.
 
@@ -36,7 +38,21 @@ For each of the two, AnTT, Rattle's proof checker, accepts this theorem:
 
 Two conditions matter to a caller. The 32 bytes of the result must not land on the function's own working memory (its part of the stack), and the program must be loaded where ordinary programs are (below address 2^47). The rest are in [docs/PROOF.md](docs/PROOF.md#what-it-assumes).
 
-Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorem is about the simple one. For the detailed one, what is proved is that both calls go through the same instruction addresses.
+### One step of SHA-3
+
+SHA-3 is a hash function: it turns a message of any length into a short fingerprint. It works the message into 200 bytes of memory, called the state, and then copies the fingerprint out of there. If the message is secret, so is the state.
+
+The code is from Mike Kelly's [rattle-sha3](https://github.com/mikekelly/rattle-sha3), which is ported from Microsoft's SymCrypt. Its own proofs say that it computes SHA-3 correctly, and its README says that it makes no claim about constant time. The function here, `extract_lanes`, is an internal step: it copies out as many whole eight-byte words as it is asked for. Only part of the state may be given out at a time. When that part is used up, the function scrambles the state and goes on. With the function that scrambles, it is 1,588 bytes of compiled code.
+
+What is new compared with X25519 is that the code decides what to do next from a value that it reads from memory. A record of how far the state has been read is kept right beside the secret state, and the code takes one path or another depending on it. That record is eight bytes long. The proof has to be told that it is public, and to show that no secret is ever written there. It also has to show, for any length, that every word lands in the caller's buffer.
+
+> Call the function twice, from the same place, with the same pointers, the same length and the same record of how far the state has been read, but with **different states**. The observer **sees exactly the same both times**, whatever the length is.
+
+The program must again be loaded where ordinary programs are. The buffer must fit in memory and must not overlap the record. The buffer, the state and the record must all be off the function's part of the stack. And the record must not depend on a secret. The [proof guide](docs/PROOF.md#ranges-the-step-of-sha-3) has the exact list.
+
+### What both are about
+
+Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorems are about the simple one. For the detailed one, what is proved is that both calls go through the same instruction addresses, for as long as the simple one says what happens.
 
 ## Check it yourself
 
@@ -53,12 +69,16 @@ scripts/verify.py    # runs the checks shown below, in a few minutes
 ```
 
 ```
-ok      the certificates have the bytes of the compiled library
+ok      the certificates have the bytes of the compiled programs
 ok      proved: X25519 key agreement is constant-time
 ok              with no axioms, no gaps and nothing assumed
 ok      proved: making a public key is constant-time
 ok              with no axioms, no gaps and nothing assumed
 ok      proved: a small example, and why the condition on the result is needed
+ok              with no axioms, no gaps and nothing assumed
+ok      proved: a step of writing out SHA-3's result is constant-time
+ok              with no axioms, no gaps and nothing assumed
+ok      proved: runs of it, and why its result can't go over public data
 ok              with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
@@ -68,30 +88,35 @@ ok      public key: a copy of the certificate is accepted
 ok      public key: refused if the code has another first byte
 ok      public key: refused if it writes 31 bytes, not 32
 ok      public key: refused if the secret key's address may differ too
-All as claimed, in 96 seconds.
+ok      SHA-3 output: a copy of the certificate is accepted
+ok      SHA-3 output: refused if the code has another first byte
+ok      SHA-3 output: refused if only half of its place in the state is public
+ok      SHA-3 output: refused if secrets may go over what is public
+ok      SHA-3 output: refused if the length may differ too
+All as claimed, in 155 seconds.
 ```
 
 "Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each "refused" is a certificate with one thing made false.
 
 ## Try your own code
 
-The tool that found these two certificates is here too. It needs [Node.js](https://nodejs.org) 20.11 or later. Give it a program that Rattle compiled, and the name of a function:
+The tool that found the two certificates for X25519 is here too. It needs [Node.js](https://nodejs.org) 20.11 or later. Give it a program that Rattle compiled, and the name of a function:
 
 ```sh
 node search/find.mjs program my::function my.antt    # looks for a certificate
 scripts/verify.py program my.antt                    # checks it, and says what it claims
 ```
 
-It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. If it finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
+It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. The certificate for SHA-3 came from a newer version that isn't ready to share yet, and this one can't find it. That takes nothing from the proof, which doesn't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these two functions are covered here.** The library's third one, `scalarmult`, is covered where they call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the library.
+- **Only these three functions are covered here.** Of SHA-3, that is `extract_lanes`, an internal step. The library's own output function, `extract`, calls it but does more, and isn't covered. Nor is how a message is taken in. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns.** `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
-- **It is about these bytes.** They come from my own build of the library, with the proofs of its correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
+- **It is about these bytes.** They come from my own builds of the two libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
 
 ## How it works
@@ -101,15 +126,18 @@ It doesn't know which values are secret. It works out which parameters have to b
   <img src="docs/images/how-it-works.svg" alt="The X25519 source is compiled. A certificate says, for each instruction, what must be the same whatever the key is. A script compares the bytes in the certificate with the compiled code, and the proof checker AnTT goes over every step. Together they give the claim." width="100%">
 </picture>
 
-A **certificate** lists, for every instruction, what two calls with different keys must have in common at that point. A small set of **checks** goes over that list. They are proved sound once, for all code: if they pass, the theorem holds under its conditions. So nobody has to trust the analysis in the certificate, or whatever wrote it. The parts of it that belong to the claim, such as what is public, are checked by [`scripts/audit.py`](scripts/audit.py). What the observer sees, and which instructions count as steady, are definitions for you to read: [`Watched.antt`](proof/src/Watched.antt) and [`Steady.antt`](proof/src/Steady.antt).
+The picture shows X25519. SHA-3 goes the same way.
+
+A **certificate** lists, for every instruction, what two calls with different secrets must have in common at that point. A small set of **checks** goes over that list. They are proved sound once, for all code: if they pass, the theorem holds under its conditions. So nobody has to trust the analysis in the certificate, or whatever wrote it. The parts of it that belong to the claim, such as what is public, are checked by [`scripts/audit.py`](scripts/audit.py). What the observer sees, and which instructions count as steady, are definitions for you to read: [`Watched.antt`](proof/src/Watched.antt) and [`Steady.antt`](proof/src/Steady.antt).
 
 | | |
 | --- | --- |
 | [`proof/src/X25519.antt`](proof/src/X25519.antt) | the certificate for key agreement, and at the end the theorem about it (generated, 22,000 lines) |
 | [`proof/src/PublicKey.antt`](proof/src/PublicKey.antt) | the same for making a public key |
+| [`proof/src/ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for the step of SHA-3 |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
-| [`x25519/library.elf`](x25519/library.elf) | the compiled library |
-| [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the library, with a test of that |
+| [`x25519/library.elf`](x25519/library.elf), [`sha3/library.elf`](sha3/library.elf) | the compiled libraries |
+| [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the libraries, with a test of that |
 | [`search/`](search) | the tool that looks for certificates, with a [guide](search/README.md) |
 | [`docs/PROOF.md`](docs/PROOF.md) | the theorem as AnTT reads it, a map of the proof, and what has to be trusted |
 
@@ -121,7 +149,7 @@ The proof checker can tell whether the proof holds. It can't tell whether I chos
 
 ## Credits
 
-This builds on [Rattle and AnTT](https://github.com/anthropics/rattle) by Anthropic, [rattle-x25519](https://github.com/mikekelly/rattle-x25519) by Mike Kelly, and [HACL*](https://github.com/hacl-star/hacl-star), from which that library was ported. Proofs of constant time have been done for other languages and compilers for years, and [`docs/PROOF.md`](docs/PROOF.md#related-work) names the closest.
+This builds on [Rattle and AnTT](https://github.com/anthropics/rattle) by Anthropic, [rattle-x25519](https://github.com/mikekelly/rattle-x25519) and [rattle-sha3](https://github.com/mikekelly/rattle-sha3) by Mike Kelly, and [HACL*](https://github.com/hacl-star/hacl-star) and [SymCrypt](https://github.com/microsoft/SymCrypt), from which those libraries were ported. Proofs of constant time have been done for other languages and compilers for years, and [`docs/PROOF.md`](docs/PROOF.md#related-work) names the closest.
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
