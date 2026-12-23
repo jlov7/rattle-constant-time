@@ -266,21 +266,21 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
 
 
 def can_be_met(claim: Claim) -> None:
-    """Refuses a claim about ranges that contradict each other. No call would meet it, so the theorem would say nothing."""
+    """Refuses a claim about ranges that contradict each other. The theorem would say nothing, or next to it."""
     told, apart = claim.told or (), claim.apart or ()
     stack = claim.below + claim.above
     for r, room in [(r, stack) for r in (*claim.writes, *told)] + [(r, 0) for r in apart]:
         if r.register not in (*claim.public, "rsp") or (r.count and r.count not in claim.public):
             sys.exit("audit: a range goes by a register that may differ between the calls")
         # What has to be off the function's part of the stack has to leave room for it.
-        if r.end + r.unit + room > 2**64:
+        if r.end + r.unit > 2**64 or r.end - r.start + r.unit + room > 2**64:
             sys.exit("audit: no caller can meet this: a range is larger than memory")
     if any(r.register == "rsp" and r.start < claim.above for r in (*claim.writes, *told)):
         sys.exit("audit: no caller can meet this: bytes of the function's own part of the stack have to be off it")
-    # Ranges whose length depends on a register are compared as if it held 1. An overlap that starts further on
-    # only limits how long they can be, and `describe` says that they may not overlap.
+    # Ranges whose length depends on a register are compared as if it held 1, as a claim about calls of length 0 alone is of
+    # no use. An overlap that starts further on only limits the length, and `describe` says that they may not overlap.
     if any(a.register == b.register and a.start < b.end + b.unit and b.start < a.end + a.unit for a in told for b in apart):
-        sys.exit("audit: no caller can meet this: some bytes have to be public, and may not be")
+        sys.exit("audit: some bytes have to be public, and may not be: at best a call of length 0 meets this")
 
 
 def in_words(ranges: tuple[Range, ...]) -> str:
