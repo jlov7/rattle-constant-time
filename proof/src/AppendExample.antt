@@ -6,10 +6,12 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Append use apart, certificate, lines, reach, rule, same_for_all, told
+from Timing.AppendReturned use its_rule, restored, same_again
 from Timing.Ranged use Every, KeepsTo
+from Timing.Returned use Back, OfRule, Restored, gets_to
 from Timing.Statement use Comparable, Elsewhere, Placed
 from Timing.Steady use listed
-from Timing.Watched use End, Event, Watched, goes_on, leaves, runs, watched
+from Timing.Watched use End, Event, Watched, goes_on, leaves, line_at, runs, watched
 unfoldable from Rattle.x64.specs.Exec use exec
 unfoldable from Rattle.x64.specs.Meaning use longer, meaning
 from Rattle.x64.specs.State use State
@@ -25,7 +27,7 @@ from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
-from std.Option use none
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 abbrev state : ℕ
@@ -195,6 +197,129 @@ starts_again : ((watched listed lines 4096 200 (start 3 (says 136 50 1) λ a. a 
     × (comes_to (4096 + 15065) (watched listed lines 4096 200 (start 3 (says 136 50 1) λ a. a % 256)).events ≡ true)
 unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
 starts_again = (refl, refl, refl, refl)
+
+-- ## Once it has returned
+
+-- For any state and message, wherever the first of two calls returns, the second has returned to the same place. In both the state
+-- has taken less than it takes between stirs again, that is what it was, and what is public is the same.
+pub is_restored : (length rate taken reading : ℕ) (one other : ℕ → ℕ) (steps : ℕ) (s' : State)
+    → length < 2 ^ 64
+    → taken < rate
+    → rate ≤ 200
+    → rate % 8 ≡ 0
+    → gets_to lines 4096 steps (start length (says rate taken reading) one) ≡ some s'
+    → Back lines certificate.exits 4096 s'.pc
+    → (t' : State) × ((gets_to lines 4096 steps (start length (says rate taken reading) other) ≡ some t') × (t'.pc ≡ s'.pc)
+      × Restored its_rule (start length (says rate taken reading) one).core.gpr (start length (says rate taken reading) one).core.mem place s'.core.mem t'.core.mem)
+is_restored length rate taken reading one other steps s' small below most round left back =
+    let places = says rate taken reading in
+    restored 4096 low place (start length places one) (start length places other) omega
+      (small_registers length places one small) (placed length places one) (comparable length places one other)
+      (off_stack length places one) (are_public length places one) (are_secret length places one)
+      (keeps length rate taken reading one below most round) steps s' left back
+
+abbrev secrets : ℕ → ℕ
+secrets a = a % 256
+
+-- Where the run is after so many steps, and how many bytes the state has taken.
+abbrev then_at : Option State → Option (ℕ × ℕ)
+then_at none = none
+then_at (some s) = some (s.pc, load_bytes s.core.mem 4 (state + 204))
+
+-- Such runs there are. All return to 0. This one starts with a state that has taken 5 bytes, and adds 3, one at a time. Nothing is left over.
+adds_three : then_at (gets_to lines 4096 62 (start 3 (says 136 5 0) secrets)) ≡ some (0, 8)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+adds_three = refl
+
+-- This one starts from 0, so 3 bytes are left over, and are added in one go.
+three_over : then_at (gets_to lines 4096 57 (start 3 (says 136 0 0) secrets)) ≡ some (0, 3)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+three_over = refl
+
+-- This one fills the state up with a word and stirs it, takes another word, and has 4 bytes left over.
+four_over : then_at (gets_to lines 4096 6771 (start 20 (says 136 128 0) secrets)) ≡ some (0, 12)
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags
+four_over = refl
+
+-- And 0 is where they return to: it isn't in the code, and isn't the way out for a stack that is too small.
+is_back : Back lines certificate.exits 4096 0
+is_back = (refl, λ to is. absurd (never to is))
+  where
+    never : (to : ℕ) → 0 ≡ 4096 + to → ⊥
+    never _ is = omega
+
+-- ## One call after another
+
+-- As `start`, with any memory at all.
+abbrev start_in : (length : ℕ) → (m : ℕ → ℕ) → State
+start_in length m = record {
+  core = record {
+    gpr = (start length (λ _. 0) (λ _. 0)).core.gpr;
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = m;
+    perm = λ _. writable;
+  };
+  pc = 4096 + certificate.main.start;
+}
+
+abbrev Returns_to_0 : (ℕ → ℕ) → Type 0
+Returns_to_0 m = (k : ℕ) → k < 8 → m (low + certificate.main.layout.depth + k) ≡ 0
+
+follows : (length : ℕ) (m m' : ℕ → ℕ) → Returns_to_0 m → Returns_to_0 m' → ((a : ℕ) → place a → m a ≡ m' a)
+    → Comparable 4096 low place certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments (start_in length m) (start_in length m')
+unfolding load_bytes
+follows length m m' back back' same =
+    let b0 = back 0 omega in let b1 = back 1 omega in let b2 = back 2 omega in let b3 = back 3 omega in
+    let b4 = back 4 omega in let b5 = back 5 omega in let b6 = back 6 omega in let b7 = back 7 omega in
+    let nought : load_bytes m 8 (low + certificate.main.layout.depth) ≡ 0 = omega in
+    record {
+      return_address = λ k below. back k below ∙ sym (back' k below);
+      returns_away = (omega, ap (λ a. line_at lines 4096 a) nought); starts = (refl, refl); public_parameters = λ _ _. refl;
+      public_arguments = λ _ never. grind_qf; stack = (refl, refl);
+      shared = same; permissions = refl;
+    }
+
+-- Two calls, and then two more, each for any number of bytes. The second two look the same whatever is secret, once the first
+-- has returned. That the first two do is `theorem_applies`. The first starts from a state that has taken less than it takes
+-- between stirs. When the second starts, memory can hold anything, also what the first left on the stack, but the public bytes
+-- are as the first left them in that run, and the return address is 0 again. The registers, but for the length, and the
+-- permissions are the same each time, so the state, the message and the stack are at the same addresses.
+pub two_in_a_row : (length rate taken reading : ℕ) (one other : ℕ → ℕ) (steps : ℕ) (s' : State)
+    → length < 2 ^ 64
+    → taken < rate
+    → rate ≤ 200
+    → rate % 8 ≡ 0
+    → gets_to lines 4096 steps (start length (says rate taken reading) one) ≡ some s'
+    → Back lines certificate.exits 4096 s'.pc
+    → (t' : State) × ((gets_to lines 4096 steps (start length (says rate taken reading) other) ≡ some t')
+      × ((next : ℕ) (m m' : ℕ → ℕ) (more : ℕ)
+        → next < 2 ^ 64
+        → ((a : ℕ) → place a → m a ≡ s'.core.mem a)
+        → ((a : ℕ) → place a → m' a ≡ t'.core.mem a)
+        → Returns_to_0 m
+        → Returns_to_0 m'
+        → watched listed lines 4096 more (start_in next m) ≡ watched listed lines 4096 more (start_in next m')))
+two_in_a_row length rate taken reading one other steps s' small below most round left back =
+    let (t', (right, _, kept)) = is_restored length rate taken reading one other steps s' small below most round left back in
+    let any : ℕ → ℕ = λ _. 0 in
+    (t', (right, λ next m m' more fits is is' zero zero'.
+      same_again 4096 low place (start length (says rate taken reading) one).core.gpr s' (start_in next m) (start_in next m') kept.one refl
+        (λ a of_rule. is a (is_public a of_rule)) omega (small_registers next any any fits)
+        (record {
+          room = omega; code_room = omega; off_stack = (placed next any any).off_stack; frozen = (placed next any any).frozen;
+          aligned = (placed next any any).aligned;
+        })
+        (follows next m m' zero zero' λ a there. is a there ∙ kept.shared a there ∙ sym (is' a there)) (off_stack next any any)
+        (are_public next any any) (are_secret next any any) more))
+  where
+    is_public : (a : ℕ) → OfRule its_rule (start length (says rate taken reading) one).core.gpr a → place a
+    is_public a (inl (offset, (inside, is))) = inl (omega, omega)
+    is_public a (inr (at, offset, (at_place, (inside, is)))) =
+        let which : 200 ≡ at = some-injective _ _ at_place in inl (omega, omega)
 
 -- ## Where the secrets go
 

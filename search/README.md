@@ -26,7 +26,7 @@ The tool works out the least that has to be the same in both calls, by its rules
 - **taken to be the same in both calls**: is each of these public? For a pointer, this is about the address, not what is stored there.
 - **has to be off that part**: these bytes, counted from where a pointer points, must not be on the function's own part of the stack. That is up to the caller.
 - **in memory, has to be public, and off its own part of the stack** and **may not be public, as secrets are stored there**: only a certificate with ranges has these, such as those for SHA-3. The first bytes must not depend on a secret, and the second must not overlap anything that you count as public.
-- **when it is called, the number in the 4 bytes at** ...: only some of those with ranges have this. The caller has to see to it. The theorem says nothing about other calls.
+- **when it is called, the number in the 4 bytes at** ...: only some of those with ranges have this. The caller has to see to it. The theorem says nothing about calls where it doesn't hold.
 - **the watch ends**: the theorem says nothing about what happens after these places. `_overflow` is where Rattle's own check of the stack leads when there is no room left.
 
 Parameters come in `rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`, and then on the stack. A large result goes where `r11` points.

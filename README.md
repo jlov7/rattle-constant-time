@@ -66,6 +66,8 @@ For taking a message in, that is the hard part, because the record also says **w
 
 From there, the proof follows the record through the code. For `append` it also follows how much of the message is left. The function takes a few single bytes, then as many whole words as it can, and then the rest. That the rest fits is only so because fewer than 8 bytes are left by then.
 
+A long message goes in piece by piece, with one call to `append` after another. So it is also proved that when a call to `append` returns, the rule holds again. The caller has to make sure of the rule only before the first call, as long as nothing else changes the record in between. The other conditions, below, are still needed for every call.
+
 > Call the function twice, from the same place, with the same pointers, the same length and the same record of how far it has got, but with **different states**, and for the four that take a message in with **different messages** too. The observer **sees exactly the same both times**, for any length that the rule above allows. For `append`, that is any length at all.
 
 The program must again be loaded where ordinary programs are. If the message overlaps the record, those bytes have to be the same in both calls. The state must not overlap the record, and nor must the buffer that `extract_lanes` writes to. All of these must fit in memory and be off the function's part of the stack. For taking a message in, the rule above must hold. And the record must not depend on a secret. The [proof guide](docs/PROOF.md#ranges-the-functions-of-sha-3) has the exact list.
@@ -74,7 +76,7 @@ rattle-sha3's own proofs already ask callers for these rules, or for more, with 
 
 ### What both are about
 
-Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorems are about the simple one. For the detailed one, what is proved is that both calls go through the same instruction addresses, for as long as the simple one says what happens.
+Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorems are about the simple one. So is the result about what holds after a call to `append`. For the detailed one, what is proved is that both calls go through the same instruction addresses, for as long as the simple one says what happens.
 
 ## Check it yourself
 
@@ -116,7 +118,9 @@ ok      proved: runs of that, and why there has to be room
 ok              with no axioms, no gaps and nothing assumed
 ok      proved: taking a whole message into SHA-3 is constant-time
 ok              with no axioms, no gaps and nothing assumed
-ok      proved: runs of that, and why it needs each part of its condition
+ok      proved: after a call that takes a message in, another can follow
+ok              with no axioms, no gaps and nothing assumed
+ok      proved: runs of taking in a whole message, and why each part of its condition is needed
 ok              with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
@@ -149,7 +153,7 @@ ok      SHA-3 input, whole message: refused if the code has another first byte
 ok      SHA-3 input, whole message: refused if the state may hold 208 bytes, not 200
 ok      SHA-3 input, whole message: refused if the block size may be any number up to 200
 ok      SHA-3 input, whole message: refused if the length may differ too
-All as claimed, in 429 seconds.
+All as claimed, in 443 seconds.
 ```
 
 "Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each "refused" is a certificate with one thing made false.
@@ -170,7 +174,7 @@ It doesn't know which values are secret. It works out which parameters have to b
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these seven functions are covered here, not SHA-3 as a whole.** Setting up a state, the padding at the end of a message, and `extract`, which gives the result out, aren't covered. Nor is a run of calls to `append`: that the rule holds again when it returns isn't proved here, so it has to be known before each call. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+- **Only these seven functions are covered here, not SHA-3 as a whole.** Setting up a state, the padding at the end of a message, and `extract`, which gives the result out, aren't covered. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own builds of the two libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -191,6 +195,7 @@ A **certificate** lists, for every instruction, what two calls with different se
 | [`proof/src/X25519.antt`](proof/src/X25519.antt) | the certificate for key agreement, and at the end the theorem about it (generated, 22,000 lines) |
 | [`proof/src/PublicKey.antt`](proof/src/PublicKey.antt) | the same for making a public key |
 | [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for SHA-3 |
+| [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
 | [`x25519/library.elf`](x25519/library.elf), [`sha3/library.elf`](sha3/library.elf) | the compiled libraries |
 | [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the libraries, with a test of that |

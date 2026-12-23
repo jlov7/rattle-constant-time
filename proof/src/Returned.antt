@@ -1,0 +1,518 @@
+-- What holds of the number in memory once a call has returned.
+--
+-- Ranged takes a rule from the caller: when the function is called, the number that it keeps in memory is below its limit. All along
+-- the run that is followed, to know where the function stores. So it can be read off at the end too. Where the certificate says at
+-- each place that the function returns from what the number is, and that it isn't one that has yet to be compared with the limit,
+-- the rule holds again when the function has returned, with the limit that there was. What is public is then the same in both runs.
+-- That is what the next call asks for.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bounds use Facts
+from Timing.Checker use
+    Certificate, Node, Part, all_nodes, are_labels, at_entry, check, each_holds, goes_on, is_node, leads_on, others_hold, part_holds
+from Timing.Counted use Count, Enough, Keeps, Limited, Rule, is_sound_rule, limit_of
+from Timing.Given use gives, gives_spills
+from Timing.Known use Ahead, follow
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.Moves use ReachesOne, Returns, inst-step
+from Timing.Ranged use
+    Every, IsCounted, Kept, Span, Standing, all-vouched, all_ranged, alone, at_first, calls-nothing, count_at, covered-holds, facts_at, is-main, is_covered, is_gone, keeps, kept-first,
+    limit_covered, not-gone, rest_at, rule_holds, same-with-ranges, settled, spills_at, start-together
+from Timing.Relation use both
+from Timing.Sound use Care, Followed, Meets, Onward, certified_by, followed, here_is, is_away, meets_at, node-holds, onward, part-holds
+from Timing.Spilled use Spill
+from Timing.Statement use AsMarked, Comparable, Elsewhere, Placed, Position, Vouched
+from Timing.Together use Careful, are_inside
+from Timing.Untouched use Misses, untouched
+from Timing.Watched use Away, Code, Line, Tree, Watched, fork, goes_on as going, leaf, goes_to, line_at, look_up, shows, watched, watched_line
+from Rattle.machine.specs.Sizes use factor
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLanguage.Options use is_some, ◌>>=◌
+from RattleLemmas.Memory use Permission, load_bytes
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from RattleLemmas.Proofs.Options use by_bind
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## A run, by the state it gets to
+
+-- The state after so many instructions, if each of them was in the code and had a result.
+abbrev pub gets_to : Code → (base steps : ℕ) → State → Option State
+gets_to _ _ zero s = some s
+gets_to code base (suc n) s =
+    line_at code base s.pc >>= λ line. exec line.inst (base + line.next) s.core >>= λ next. gets_to code base n next
+
+-- ## What is computed
+
+abbrev pub is_return : Inst → Bool
+is_return Inst.Ret = true
+is_return _ = false
+
+abbrev pub is_last : List ℕ → Bool
+is_last [] = true
+is_last (_ ∷ _) = false
+
+-- What is in memory is the number that keeps to the rule, and nothing more.
+abbrev pub is_whole : Count → Bool
+is_whole n = eqb n.ahead 0 && not n.lost
+
+-- A place with no line is one of the exits, where the run goes to code that isn't followed.
+abbrev pub ends_at : (long : Option ℕ) (exits : Tree (Unit {0})) → Node → Count → Standing → Option Line → Bool
+ends_at _ exits node _ _ none = is_some (look_up exits node.at)
+ends_at long _ node n st (some line) = not (is_last node.ahead) || (is_gone long st || (is_return line.inst && is_whole n))
+
+-- The function goes nowhere from a place only if it returns there, and then the number is known, or if the place is
+-- an exit, or if no run comes to it.
+abbrev pub ends_well : (counts : Tree Count) (long : Option ℕ) (rests : Tree Standing) (exits : Tree (Unit {0})) → Code → Tree Node → Bool
+ends_well _ _ _ _ _ leaf = true
+ends_well counts long rests exits lines (fork name node less more) =
+    ends_at long exits node (count_at counts name) (rest_at rests name) (look_up lines node.at)
+    && (ends_well counts long rests exits lines less && ends_well counts long rests exits lines more)
+
+-- The run has left the code, and not by one of the exits. That is what is meant here by a function that has returned.
+abbrev pub Back : Code → (exits : Tree (Unit {0})) → (base pc : ℕ) → Type 0
+Back code exits base pc = Away code base pc × ((to : ℕ) → pc ≡ base + to → look_up exits to ≡ none)
+
+is-eqb : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+is-eqb _ _ is = grind_qf
+
+false-is-true : false ≡ true → ⊥
+false-is-true never = grind_qf
+
+is-off : (b : Bool) → not b ≡ true → b ≡ false
+is-off true never = grind_qf
+is-off false _ = refl
+
+mod _ (counts : Tree Count) (long : Option ℕ) (rests : Tree Standing) (exits : Tree (Unit {0})) (lines : Code) where
+  abbrev Ends : ℕ → Node → Type 0
+  Ends name node = ends_at long exits node (count_at counts name) (rest_at rests name) (look_up lines node.at) ≡ true
+
+  node-ends : (nodes : Tree Node) (name : ℕ) (node : Node) → ends_well counts long rests exits lines nodes ≡ true → look_up nodes name ≡ some node → Ends name node
+  node-ends leaf _ _ _ never = grind_qf
+  node-ends (fork key here less more) name node is found =
+      let (this, is) = both (ends_at long exits here (count_at counts key) (rest_at rests key) (look_up lines here.at)) _ is in
+      let (left, right) = both (ends_well counts long rests exits lines less) _ is in
+      by_key (eqb name key) refl (ltb name key) this (node-ends less name node left) (node-ends more name node right) found
+    where
+      by_key : (at_key : Bool) → eqb name key ≡ at_key → (below : Bool)
+          → Ends key here
+          → (look_up less name ≡ some node → Ends name node)
+          → (look_up more name ≡ some node → Ends name node)
+          → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some node
+          → Ends name node
+      by_key true e _ this _ _ found = subst (λ n. Ends n node) (sym (is-eqb name key e)) (subst (Ends key) (some-injective _ _ found) this)
+      by_key false _ true _ left _ found = left found
+      by_key false _ false _ _ right found = right found
+
+  -- Where the function has returned to is no place of the certificate's.
+  no-place : (name : ℕ) (node : Node) → Ends name node → look_up lines node.at ≡ none → look_up exits node.at ≡ none → ⊥
+  no-place name node ends no_line no_exit =
+      false-is-true (sym (ap is_some no_exit) ∙ subst (λ o. ends_at long exits node (count_at counts name) (rest_at rests name) o ≡ true) no_line ends)
+
+-- ## The rule goes by a few bytes
+
+abbrev pub OfRule : Rule → (first : ℕ → ℕ) → ℕ → Type 0
+OfRule rule first a =
+    ((offset : ℕ) × ((offset < 4) × (a ≡ first rule.register + rule.place + offset)))
+    ⊎ ((place offset : ℕ) × ((rule.limit ≡ some place) × ((offset < 4) × (a ≡ first rule.register + place + offset))))
+
+limit-alike : (rule : Rule) (first m m' : ℕ → ℕ) → ((a : ℕ) → OfRule rule first a → m' a ≡ m a)
+    → limit_of rule first m' rule.limit ≡ limit_of rule first m rule.limit
+limit-alike rule first m m' same = by_limit rule.limit refl
+  where
+    by_limit : (it : Option ℕ) → rule.limit ≡ it → limit_of rule first m' it ≡ limit_of rule first m it
+    by_limit none _ = refl
+    by_limit (some place) at_place =
+        load_bytes_alike m' m 4 _ _ λ offset inside. same _ (inr (place, offset, (at_place, (inside, refl))))
+
+-- So another memory with the same bytes there keeps to it too, such as the one that the next call starts from.
+pub keeps-alike : (rule : Rule) (first m m' : ℕ → ℕ) → ((a : ℕ) → OfRule rule first a → m' a ≡ m a) → Keeps rule first m → Keeps rule first m'
+keeps-alike rule first m m' same kept =
+    let number : load_bytes m' 4 (first rule.register + rule.place) ≡ load_bytes m 4 (first rule.register + rule.place) =
+      load_bytes_alike m' m 4 _ _ λ offset inside. same _ (inl (offset, (inside, refl))) in
+    let limit = limit-alike rule first m m' same in
+    record {
+      below = subst (λ n. n < limit_of rule first m' rule.limit) (sym number) (subst (λ n. load_bytes m 4 (first rule.register + rule.place) < n) (sym limit) kept.below);
+      at_most = subst (λ n. n ≤ rule.most) (sym limit) kept.at_most;
+      whole = ap (λ n. n % factor rule.step) number ∙ kept.whole;
+      limit_whole = ap (λ n. n % factor rule.step) limit ∙ kept.limit_whole;
+      enough = subst (λ n. Enough first n (limit_of rule first m' rule.limit) rule.asked) (sym number)
+        (subst (λ n. Enough first (load_bytes m 4 (first rule.register + rule.place)) n rule.asked) (sym limit) kept.enough);
+      limit_round = λ is. ap (λ n. n % 8) limit ∙ kept.limit_round is;
+    }
+
+-- ## Where a call has returned
+
+-- `m₀` is the memory that the call started from, and `m` and `m'` are those that the two runs end with.
+pub record Restored (rule : Rule) (first m₀ : ℕ → ℕ) (Shared : ℕ → Type 0) (m m' : ℕ → ℕ) : Type 0 where
+  pub one : Keeps rule first m
+  pub other : Keeps rule first m'
+  -- The limit is what it was.
+  pub same_limit : limit_of rule first m rule.limit ≡ limit_of rule first m₀ rule.limit
+  pub other_limit : limit_of rule first m' rule.limit ≡ limit_of rule first m₀ rule.limit
+  pub shared : (a : ℕ) → Shared a → m a ≡ m' a
+
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Rule) (reach told apart : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill)) (counts : Tree Count) (long : Option ℕ) (rests : Tree Standing)
+    (ranged : all_ranged it (some rule) reach told apart facts spills counts long rests lines ≡ true)
+    (ending : ends_well counts long rests it.exits lines it.main.nodes ≡ true) (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission)
+    (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) (low : ℕ) (first m₀ : ℕ → ℕ)
+    (keeps_to : Keeps rule first m₀) (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared it.main.layout a)
+    (small : (e : ℕ) → first e < 2 ^ 64)
+    (off : Every (Elsewhere base low Shared it.main.layout) first reach) (opened : Every Shared first told)
+    (beside : Every (λ a. ¬ Shared a) first apart) (rule_shared : (a : ℕ) → OfRule rule first a → Shared a) where
+  abbrev care : Care steady lines it base Shared permissions
+  care = alone steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions
+
+  abbrev Meet : Position → (s t : State) → Type 1
+  Meet = Meets steady lines it certified base Shared permissions care
+
+  abbrev Known-there : Position → State → Type 0
+  Known-there = Kept steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to off_stack
+      small off opened beside
+
+  -- The number, read off where it is known.
+  read-off : (n : Count) (c : Core) → is_whole n ≡ true → IsCounted first m₀ (some rule) n c
+      → Keeps rule first c.mem × (limit_of rule first c.mem rule.limit ≡ limit_of rule first m₀ rule.limit)
+  read-off n c is (v, tally) =
+      let (none_ahead, still) = both (eqb n.ahead 0) _ is in
+      let none_ahead = is-eqb _ _ none_ahead in
+      let (word, (_, limited)) = tally.there (is-off _ still) in
+      let number : load_bytes c.mem 4 (first rule.register + rule.place) ≡ v = omega in
+      let limit : limit_of rule first c.mem rule.limit ≡ limit_of rule first m₀ rule.limit = by_limit rule.limit refl limited in
+      (record {
+        below = subst (λ a. a < limit_of rule first c.mem rule.limit) (sym number) (subst (λ a. v < a) (sym limit) tally.below);
+        at_most = subst (λ a. a ≤ rule.most) (sym limit) keeps_to.at_most;
+        whole = ap (λ a. a % factor rule.step) number ∙ tally.whole;
+        limit_whole = ap (λ a. a % factor rule.step) limit ∙ keeps_to.limit_whole;
+        enough = subst (λ a. Enough first a (limit_of rule first c.mem rule.limit) rule.asked) (sym number)
+          (subst (λ a. Enough first v a rule.asked) (sym limit) tally.enough);
+        limit_round = λ round. ap (λ a. a % 8) limit ∙ keeps_to.limit_round round;
+      }, limit)
+    where
+      by_limit : (its : Option ℕ) → rule.limit ≡ its → Limited rule first (limit_of rule first m₀ rule.limit) its c.mem
+          → limit_of rule first c.mem its ≡ limit_of rule first m₀ rule.limit
+      by_limit none is _ = ap (limit_of rule first m₀) (sym is)
+      by_limit (some place) _ so = so
+
+  -- ## The last step
+
+  back-to-back : (code : Code) (n : ℕ) (s s' : State) → gets_to code base n s ≡ some s' → Away code base s.pc → s ≡ s'
+  back-to-back _ zero _ _ is _ = some-injective _ _ is
+  back-to-back code (suc n) s s' is away =
+      by_bind (line_at code base s.pc) _ is λ line found _. absurd (some-ne-none _ (sym found ∙ away))
+
+  mod _ (at : Position) (s t : State) (meet : Meet at s t) (kept : Known-there at s) (line : Line) (found : look_up lines meet.node.at ≡ some line) where
+    abbrev part : Part
+    part = meet.part
+
+    each : each_holds steady lines it part part.nodes ≡ true
+    each =
+        (both (is_node part.nodes (record { pc = part.start; known = at_entry part }) (look_up part.nodes part.entry)) (each_holds steady lines it part part.nodes)
+          (both (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span) _
+            (both (are_labels part.parameters) _ (part-holds steady lines it certified base Shared permissions care at.part part meet.is_part)).1).1).1
+
+    same_part : it.main ≡ part
+    same_part =
+        is-main steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to off_stack
+          small off opened beside at s t meet
+
+    ends : (name : ℕ) (node : Node) → look_up part.nodes name ≡ some node → Ends counts long rests it.exits lines name node
+    ends name node there =
+        node-ends counts long rests it.exits lines it.main.nodes name node ending (subst (λ (q : Part). look_up q.nodes name ≡ some node) (sym same_part) there)
+
+    -- If it leads to another node, there is a line there, so the run hasn't left the code.
+    leads-on-in : (there : List Ahead) (names : List ℕ) (s' t' : State)
+        → all_nodes part.nodes there names ≡ true
+        → ReachesOne base at.low meet.outer part.layout meet.fits.room meet.fits.code_room meet.fits.aligned Shared permissions meet.fits.off_stack
+          meet.fits.is_frozen there s' t'
+        → Back lines it.exits base s'.pc
+        → ⊥
+    leads-on-in [] _ _ _ _ never _ = never
+    leads-on-in (_ ∷ _) [] _ _ never _ _ = grind_qf
+    leads-on-in (a ∷ rest) (name ∷ names) s' t' is reached away =
+        let (this, more) = both (is_node part.nodes a (look_up part.nodes name)) _ is in
+        by_reached this reached λ later. leads-on-in rest names s' t' more later away
+      where
+        at-node : (it' : Option Node) → look_up part.nodes name ≡ it' → is_node part.nodes a it' ≡ true → s'.pc ≡ base + a.pc → ⊥
+        at-node none _ never _ = grind_qf
+        at-node (some node) there is here =
+            let same = is-eqb _ _ (both (eqb node.at a.pc) _ is).0 in
+            let at_it : s'.pc ≡ base + node.at = omega in
+            no-place counts long rests it.exits lines name node (ends name node there)
+              (sym (here_is steady lines it certified base Shared permissions care node.at s'.pc at_it) ∙ away.0) (away.1 node.at at_it)
+        by_reached : is_node part.nodes a (look_up part.nodes name) ≡ true
+            → ReachesOne base at.low meet.outer part.layout meet.fits.room meet.fits.code_room meet.fits.aligned Shared permissions meet.fits.off_stack
+              meet.fits.is_frozen (a ∷ rest) s' t'
+            → (ReachesOne base at.low meet.outer part.layout meet.fits.room meet.fits.code_room meet.fits.aligned Shared permissions meet.fits.off_stack
+                meet.fits.is_frozen rest s' t'
+              → ⊥)
+            → ⊥
+        by_reached this (inl (here, _, _)) _ = at-node (look_up part.nodes name) refl this here
+        by_reached _ (inr later) on = on later
+
+    here : Followed steady lines it certified base Shared permissions care part meet.node
+    here =
+        followed steady lines it certified base Shared permissions care part meet.node (λ no_line. some-ne-none _ (sym found ∙ no_line))
+          (settled steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to off_stack
+            small off opened beside at s t meet line found kept).0
+          (node-holds steady lines it certified base Shared permissions care part at.name meet.node each meet.is_there)
+
+    all-lead : all_nodes part.nodes here.there meet.node.ahead ≡ true
+    all-lead = by_there here.there (subst (λ calls. goes_on steady lines it part meet.node here.line.inst calls here.there ≡ true) no_calls here.goes)
+      where
+        no_calls : meet.node.calls ≡ none
+        no_calls =
+            calls-nothing steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to
+              off_stack small off opened beside at s t meet line found
+        by_there : (there : List Ahead) → goes_on steady lines it part meet.node here.line.inst none there ≡ true → all_nodes part.nodes there meet.node.ahead ≡ true
+        by_there [] is = (both (all_nodes part.nodes [] meet.node.ahead) _ (both (leads_on part.nodes (some []) meet.node.ahead) _ is).0).0
+        by_there (a ∷ rest) is = (both (all_nodes part.nodes (a ∷ rest) meet.node.ahead) _ is).0
+
+    return-misses : (a : ℕ) (c : Core) (inst : Inst) → is_return inst ≡ true → Misses a (shows c steady inst)
+    return-misses _ _ Inst.Ret _ = tt
+    return-misses _ _ _ never = grind_qf
+
+    -- The run has left the code, so this was a return, and it changes nothing in memory.
+    last : (s' t' : State)
+        → exec line.inst (base + line.next) s.core ≡ some s'
+        → exec line.inst (base + line.next) t.core ≡ some t'
+        → Back lines it.exits base s'.pc
+        → Restored rule first m₀ Shared s'.core.mem t'.core.mem
+    last s' t' left right away =
+        let marked : AsMarked base at.low Shared part.layout meet.node.marks s.core t.core here.line.inst =
+          subst (λ (l : Line). AsMarked base at.low Shared part.layout meet.node.marks s.core t.core l.inst) same
+            (settled steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to off_stack
+              small off opened beside at s t meet line found kept).1 in
+        let (_, lands) =
+          inst-step base at.low meet.outer part.layout meet.fits.room meet.fits.code_room meet.fits.aligned Shared permissions meet.fits.off_stack
+            meet.fits.is_frozen meet.node.known s.core t.core meet.alike steady meet.node.marks here.line.next here.there s' t' here.line.inst marked
+            here.follows (ran s s' left) (ran t t' right) in
+        by_lands lands
+      where
+        same : line ≡ here.line
+        same = some-injective _ _ (sym found ∙ here.is_line)
+        ran : (u u' : State) → exec line.inst (base + line.next) u.core ≡ some u' → exec here.line.inst (base + here.line.next) u.core ≡ some u'
+        ran u u' is = subst (λ (l : Line). exec l.inst (base + l.next) u.core ≡ some u') same is
+        nowhere : here.there ≡ [] → is_last meet.node.ahead ≡ true
+        nowhere is = by_ahead meet.node.ahead (subst (λ there. all_nodes part.nodes there meet.node.ahead ≡ true) is all-lead)
+          where
+            by_ahead : (ahead : List ℕ) → all_nodes part.nodes [] ahead ≡ true → is_last ahead ≡ true
+            by_ahead [] _ = refl
+            by_ahead (_ ∷ _) never = grind_qf
+        returning : is_last meet.node.ahead ≡ true → (is_return line.inst && is_whole (count_at counts at.name)) ≡ true
+        returning is_end =
+            not-gone steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to off_stack
+              small off opened beside long (rest_at rests at.name) s.core kept.1.1.1.1 _
+              (subst (λ b. (not b || (is_gone long (rest_at rests at.name) || (is_return line.inst && is_whole (count_at counts at.name)))) ≡ true) is_end
+                (subst (λ o. ends_at long it.exits meet.node (count_at counts at.name) (rest_at rests at.name) o ≡ true) found (ends at.name meet.node meet.is_there)))
+        stays : is_return line.inst ≡ true → (u u' : State) → exec line.inst (base + line.next) u.core ≡ some u'
+            → follow part.layout steady meet.node.marks line.inst line.next meet.node.known ≡ some here.there
+            → (a : ℕ) → u'.core.mem a ≡ u.core.mem a
+        stays returns u u' is follows a =
+            untouched a part.layout steady meet.node.marks meet.node.known u.core line.inst line.next (base + line.next) here.there u' follows is
+              (return-misses a u.core line.inst returns)
+        by_lands : (ReachesOne base at.low meet.outer part.layout meet.fits.room meet.fits.code_room meet.fits.aligned Shared permissions meet.fits.off_stack
+              meet.fits.is_frozen here.there s' t')
+            ⊎ (Returns base at.low meet.outer part.layout meet.fits.room meet.fits.code_room meet.fits.aligned Shared permissions meet.fits.off_stack
+              meet.fits.is_frozen meet.node.known here.there s' t')
+            → Restored rule first m₀ Shared s'.core.mem t'.core.mem
+        by_lands (inl reached) = absurd (leads-on-in here.there meet.node.ahead s' t' all-lead reached away)
+        by_lands (inr back) =
+            let (returns, whole) = both (is_return line.inst) _ (returning (nowhere back.nowhere)) in
+            let follows = subst (λ (l : Line). follow part.layout steady meet.node.marks l.inst l.next meet.node.known ≡ some here.there) (sym same) here.follows in
+            let one_stays = stays returns s s' left follows in
+            let other_stays = stays returns t t' right follows in
+            let (keeping, limit) = read-off (count_at counts at.name) s.core whole kept.1.1.1.0 in
+            let shared : (a : ℕ) → Shared a → s'.core.mem a ≡ t'.core.mem a = λ a is. one_stays a ∙ meet.alike.shared a is ∙ sym (other_stays a) in
+            let one = keeps-alike rule first s.core.mem s'.core.mem (λ a _. one_stays a) keeping in
+            let same_limit = limit-alike rule first s.core.mem s'.core.mem (λ a _. one_stays a) ∙ limit in
+            record {
+              one = one;
+              other = keeps-alike rule first s'.core.mem t'.core.mem (λ a is. sym (shared a (rule_shared a is))) one;
+              same_limit = same_limit;
+              other_limit = limit-alike rule first s'.core.mem t'.core.mem (λ a is. sym (shared a (rule_shared a is))) ∙ same_limit;
+              shared = shared;
+            }
+
+
+  -- ## Along the run
+
+  pub ended : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Known-there at s → (s' t' : State)
+      → gets_to lines base n s ≡ some s'
+      → gets_to lines base n t ≡ some t'
+      → Back lines it.exits base s'.pc
+      → (t'.pc ≡ s'.pc) × Restored rule first m₀ Shared s'.core.mem t'.core.mem
+  ended zero at s t meet _ s' _ left _ away =
+      let (no_line, no_exit) = subst (λ (u : State). Back lines it.exits base u.pc) (sym (some-injective _ _ left)) away in
+      let ends =
+        node-ends counts long rests it.exits lines it.main.nodes at.name meet.node ending
+          (subst (λ (q : Part). look_up q.nodes at.name ≡ some meet.node)
+            (sym (is-main steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to
+              off_stack small off opened beside at s t meet))
+            meet.is_there) in
+      absurd
+        (no-place counts long rests it.exits lines at.name meet.node ends
+          (sym (here_is steady lines it certified base Shared permissions care meet.node.at s.pc meet.places.0) ∙ no_line) (no_exit meet.node.at meet.places.0))
+  ended (suc n) at s t meet kept s' t' left right away =
+      by_bind (line_at lines base s.pc) _ left λ line here left.
+      let found : look_up lines meet.node.at ≡ some line = sym (here_is steady lines it certified base Shared permissions care meet.node.at s.pc meet.places.0) ∙ here in
+      let there : line_at lines base t.pc ≡ some line = here_is steady lines it certified base Shared permissions care meet.node.at t.pc meet.places.1 ∙ found in
+      by_bind (exec line.inst (base + line.next) s.core) _ left
+        λ s1 ran_s left. by_bind (exec line.inst (base + line.next) t.core) _ (subst (λ o. (o >>= λ l. exec l.inst (base + l.next) t.core >>= λ next. gets_to lines base n next) ≡ some t') there right)
+          λ t1 ran_t right.
+            let fair =
+              all-vouched steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to
+                off_stack small off opened beside (suc n) at s t meet kept in
+            let (_, on) = (onward steady lines it certified base Shared permissions care n at s t meet fair line found).1 s1 t1 ran_s ran_t in
+            by_onward line found s1 t1 ran_s ran_t left right on
+              λ to meet' kept'. ended n to s1 t1 meet' kept' s' t' left right away
+    where
+      by_onward : (line : Line) → look_up lines meet.node.at ≡ some line → (s1 t1 : State)
+          → exec line.inst (base + line.next) s.core ≡ some s1
+          → exec line.inst (base + line.next) t.core ≡ some t1
+          → gets_to lines base n s1 ≡ some s'
+          → gets_to lines base n t1 ≡ some t'
+          → Onward steady lines it certified base Shared permissions care (Vouched steady base Shared lines it n) at meet.part meet.node s1 t1
+          → ((to : Position) → Meet to s1 t1 → Known-there to s1 → (t'.pc ≡ s'.pc) × Restored rule first m₀ Shared s'.core.mem t'.core.mem)
+          → (t'.pc ≡ s'.pc) × Restored rule first m₀ Shared s'.core.mem t'.core.mem
+      by_onward line found s1 t1 ran_s _ _ _ (meets_at to leads meet' _) go_on =
+          go_on to meet'
+            (keeps steady lines it (some rule) reach told apart facts spills counts long rests ranged base Shared permissions certified low first m₀ keeps_to off_stack
+              small off opened beside at s t meet line found to s1 t1 ran_s leads meet' kept)
+      by_onward line found s1 t1 ran_s ran_t left right (is_away same gone_s) _ =
+          let one = back-to-back lines n s1 s' left gone_s in
+          let other = back-to-back lines n t1 t' right (subst (Away lines base) same gone_s) in
+          (ap (λ (u : State). u.pc) (sym other) ∙ sym same ∙ ap (λ (u : State). u.pc) one,
+          subst (λ (u : State). Restored rule first m₀ Shared u.core.mem t'.core.mem) one
+            (subst (λ (u : State). Restored rule first m₀ Shared s1.core.mem u.core.mem) other
+              (last at s t meet kept line found s1 t1 ran_s ran_t (subst (λ (u : State). Back lines it.exits base u.pc) (sym one) away))))
+
+-- ## Two calls
+
+-- A run that a watcher sees go on for so many steps is one that gets somewhere, and the other way round.
+goes-somewhere : (steady : Op → Bool) (code : Code) (base n : ℕ) (s s' : State) → gets_to code base n s ≡ some s'
+    → (watched steady code base n s).end ≡ going
+goes-somewhere _ _ _ zero _ _ _ = refl
+goes-somewhere steady code base (suc n) s s' is =
+    by_bind (line_at code base s.pc) _ is λ line found is.
+      by_bind (exec line.inst (base + line.next) s.core) _ is λ next ran is.
+        ap (λ o. (watched_line steady code base (watched steady code base n) o s).end) found
+        ∙ ap (λ o. (goes_to steady code base (watched steady code base n) o).end) ran
+        ∙ goes-somewhere steady code base n next s' is
+
+gets-somewhere : (steady : Op → Bool) (code : Code) (base n : ℕ) (s : State) → (watched steady code base n s).end ≡ going
+    → (s' : State) × (gets_to code base n s ≡ some s')
+gets-somewhere _ _ _ zero s _ = (s, refl)
+gets-somewhere steady code base (suc n) s is = by_line (gets-somewhere steady code base n) (line_at code base s.pc) refl is
+  where
+    by_line : ((next : State) → (watched steady code base n next).end ≡ going → (s' : State) × (gets_to code base n next ≡ some s'))
+        → (found : Option Line) → line_at code base s.pc ≡ found
+        → (watched_line steady code base (watched steady code base n) found s).end ≡ going
+        → (s' : State) × (gets_to code base (suc n) s ≡ some s')
+    by_line _ none _ never = grind_qf
+    by_line on (some line) found is = by_ran (exec line.inst (base + line.next) s.core) refl is
+      where
+        by_ran : (ran : Option State) → exec line.inst (base + line.next) s.core ≡ ran
+            → (goes_to steady code base (watched steady code base n) ran).end ≡ going
+            → (s' : State) × (gets_to code base (suc n) s ≡ some s')
+        by_ran none _ never = grind_qf
+        by_ran (some next) ran is =
+            let (s', gets) = on next is in
+            (s',
+              ap (λ o. o >>= λ l. exec l.inst (base + l.next) s.core >>= λ u. gets_to code base n u) found
+              ∙ ap (λ o. o >>= λ u. gets_to code base n u) ran
+              ∙ gets)
+
+rule-shared : (Shared : ℕ → Type 0) (rule : Rule) (first m₀ : ℕ → ℕ) (told : List Span) (want : Count)
+    → Every Shared first told
+    → rule_holds (some rule) told want ≡ true
+    → (a : ℕ) → OfRule rule first a → Shared a
+rule-shared Shared rule first m₀ told want opened holds a of_rule =
+    let (_, is) = both (is_sound_rule rule) _ holds in
+    let (word_in, is) = both (is_covered told rule.register rule.place) _ is in
+    let (limit_in, _) = both (limit_covered told rule.register rule.limit) _ is in
+    by_side word_in limit_in of_rule
+  where
+    by_side : is_covered told rule.register rule.place ≡ true → limit_covered told rule.register rule.limit ≡ true → OfRule rule first a → Shared a
+    by_side word_in _ (inl (offset, (inside, is))) =
+        subst Shared (sym is) ((covered-holds first m₀ Shared told rule.register rule.place opened word_in).0 offset inside)
+    by_side _ limit_in (inr (place, offset, (at_place, (inside, is)))) =
+        subst Shared (sym is)
+          ((covered-holds first m₀ Shared told rule.register place opened (subst (λ o. limit_covered told rule.register o ≡ true) at_place limit_in)).0 offset inside)
+
+-- Under what `same-with-ranges` asks: if the first call has returned after so many instructions, the second has returned to the same place, after as many. In both
+-- memories the number keeps to the rule again, with the limit that it had, and what was public is the same.
+pub restored-by-a-call : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (rule : Rule) (reach told apart : List Span)
+    (facts : Tree Facts) (spills : Tree (List Spill)) (counts : Tree Count) (long : Option ℕ) (rests : Tree Standing)
+    → Careful steady
+    → check steady lines it ≡ true
+    → flags_settled labels lines it ≡ true
+    → are_inside it.main.layout lines ≡ true
+    → all_ranged it (some rule) reach told apart facts spills counts long rests lines ≡ true
+    → ends_well counts long rests it.exits lines it.main.nodes ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → Every (Elsewhere base low Shared it.main.layout) s.core.gpr reach
+    → Every Shared s.core.gpr told
+    → Every (λ a. ¬ Shared a) s.core.gpr apart
+    → Keeps rule s.core.gpr s.core.mem
+    → (steps : ℕ) (s' : State)
+    → gets_to lines base steps s ≡ some s'
+    → Back lines it.exits base s'.pc
+    → (t' : State) × ((gets_to lines base steps t ≡ some t') × (t'.pc ≡ s'.pc) × Restored rule s.core.gpr s.core.mem Shared s'.core.mem t'.core.mem)
+restored-by-a-call steady lines it labels rule reach told apart facts spills counts long rests careful checked flags_fine inside ranged ending base low Shared s t room
+      small placed same off opened beside keeping steps s' left away =
+    let alike =
+      same-with-ranges steady lines it labels (some rule) reach told apart facts spills counts long rests careful checked flags_fine inside ranged base low Shared s t room
+        small placed same off opened beside keeping steps in
+    let (t', right) =
+      gets-somewhere steady lines base steps t (sym (ap (λ (w : Watched). w.end) alike) ∙ goes-somewhere steady lines base steps s s' left) in
+    let counted =
+      (both (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)) _ (both (gives at_first (facts_at facts it.main.entry)) _ ranged).1).1 in
+    let holds = (both (rule_holds (some rule) told (count_at counts it.main.entry)) _ counted).0 in
+    let (together, done) =
+      ended steady lines it rule reach told apart facts spills counts long rests ranged ending base Shared s.core.perm (certified_by steady lines it checked) low
+        s.core.gpr s.core.mem keeping placed.off_stack small off opened beside
+        (rule-shared Shared rule s.core.gpr s.core.mem told (count_at counts it.main.entry) opened holds) steps _ s t
+        (start-together steady lines it (some rule) reach told apart facts spills counts long rests checked ranged base low Shared s t placed same)
+        (kept-first steady lines it (some rule) reach told apart facts spills counts long rests checked ranged base low Shared s keeping placed.off_stack small off
+          opened beside) s' t' left right away in
+    (t', (right, together, done))
+
+-- So a call that comes after it, with the same address for what the number is in, starts from a number that keeps to the rule, if
+-- nothing has written over the number or its limit since. This is for a rule that asks for no room for an argument.
+pub keeps-next : (rule : Rule) (first next m m' : ℕ → ℕ)
+    → rule.asked ≡ none
+    → next rule.register ≡ first rule.register
+    → ((a : ℕ) → OfRule rule first a → m' a ≡ m a)
+    → Keeps rule first m
+    → Keeps rule next m'
+keeps-next rule first next m m' none_asked at_same same kept =
+    let here = keeps-alike rule first m m' same kept in
+    let limit : limit_of rule next m' rule.limit ≡ limit_of rule first m' rule.limit = by_limit rule.limit in
+    let number : load_bytes m' 4 (next rule.register + rule.place) ≡ load_bytes m' 4 (first rule.register + rule.place) =
+      ap (λ a. load_bytes m' 4 (a + rule.place)) at_same in
+    record {
+      below = subst (λ n. n < limit_of rule next m' rule.limit) (sym number)
+        (subst (λ n. load_bytes m' 4 (first rule.register + rule.place) < n) (sym limit) here.below);
+      at_most = subst (λ n. n ≤ rule.most) (sym limit) here.at_most;
+      whole = ap (λ n. n % factor rule.step) number ∙ here.whole;
+      limit_whole = ap (λ n. n % factor rule.step) limit ∙ here.limit_whole;
+      enough = subst (Enough next (load_bytes m' 4 (next rule.register + rule.place)) (limit_of rule next m' rule.limit)) (sym none_asked) tt;
+      limit_round = λ is. ap (λ n. n % 8) limit ∙ here.limit_round is;
+    }
+  where
+    by_limit : (it : Option ℕ) → limit_of rule next m' it ≡ limit_of rule first m' it
+    by_limit none = refl
+    by_limit (some place) = ap (λ a. load_bytes m' 4 (a + place)) at_same

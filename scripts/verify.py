@@ -37,7 +37,8 @@ MODULES = {
     "AppendBytes": ("on_the_processor", "taking in any number of bytes that there is room for is constant-time"),
     "AppendBytesExample": ("message_shows", "runs of that, and why there has to be room"),
     "Append": ("on_the_processor", "taking a whole message into SHA-3 is constant-time"),
-    "AppendExample": ("message_shows_too_wide", "runs of that, and why it needs each part of its condition"),
+    "AppendReturned": ("same_again", "after a call that takes a message in, another can follow"),
+    "AppendExample": ("message_shows_too_wide", "runs of taking in a whole message, and why each part of its condition is needed"),
 }
 # A change to a certificate, and the declaration that AnTT then has to refuse.
 FIRST_BYTE = ("the code has another first byte", r"(\(fork START \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled")

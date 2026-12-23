@@ -9,6 +9,9 @@
 -- A caller can also say that there is room for as many more as a parameter asks for. Then the number and an index that is below that
 -- parameter are together below the limit, and so is each place that a loop over so many stores at.
 --
+-- What is left at the end may be added to the number in one go. If it is at most 7, and the number and the limit are multiples of 8,
+-- the sum keeps to the rule, and so it does if nothing is left.
+--
 -- Where the limit is a multiple of 8, what is one more than the number and isn't a multiple of 8 isn't the limit either. And from a
 -- number that is a multiple of 8 there is room for 8 more, so for an index that is at most 7.
 
@@ -231,6 +234,15 @@ mod _ (rule : Rule) where
     fresh _ n (Inst.Op Coding.Plain (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos k)))) = some (r.n, added (part_of n r.n) k)
     fresh _ n (Inst.Op Coding.Plain (Op.Unary UnaryOp.Inc Written.W64 (Rm.Reg r))) = some (r.n, next_one (part_of n r.n))
     fresh _ _ _ = none
+
+  -- What is left is added to the number, and what comes out keeps to the rule: at most 7 on top of a multiple of 8, or nothing.
+  abbrev pub tops_up : (few nothing : ℕ → Bool) → Facts → Count → Inst → Bool
+  tops_up few nothing f n (Inst.Op Coding.Plain (Op.AluTo AluOp.Add Written.W32 (Rm.Mem m) r)) =
+      is_at f rule.place m
+      && (not n.lost
+        && (eqb n.ahead 0
+          && (eqb (factor rule.step) 1 && (not (is_some rule.asked) && (nothing r.n || (rule.rounded && (n.round && few r.n)))))))
+  tops_up _ _ _ _ _ = false
 
   -- What was known of a register is known of the one that it is put in.
   abbrev pub tracked : ℕ → List Over → List Bound
@@ -516,6 +528,22 @@ mod _ (c : Core) where
               (subst (λ (vs : List ℕ). write_back c (to_mem m 4 ∷ []) ((meaning (Op.Unary UnaryOp.Inc Written.W32 (Rm.Mem m))).run vs c.flags) ≡ some e)
                 (sym (read-one m 4 xs to_xs)) is)
             ∙ ap (store_bytes c.mem 4 (address c.gpr m)) (add_is w32 (load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32) 1)
+
+    added-there : (r : Reg) (m : Mem)
+        → exec (Inst.Op Coding.Plain (Op.AluTo AluOp.Add Written.W32 (Rm.Mem m) r)) onto c ≡ some s
+        → s.core.mem
+          ≡ store_bytes c.mem 4 (address c.gpr m) ((load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32 + c.gpr r.n % 2 ^ 32) % 2 ^ 32)
+    added-there r m ran =
+        by_bind (perform (meaning (Op.AluTo AluOp.Add Written.W32 (Rm.Mem m) r)) c) _ ran λ e did last.
+          by_bind (read_all c (mem m 4 ∷ gpr r.n ∷ [])) _ did λ xs to_xs is.
+            by_bind (load c 4 (address c.gpr m)) _ to_xs λ v to_v to_two.
+              let two : (load_bytes c.mem 4 (address c.gpr m) ∷ c.gpr r.n ∷ []) ≡ xs =
+                ap (λ (n : ℕ). n ∷ c.gpr r.n ∷ []) (found_value _ _ _ to_v) ∙ some-injective _ _ to_two in
+              last-mem onto s e last
+              ∙ stored-in m 4 _ _ e
+                (subst (λ (vs : List ℕ). write_back c (to_mem m 4 ∷ []) ((meaning (Op.AluTo AluOp.Add Written.W32 (Rm.Mem m) r)).run vs c.flags) ≡ some e)
+                  (sym two) is)
+              ∙ ap (store_bytes c.mem 4 (address c.gpr m)) (add_is w32 (load_bytes c.mem 4 (address c.gpr m) % 2 ^ 32) (c.gpr r.n % 2 ^ 32))
 
     compared-there : (r : Reg) (m : Mem)
         → exec (Inst.Op Coding.Plain (Op.Alu AluOp.Cmp Written.W32 r (Rm.Mem m))) onto c ≡ some s
@@ -878,6 +906,52 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           subst (λ b. SetTo (cond b 0 v) 0 s.core.mem) (sym is)
             (set-to _ _ 0 0 was.1.1 (nought-there c onto s m ran) (at-place f c rule.place m known placed.0 is) refl omega)
       word-holds _ _ never _ = grind_qf
+
+      -- The sum is the number that keeps to the rule from here on.
+      pub topped : (nothing : ℕ → Bool) → ((r : ℕ) → nothing r ≡ true → c.gpr r ≡ 0) → (inst : Inst)
+          → tops_up rule few nothing f n inst ≡ true
+          → exec inst onto c ≡ some s
+          → (v' : ℕ) × Counted v' 0 (λ _. unclear) false none false false none s.core
+      topped nothing nothing_so (Inst.Op Coding.Plain (Op.AluTo AluOp.Add Written.W32 (Rm.Mem m) r)) is ran =
+          let (here, is) = both (is_at rule f rule.place m) _ is in
+          let (still, is) = both (not n.lost) _ is in
+          let (none_ahead, is) = both (eqb n.ahead 0) _ is in
+          let (by_one, is) = both (eqb (factor rule.step) 1) _ is in
+          let (alone, is) = both (not (is_some rule.asked)) _ is in
+          let none_ahead = is-eqb _ _ none_ahead in
+          let here = at-place f c rule.place m known placed.0 here in
+          let was = counted.there (is-off _ still) in
+          let word = subst (λ a. load_bytes c.mem 4 a ≡ v + n.ahead) (sym here) was.0 in
+          let low = small-most in
+          let most = at_most in
+          let below : v + c.gpr r.n < top = by_left none_ahead (nothing r.n) refl is in
+          (v + c.gpr r.n, record {
+            below = below;
+            whole = subst (λ m. (v + c.gpr r.n) % m ≡ 0) (sym (is-eqb _ _ by_one)) omega;
+            enough = by_asked rule.asked (is-off _ alone);
+            there = λ _. set-to _ _ (v + c.gpr r.n) 0 was.1.1 (added-there c onto s r m ran) here omega omega;
+            parts_are = λ _. tt;
+            zero_is = λ never. grind_qf;
+            test_is = tt;
+            round_is = λ never. grind_qf;
+            low_is = tt;
+          })
+        where
+          by_left : n.ahead ≡ 0 → (none_left : Bool) → nothing r.n ≡ none_left → (none_left || (rule.rounded && (n.round && few r.n))) ≡ true
+              → v + c.gpr r.n < top
+          by_left _ true so _ = let nought = nothing_so r.n so in let below = counted.below in omega
+          by_left none_ahead false _ is =
+              let (evenly, is) = both rule.rounded _ is in
+              let (at_round, is) = both n.round _ is in
+              let seven = few_so r.n is in
+              let whole = counted.round_is at_round in
+              let top_whole = by_eight evenly in
+              let below = counted.below in
+              omega
+          by_asked : (it : Option ℕ) → is_some it ≡ false → Enough first (v + c.gpr r.n) top it
+          by_asked none _ = tt
+          by_asked (some _) never = grind_qf
+      topped _ _ _ never _ = grind_qf
 
       -- ## What a comparison with the limit says
 
