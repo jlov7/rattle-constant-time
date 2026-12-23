@@ -69,6 +69,8 @@ RANGES_REFUSED = [
     ("ask that its own stack is off its stack", r"\nreach = \[ ", r"\nreach = [ record { register = 4; from = 0; to = 8; unit = 0; count = 0 }, "),
     ("ask that the buffer is public and not", r"\ntold = \[ ", r"\ntold = [ record { register = 6; from = 0; to = 0; unit = 8; count = 1 }, "),
     ("give a range that is larger than memory", r"(\ntold = .*?from = )200; to = 208", rf"\g<1>{2**64}; to = {2**64 + 8}"),
+    ("give a range that no program can reach", r"(\ntold = .*?from = )200; to = 208", rf"\g<1>{2**47}; to = {2**47 + 8}"),
+    ("give one that goes by the stack pointer", r"\ntold = \[ ", rf"\ntold = [ record {{ register = 4; from = {2**64 - 16}; to = {2**64 - 8}; unit = 0; count = 0 }}, "),
     (
         "write and store secrets in a range that leaves no room for the stack",
         r"(?s)(\nreach = \[ )(.*?\napart = \[ )",
@@ -86,7 +88,6 @@ RANGES_REFUSED = [
     ("use the theorem without ranges", r"same-with-ranges listed", r"same-with-pointers listed"),
 ]
 RANGES_OTHER = [
-    ("bytes at the end of memory are public", r"(\ntold = .*?from = )200; to = 208", rf"\g<1>{2**64 - 16}; to = {2**64 - 8}"),
     ("fewer of the words are off the stack", r"(\nreach = \[ .*?unit = )8", r"\g<1>4"),
     ("another register counts them", r"(\nreach = \[ .*?count = )1", r"\g<1>7"),
     ("nothing has to be public", r"\ntold = .*\n", r"\ntold = []\n"),

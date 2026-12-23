@@ -268,13 +268,14 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
 def can_be_met(claim: Claim) -> None:
     """Refuses a claim about ranges that contradict each other. The theorem would say nothing, or next to it."""
     told, apart = claim.told or (), claim.apart or ()
-    stack = claim.below + claim.above
-    for r, room in [(r, stack) for r in (*claim.writes, *told)] + [(r, 0) for r in apart]:
+    # Programs lie below 2^47. Without a limit, ranges could leave no room in memory for the stack, or for themselves.
+    if claim.below + claim.above > 2**47:
+        sys.exit("audit: the function's part of the stack is larger than the memory of a program")
+    for r in (*claim.writes, *told, *apart):
         if r.register not in (*claim.public, "rsp") or (r.count and r.count not in claim.public):
             sys.exit("audit: a range goes by a register that may differ between the calls")
-        # What has to be off the function's part of the stack has to leave room for it.
-        if r.end + r.unit > 2**64 or r.end - r.start + r.unit + room > 2**64:
-            sys.exit("audit: no caller can meet this: a range is larger than memory")
+        if r.end + r.unit > 2**47:
+            sys.exit("audit: a range goes further than the memory of a program")
     if any(r.register == "rsp" and r.start < claim.above for r in (*claim.writes, *told)):
         sys.exit("audit: no caller can meet this: bytes of the function's own part of the stack have to be off it")
     # Ranges whose length depends on a register are compared as if it held 1, as a claim about calls of length 0 alone is of
