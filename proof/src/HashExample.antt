@@ -1,0 +1,154 @@
+-- What the theorem asks can be met, for `sha3_256` as it was compiled, whatever the message is, for any length below 2^64.
+--
+-- The result goes to 2^24, and the message is at 2^25. All from there on is secret. The 32 bytes behind the result are public.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Hash use certificate, lines, reach, same_for_all
+from Timing.Ranged use Every
+from Timing.Returned use gets_to
+from Timing.Statement use Comparable, Elsewhere, Placed
+from Timing.Steady use listed
+from Timing.Watched use line_at, watched
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.State use State
+unfoldable from Rattle.x64.specs.Values use alu_flags, alu_val
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use writable
+unfoldable from RattleLemmas.Memory use allowed, load_bytes, store_bytes, update
+unfoldable from X86.Arith.Scalar use AluOp-apply, resultFlags
+unfoldable from X86.Base.Bits use bit
+unfoldable from X86.Std.BitVec use ofNat, toNat, ◌&&&◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inr
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev result : ℕ
+result = 16777216
+
+abbrev message : ℕ
+message = 33554432
+
+abbrev low : ℕ
+low = 1048576
+
+abbrev memory : (secrets : ℕ → ℕ) → ℕ → ℕ
+memory secrets a = cond (leb message a) (secrets a) 0
+
+-- A call for a message of so many bytes, with the result to go to `to`.
+abbrev start : (length to : ℕ) → (secrets : ℕ → ℕ) → State
+start length to secrets = record {
+  core = record {
+    gpr = λ r. cond (eqb r 7) message (cond (eqb r 6) length (cond (eqb r 2) to (cond (eqb r 4) (low + certificate.main.layout.depth) 0)));
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = memory secrets;
+    perm = λ _. writable;
+  };
+  pc = 4096 + certificate.main.start;
+}
+
+abbrev place : ℕ → Type 0
+place a = (result + 32 ≤ a) × (a < result + 64)
+
+placed : (length to : ℕ) (secrets : ℕ → ℕ) → Placed 4096 low place certificate.main.layout (start length to secrets)
+placed _ _ _ = record {
+  room = omega; code_room = omega; off_stack = λ a there. inr (above a there); frozen = λ never. absurd (no never); aligned = λ never. absurd (no never);
+}
+  where
+    no : false ≡ true → ⊥
+    no is = grind_qf
+    above : (a : ℕ) → place a → low + certificate.main.layout.span ≤ a
+    above a (from, _) = omega
+
+outside : (one other : ℕ → ℕ) (a : ℕ) → a < message → memory one a ≡ memory other a
+outside one other a below = by_test (leb message a) (is a below)
+  where
+    is : (a : ℕ) → a < message → leb message a ≡ false
+    is _ under = grind_qf
+    by_test : (test : Bool) → test ≡ false → cond test (one a) 0 ≡ cond test (other a) 0
+    by_test false _ = refl
+    by_test true never = grind_qf
+
+-- Two calls for as many bytes, with any two messages.
+comparable : (length to : ℕ) (one other : ℕ → ℕ)
+    → Comparable 4096 low place certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments (start length to one) (start length to other)
+unfolding load_bytes
+comparable length to one other = record {
+  return_address = λ k below. outside one other (low + certificate.main.layout.depth + k) omega;
+  returns_away = (omega, refl); starts = (refl, refl); public_parameters = λ _ _. refl;
+  public_arguments = λ _ never. grind_qf; stack = (refl, refl);
+  shared = λ a (_, below). outside one other a omega; permissions = refl;
+}
+
+small_registers : (length to : ℕ) (secrets : ℕ → ℕ) → length < 2 ^ 64 → to < 2 ^ 64 → (r : ℕ) → (start length to secrets).core.gpr r < 2 ^ 64
+small_registers length to _ small small_to r = by_four (eqb r 7) (eqb r 6) (eqb r 2) (eqb r 4)
+  where
+    by_four : (a b c d : Bool) → cond a message (cond b length (cond c to (cond d (low + certificate.main.layout.depth) 0))) < 2 ^ 64
+    by_four true _ _ _ = omega
+    by_four false true _ _ = small
+    by_four false false true _ = small_to
+    by_four false false false true = omega
+    by_four false false false false = omega
+
+off_stack : (length : ℕ) (secrets : ℕ → ℕ) → Every (Elsewhere 4096 low place certificate.main.layout) (start length result secrets).core.gpr reach
+off_stack _ _ = ((omega, λ a _ _. inr omega), tt)
+
+not_public : (length : ℕ) (secrets : ℕ → ℕ) → Every (λ a. ¬ place a) (start length result secrets).core.gpr reach
+not_public _ _ = ((omega, λ a _ below. beyond_it a below), tt)
+  where
+    beyond_it : (a : ℕ) → a < 32 → ¬ place (result + a)
+    beyond_it a below (from, _) = omega
+
+-- So this is so of any two messages of the same length, for any length below 2^64.
+pub theorem_applies : (length : ℕ) (one other : ℕ → ℕ) → length < 2 ^ 64
+    → (steps : ℕ)
+    → watched listed lines 4096 steps (start length result one) ≡ watched listed lines 4096 steps (start length result other)
+theorem_applies length one other small steps =
+    same_for_all 4096 low place (start length result one) (start length result other) omega (small_registers length result one small omega)
+      (placed length result one) (comparable length result one other) (off_stack length one) (not_public length one) steps
+
+-- ## Runs that return
+
+abbrev counting : ℕ → ℕ
+counting a = a % 256
+
+-- Where the run is after so many steps.
+abbrev pc_of : Option State → Option ℕ
+pc_of none = none
+pc_of (some s) = some s.pc
+
+-- 0 is where the function returns to: no instruction is there.
+returns_to_nowhere : line_at lines 4096 0 ≡ none
+returns_to_nowhere = refl
+
+-- An empty message:
+of_nothing : pc_of (gets_to lines 4096 6838 (start 0 result counting)) ≡ some 0
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+of_nothing = refl
+
+-- Three bytes, those of "abc":
+of_three : pc_of (gets_to lines 4096 6876 (start 3 result (λ a. (a % 256 + 97) % 256))) ≡ some 0
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+of_three = refl
+
+-- 135 bytes, one short of a whole block:
+one_short : pc_of (gets_to lines 4096 7117 (start 135 result counting)) ≡ some 0
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+one_short = refl
+
+-- 136 bytes, a whole block, so the padding is a block of its own:
+a_block : pc_of (gets_to lines 4096 13713 (start 136 result counting)) ≡ some 0
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+a_block = refl
+
+-- 137 bytes, one more than that:
+one_over : pc_of (gets_to lines 4096 13728 (start 137 result counting)) ≡ some 0
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+one_over = refl

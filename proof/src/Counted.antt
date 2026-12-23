@@ -326,7 +326,7 @@ mod _ (rule : Rule) where
 
   mod _ (layout : Layout) (known : Known) where
     abbrev pub kept_part : Count → Inst → (next to : ℕ) → ℕ → Over
-    kept_part n inst next to r = carried n (bound (after_facts (λ _ _. false) layout known (as_facts n) [] inst next to) r)
+    kept_part n inst next to r = carried n (bound (after_facts (λ _ _ _. false) layout known (as_facts n) [] inst next to) r)
 
     abbrev pub part_after : (few : ℕ → Bool) → Facts → Count → Inst → (next to : ℕ) → ℕ → Over
     part_after few f n inst next to r =
@@ -343,9 +343,10 @@ mod _ (rule : Rule) where
     -- ## A store that isn't of that number
 
     -- It is in the function's own part of the stack, or among what the caller says isn't public. The number and its limit are.
-    mod _ (beside : Mem → (size : ℕ) → Bool) where
+    -- `inner` says of bytes of the function's own part of the stack that they aren't of the number.
+    mod _ (beside : Mem → (size : ℕ) → Bool) (inner : (k size : ℕ) → Bool) where
       abbrev pub clear_place : Value → Mem → (size : ℕ) → Bool
-      clear_place (frame k) _ size = leb (k + size) layout.span
+      clear_place (frame k) _ size = inner k size
       clear_place _ m size = beside m size
 
       abbrev pub all_clear : List Dst → Bool
@@ -359,7 +360,7 @@ mod _ (rule : Rule) where
       all_clear (to_mask _ ∷ rest) = all_clear rest
 
       abbrev pub clear_top : Value → Bool
-      clear_top (frame k) = leb 8 k
+      clear_top (frame k) = leb 8 k && inner (k - 8) 8
       clear_top _ = false
 
       abbrev pub is_clear : Inst → Bool
@@ -1235,30 +1236,24 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
         kept-holds : (r : ℕ) → IsPart v (kept_part rule layout held n inst next to r) (s.core.gpr r)
         kept-holds r =
             carried-holds _ (s.core.gpr r)
-              ((facts-hold before before-small layout low (λ _ _. false) steady marks held c fits_in at_frame at_top (λ _ _ never. grind_qf) (as_facts rule n) []
+              ((facts-hold before before-small layout low (λ _ _ _. false) steady marks held c fits_in at_frame at_top (λ _ _ _ _ never. grind_qf) (as_facts rule n) []
                 before-holds tt next onto there s inst base next to at_next ran at_to).regs r)
 
         -- ## A store that is of something else
 
-        mod _ (Shared : ℕ → Type 0) (off : (a : ℕ) → Shared a → (a < low) ⊎ (low + layout.span ≤ a)) (beside : Mem → ℕ → Bool)
+        mod _ (Shared : ℕ → Type 0) (inner : ℕ → ℕ → Bool)
+            (is_inner : (k size : ℕ) → inner k size ≡ true → (a : ℕ) → Shared a → (a < low + k) ⊎ (low + k + size ≤ a)) (beside : Mem → ℕ → Bool)
             (is_beside : (m : Mem) (size : ℕ) → beside m size ≡ true → (offset : ℕ) → offset < size → ¬ Shared (address c.gpr m + offset))
             (word_shared : (offset : ℕ) → offset < 4 → Shared (word_at + offset))
             (limit_shared : (place : ℕ) → rule.limit ≡ some place → (offset : ℕ) → offset < 4 → Shared (first rule.register + place + offset)) where
-          store-misses : (a : ℕ) → Shared a → (m : Mem) (size : ℕ) → clear_place rule layout held beside (locate layout held m) m size ≡ true
+          store-misses : (a : ℕ) → Shared a → (m : Mem) (size : ℕ) → clear_place rule layout held beside inner (locate layout held m) m size ≡ true
               → (a < address c.gpr m) ⊎ (address c.gpr m + size ≤ a)
           store-misses a shared m size is = by_value (locate layout held m) refl is
             where
-              by_value : (it : Value) → locate layout held m ≡ it → clear_place rule layout held beside it m size ≡ true
+              by_value : (it : Value) → locate layout held m ≡ it → clear_place rule layout held beside inner it m size ≡ true
                   → (a < address c.gpr m) ⊎ (address c.gpr m + size ≤ a)
               by_value (frame k) at_k is =
-                  let e = at_frame m k at_k in
-                  let is = is-leb _ _ is in
-                  by_side e is (off a shared)
-                where
-                  by_side : address c.gpr m ≡ low + k → k + size ≤ layout.span → (a < low) ⊎ (low + layout.span ≤ a)
-                      → (a < address c.gpr m) ⊎ (address c.gpr m + size ≤ a)
-                  by_side e is (inl before) = inl omega
-                  by_side e is (inr behind) = inr omega
+                  subst (λ n. (a < n) ⊎ (n + size ≤ a)) (sym (at_frame m k at_k)) (is_inner k size is a shared)
               by_value _ _ is = by_below (leb (address c.gpr m) a) refl (leb (address c.gpr m + size) a) refl
                 where
                   by_below : (one : Bool) → leb (address c.gpr m) a ≡ one → (two : Bool) → leb (address c.gpr m + size) a ≡ two
@@ -1271,10 +1266,10 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
                       let e : a ≡ address c.gpr m + (a - address c.gpr m) = omega in
                       absurd (is_beside m size is (a - address c.gpr m) omega (subst Shared e shared))
 
-          writing-misses : (a : ℕ) → Shared a → (rows : List Dst) → all_clear rule layout held beside rows ≡ true → Misses a (writing c rows)
+          writing-misses : (a : ℕ) → Shared a → (rows : List Dst) → all_clear rule layout held beside inner rows ≡ true → Misses a (writing c rows)
           writing-misses _ _ [] _ = tt
           writing-misses a shared (to_mem m size ∷ rest) is =
-              let (this, more) = both (clear_place rule layout held beside (locate layout held m) m size) _ is in
+              let (this, more) = both (clear_place rule layout held beside inner (locate layout held m) m size) _ is in
               (store-misses a shared m size this, writing-misses a shared rest more)
           writing-misses _ _ (to_counted _ _ ∷ _) never = grind_qf
           writing-misses _ _ (to_spread _ ∷ _) never = grind_qf
@@ -1283,23 +1278,21 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           writing-misses a shared (to_whole _ ∷ rest) is = writing-misses a shared rest is
           writing-misses a shared (to_mask _ ∷ rest) is = writing-misses a shared rest is
 
-          top-misses : (a : ℕ) → Shared a → clear_top rule layout held beside (value_of layout held rsp) ≡ true
+          top-misses : (a : ℕ) → Shared a → clear_top rule layout held beside inner (value_of layout held rsp) ≡ true
               → Misses a (writes ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) 8 ∷ [])
           top-misses a shared is = (by_value (value_of layout held rsp) refl is, tt)
             where
-              by_value : (it : Value) → value_of layout held rsp ≡ it → clear_top rule layout held beside it ≡ true
+              by_value : (it : Value) → value_of layout held rsp ≡ it → clear_top rule layout held beside inner it ≡ true
                   → (a < (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) ⊎ ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 + 8 ≤ a)
               by_value (frame k) at_k is =
                   let (e, within) = at_top k at_k in
-                  by_side e within (is-leb _ _ is) (off a shared)
-                where
-                  by_side : c.gpr rsp ≡ low + k → k ≤ layout.span → 8 ≤ k → (a < low) ⊎ (low + layout.span ≤ a)
-                      → (a < (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) ⊎ ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 + 8 ≤ a)
-                  by_side e within deep (inl before) = inl omega
-                  by_side e within deep (inr behind) = inr omega
+                  let (deep, off) = both (leb 8 k) _ is in
+                  let deep = is-leb _ _ deep in
+                  let there : (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 ≡ low + (k - 8) = omega in
+                  subst (λ n. (a < n) ⊎ (n + 8 ≤ a)) (sym there) (is_inner (k - 8) 8 off a shared)
               by_value _ _ never = grind_qf
 
-          line-misses : (a : ℕ) → Shared a → (inst : Inst) → is_clear rule layout held beside inst ≡ true → Misses a (shows c steady inst)
+          line-misses : (a : ℕ) → Shared a → (inst : Inst) → is_clear rule layout held beside inner inst ≡ true → Misses a (shows c steady inst)
           line-misses a shared (Inst.Op _ op) is =
               join a c (hints c op) _ (hints-miss a c op)
                 (row-misses a c (steady op) (reads_flags op) (meaning op) (writing-misses a shared (meaning op).writes is))
@@ -1318,10 +1311,10 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           line-misses _ _ Inst.Vzeroupper _ = tt
           line-misses _ _ Inst.Pause _ = tt
 
-          byte-stays : is_clear rule layout held beside inst ≡ true → (a : ℕ) → Shared a → s.core.mem a ≡ c.mem a
+          byte-stays : is_clear rule layout held beside inner inst ≡ true → (a : ℕ) → Shared a → s.core.mem a ≡ c.mem a
           byte-stays is a shared = untouched a layout steady marks held c inst next onto there s follows ran (line-misses a shared inst is)
 
-          word-stays : SetTo v n.ahead c.mem → is_clear rule layout held beside inst ≡ true → SetTo v n.ahead s.core.mem
+          word-stays : SetTo v n.ahead c.mem → is_clear rule layout held beside inner inst ≡ true → SetTo v n.ahead s.core.mem
           word-stays (word, (room, limited)) is =
               (load_bytes_alike s.core.mem c.mem 4 word_at word_at (λ offset inside. byte-stays is _ (word_shared offset inside)) ∙ word,
                 (room, by_limit rule.limit refl limited))
@@ -1370,9 +1363,9 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
           enough-from-none none _ = tt
           enough-from-none (some e) is = omega
 
-          still-there : lost_after rule layout held beside f n inst ≡ false
-              → (n.lost ≡ false) × ((sets_word rule f n inst || is_clear rule layout held beside inst) ≡ true)
-          still-there is = by_both n.lost (sets_word rule f n inst || is_clear rule layout held beside inst) is
+          still-there : lost_after rule layout held beside inner f n inst ≡ false
+              → (n.lost ≡ false) × ((sets_word rule f n inst || is_clear rule layout held beside inner inst) ≡ true)
+          still-there is = by_both n.lost (sets_word rule f n inst || is_clear rule layout held beside inner inst) is
             where
               by_both : (a b : Bool) → (a || not b) ≡ false → (a ≡ false) × (b ≡ true)
               by_both false true _ = (refl, refl)
@@ -1380,20 +1373,20 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
               by_both false false never = grind_qf
 
           pub line-counts : (v' : ℕ) × Counted v' (ahead_after rule layout held f n inst next to) (part_after rule layout held few f n inst next to)
-              (zero_after rule layout held f n inst next to) (test_after rule f n inst) (lost_after rule layout held beside f n inst)
+              (zero_after rule layout held f n inst next to) (test_after rule f n inst) (lost_after rule layout held beside inner f n inst)
               (round_after rule f n inst next to) (low_after rule n inst) s.core
           line-counts =
               by_kind (moves_on rule n inst next to) refl (starts_over rule f inst) refl (sets_word rule f n inst) refl
             where
               lost : Bool
-              lost = lost_after rule layout held beside f n inst
+              lost = lost_after rule layout held beside inner f n inst
               Then : (moves starts sets : Bool) → Type 0
               Then moves starts sets =
                   (v' : ℕ) × Counted v' (cond sets (word_after rule f n inst) (cond moves (n.ahead - moves_by rule n inst next to) n.ahead))
                     (λ r.
                       cond starts unclear
                         (cond moves (moved rule (moves_by rule n inst next to) (part_of n r)) (or_fresh rule (fresh rule few f n inst) r (kept_part rule layout held n inst next to r))))
-                    (starts || (not moves && n.at_zero)) (test_after rule f n inst) (lost_after rule layout held beside f n inst)
+                    (starts || (not moves && n.at_zero)) (test_after rule f n inst) (lost_after rule layout held beside inner f n inst)
                     (starts || cond sets (n.round && is_round_from rule n.ahead (word_after rule f n inst)) (n.round || turns_round rule n inst next to))
                     (low_after rule n inst) s.core
               by_kind : (moves : Bool) → moves_on rule n inst next to ≡ moves → (starts : Bool) → starts_over rule f inst ≡ starts
@@ -1458,7 +1451,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
                     below = counted.below; whole = counted.whole; enough = counted.enough;
                     there = λ still.
                       let (before, so) = still-there still in
-                      word-stays (counted.there before) (subst (λ b. (b || is_clear rule layout held beside inst) ≡ true) unset so);
+                      word-stays (counted.there before) (subst (λ b. (b || is_clear rule layout held beside inner inst) ≡ true) unset so);
                     parts_are = fresh-or-kept; zero_is = counted.zero_is; test_is = test-holds inst ran;
                     round_is = round-on inst base next to at_next ran at_to; low_is = low-holds inst ran;
                   })

@@ -42,7 +42,7 @@ REFUSED = [
     ("make a piece longer than it is", r"(\(fork \d{5} \[ [\d, ]*) \] leaf leaf\)", r"\1, 0 ] leaf leaf)"),
 ]
 OTHER_CLAIMS = [
-    ("another depth of stack", r"depth = \d+", r"depth = 16"),
+    ("another depth of stack", r"depth = (\d+)(;\s+)span = (\d+)", lambda m: f"depth = {int(m[1]) + 16}{m[2]}span = {int(m[3]) + 16}"),
     ("more of the stack above", r"span = (\d+)", r"span = 1\1"),
     ("no exit", r"exits = \(fork \d+ tt leaf leaf\)", r"exits = leaf"),
     ("rax is public", r"parameters = \[ secret", r"parameters = [ public"),
@@ -148,6 +148,36 @@ RULE_OTHER = [
     ("no rule", r"\nrule = .*\n", r"\nrule = none\n"),
     ("secrets may go over public bytes", r"\napart = .*\n", r"\napart = []\n"),
 ]
+# These are for a function that keeps a state in its own part of the stack.
+STATE_REFUSED = [
+    ("leave out a piece", r"\(fork 12\d{3} \[ [\d, ]*\] leaf leaf\)", r"leaf"),
+    ("write through a register that there isn't", r"(\nreach = \[ record \{ register = )2", r"\g<1>16"),
+    ("write through a register that may differ", r"(\nreach = \[ record \{ register = )2", r"\g<1>8"),
+    ("give a range that is backwards", r"(\nreach = \[ .*?from = )0", r"\g<1>32"),
+    ("give a range that no program can reach", r"(\nreach = \[ .*?from = )0; to = 32", rf"\g<1>{2**47}; to = {2**47 + 32}"),
+    ("ask that its own stack is off its stack", r"\nreach = \[ ", r"\nreach = [ record { register = 4; from = 0; to = 8; unit = 0; count = 0 }, "),
+    ("compute what it writes", r"(\nreach = )(\[.*?\])\n", r"\1(λ x. x) \2\n"),
+    ("say twice what it writes", r"(abbrev pub reach : .*\n)(reach = .*\n)", r"\1\2\1\2"),
+    ("leave out what it writes", r"abbrev pub reach : .*\nreach = .*\n", r""),
+    ("leave out what is known exactly", r"(?s)abbrev pub exacts : .*?\n\n", r"\n"),
+    ("bind a name in what is known exactly", r"\nexacts = ", r"\nexacts = let byte : ℕ → ℕ → Byte = byte in "),
+    ("give `byte` another meaning", r"(\nexacts = .*(?:\n .*)*)", r"\1\n  where\n    byte : ℕ → ℕ → Byte\n    byte place _ = record { place = place; is = 0 }"),
+    ("put the state elsewhere on the stack", r"(\nhome_of_state = record \{ at = )592", r"\g<1>600"),
+    ("count what is left by another register", r"\nlong = 6\n", r"\nlong = 7\n"),
+    ("say that a store in the state is off the stack", r"in_state = marks \(some \(stretch 592 792\)\)", r"in_state = marks (some (stretch 0 0))"),
+    ("hide what is asked of the result", r"    → Every \(λ a\. ¬ Shared a\) s\.core\.gpr reach\n", r""),
+    ("use the theorem on ranges", r"same-inside listed", r"same-with-ranges listed"),
+    ("leave the return address out of its part of the stack", r"span = 832", r"span = 824"),
+    ("say another length that isn't used", r"(\nabbrev pub reach : )", r"\nabbrev pub long : Option ℕ\nlong = some 7\n\1"),
+    ("say what else is public", r"(\nabbrev pub reach : )", r"\nabbrev pub told : List Span\ntold = []\n\1"),
+]
+STATE_OTHER = [
+    ("a result of 31 bytes", r"(\nreach = \[ .*?to = )32", r"\g<1>31"),
+    ("a result at another register", r"(\nreach = \[ record \{ register = )2", r"\g<1>7"),
+    ("nothing is written", r"\nreach = .*\n", r"\nreach = []\n"),
+    ("the length may differ", r"(parameters = \[ (?:\w+, ){6})public", r"\1secret"),
+    ("the message's address may differ", r"(parameters = \[ (?:\w+, ){7})public", r"\1secret"),
+]
 
 # And these for one of them each.
 ASKED_OTHER = {
@@ -162,6 +192,8 @@ def main() -> None:
         library = audit.functions((audit.ROOT / audit.PROGRAMS[name]).read_bytes())
         certificate = (audit.ROOT / f"proof/src/{name}.antt").read_text()
         refused, other = (TREE_REFUSED, TREE_OTHER) if expected.told is None else (RANGES_REFUSED, RANGES_OTHER)
+        if name == "Hash":
+            refused, other = STATE_REFUSED, STATE_OTHER
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]

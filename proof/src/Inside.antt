@@ -1,0 +1,1221 @@
+-- A function that keeps a state in its own part of the stack, such as a hash of a whole message, with nothing asked of the caller
+-- about what is in that state.
+--
+-- Ranged speaks of a buffer that a caller passes, and of a number in it that has to keep to a rule when the function is called.
+-- Here the function makes that buffer itself. Where the buffer is stands in for one more register, as if that had been passed, so
+-- that what Bounds, Counted and Remaining follow is followed as before. That the number keeps to its rule is seen when the function
+-- sets it, by the bytes that are known exactly (Exact). What is known exactly also says where a store at `p[i]` is when `i` is known,
+-- and which branches no run takes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bounds use Bound, Bounded, Facts, Holds, anything, bound, exactly, parameter, past, short, under
+from Timing.Checker use Certificate, Node, Part, are_labels, at_entry, check, each_holds, is_node, others_hold, part_at, part_holds
+from Timing.Counted use
+    Count, Counted, Rule, ahead_after, count-gives, gives_count, is_sound_rule, line-counts, lost_after, low_after, part_after, part_of, round_after,
+    test_after, topped, tops_up, unclear, zero_after
+from Timing.Discharge use discharged-with
+from Timing.Exact use
+    Byte, Bytes-are, Exact, Flags-are, Is, So, after_exact, byte-so, byte_at, bytes-so, bytes_from, exact-so, never-goes, never_goes, reg, unknown
+from Timing.Given use facts-give, gives, gives_spills, spills-give
+from Timing.Known use Ahead, Known, Layout, Marks, Stretch, Value, beyond, code, follow, frame, home, kept, locate, number, public, saved, secret, value_of
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.Ranged use
+    Every, Span, Standing, all_stored, among, among-counted, at_first, begins_so, by-test, cannot, count_at, facts_at, few_from, from_here, gone,
+    in_one, in_some, is-eqb, is-leb, is_gone, is_nothing, is_seven, never, no-call, nothing_from, only, only-that, only_memory, rest_at, rest_is,
+    spills_at, stores_in
+from Timing.Relation use Agrees, Alike, both, locate-agrees
+from Timing.Remaining use Next, cannot-go, leads_rest, numbers, numbers-small, rest-first, rest-step
+from Timing.Sound use
+    Care, IsOneOf, Leads, Meets, back_to, certified_by, followed, into_call, is_first, is_later, meets-first, node-holds, onto_node, part-holds
+from Timing.Spilled use Spill, Spilled, after_facts, after_spills, facts-hold, spills-hold
+from Timing.Statement use AsMarked, Comparable, Elsewhere, Placed, Position, ReadsAsMarked, Spares, StaysIn, Vouched, Waiting, WritesAsMarked
+from Timing.Together use Careful, are_inside, same-to-a-watcher
+from Timing.Unmarked use nothing-waits
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up, shows, watched
+from Rattle.machine.specs.Sizes use factor, width
+from Rattle.machine.types use Reg, Scale, Size
+unfoldable from Rattle.x64.specs.Exec use exec, synced
+from Rattle.x64.specs.Flags use Flags
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use is_some
+from RattleLemmas.Instructions use address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, vec, whole
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use Permission, load_bytes
+from RattleLemmas.Words use displace
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The state
+
+pub record Home : Type 0 where
+  -- So far into the function's part of the stack, and so many bytes that a store at a place in the state may be over.
+  pub at : ℕ
+  pub size : ℕ
+  -- Behind those, by the same start: the number that says where the next store goes, and its limit.
+  pub place : ℕ
+  pub limit : ℕ
+  -- What the function sets that limit to.
+  pub top : ℕ
+  pub step : Scale
+  pub most : ℕ
+
+-- The state's address is what this register would have held. There are 16 real ones.
+abbrev pub own : ℕ
+own = 16
+
+abbrev pub rule_of : Home → Rule
+rule_of h = record { register = own; place = h.place; limit = some h.limit; step = h.step; most = h.most; asked = none; rounded = true }
+
+abbrev pub own_span : Home → Span
+own_span h = record { register = own; from = 0; to = h.size; unit = 0; count = 0 }
+
+-- All of it is in the function's part of the stack, and the number and its limit are behind what stores in the state may be over.
+-- The limit that the function sets fits the rule: it is a multiple of 8 and of the step, above 0, and not above `most`.
+abbrev pub home_fits : Layout → Home → Bool
+home_fits layout h =
+    leb (h.at + h.size) layout.span
+    && (leb (h.at + h.place + 4) layout.span
+      && (leb (h.at + h.limit + 4) layout.span
+        && (leb h.size h.place
+          && (leb h.size h.limit
+            && (is_sound_rule (rule_of h) && (leb h.top h.most && (eqb (h.top % factor h.step) 0 && (eqb (h.top % 8) 0 && ltb 0 h.top))))))))
+
+abbrev pub real_ones : List Span → Bool
+real_ones [] = true
+real_ones (s ∷ rest) = ltb s.register own && (ltb s.count own && real_ones rest)
+
+-- ## A place by what is known exactly
+
+abbrev pub moved_by : Reg → (otherwise : Mem) → (far : ℕ) → ℤ → Mem
+moved_by b _ far (pos z) = Mem.Base b (pos (far + z))
+moved_by b otherwise far (negsuc z) = cond (ltb z far && ltb z (2 ^ 63)) (Mem.Base b (pos (far - suc z))) otherwise
+
+abbrev pub plain_by : Option ℕ → Reg → (otherwise : Mem) → (scale : ℕ) → ℤ → Mem
+plain_by none _ otherwise _ _ = otherwise
+plain_by (some n) b otherwise scale z = moved_by b otherwise (n * scale) z
+
+-- The same place, at a fixed distance from a register if the index is known.
+abbrev pub plain : Exact → Mem → Mem
+plain e (Mem.Indexed b i s z) = plain_by (reg e i.n) b (Mem.Indexed b i s z) (factor s) z
+plain _ m = m
+
+abbrev pub simpler : Exact → Inst → Inst
+simpler e (Inst.Op k (Op.Lea Size.S64 d m)) = Inst.Op k (Op.Lea Size.S64 d (plain e m))
+simpler _ inst = inst
+
+-- ## Registers that hold the state's address
+
+abbrev pub is_home : Home → Value → Bool
+is_home h (frame k) = eqb k h.at
+is_home _ _ = false
+
+abbrev pub tidy : Bound → Bound
+tidy (past e zero) = parameter e
+tidy b = b
+
+mod _ (layout : Layout) (h : Home) where
+  abbrev pub better : Known → Facts → (r left : ℕ) → List Bound
+  better _ _ _ zero = []
+  better known f r (suc left) = cond (is_home h (value_of layout known r)) (parameter own) (tidy (bound f r)) ∷ better known f (suc r) left
+
+  abbrev pub improved : Known → Facts → Facts
+  improved known f = record f { regs = better known f 0 16 }
+
+-- ## What one says exactly gives of another
+
+abbrev pub same_number : Option ℕ → ℕ → Bool
+same_number none _ = false
+same_number (some a) b = eqb a b
+
+abbrev pub gives_regs : Exact → (r : ℕ) → List (Option ℕ) → Bool
+gives_regs _ _ [] = true
+gives_regs e r (none ∷ rest) = gives_regs e (suc r) rest
+gives_regs e r (some n ∷ rest) = same_number (reg e r) n && gives_regs e (suc r) rest
+
+abbrev pub gives_bytes : List Byte → List Byte → Bool
+gives_bytes _ [] = true
+gives_bytes l (b ∷ rest) = same_number (byte_at l b.place) b.is && gives_bytes l rest
+
+abbrev pub same_bit : Option Bool → Option Bool → Bool
+same_bit none none = true
+same_bit (some true) (some true) = true
+same_bit (some false) (some false) = true
+same_bit _ _ = false
+
+abbrev pub gives_flags : Option Flags → Option Flags → Bool
+gives_flags _ none = true
+gives_flags none (some _) = false
+gives_flags (some f) (some g) =
+    same_bit f.cf g.cf && (same_bit f.pf g.pf && (same_bit f.zf g.zf && (same_bit f.sf g.sf && same_bit f.of g.of)))
+
+abbrev pub gives_exact : (have want : Exact) → Bool
+gives_exact have want = gives_regs have 0 want.regs && (gives_bytes have.bytes want.bytes && gives_flags have.flags want.flags)
+
+abbrev pub or_unknown : Option Exact → Exact
+or_unknown none = unknown
+or_unknown (some e) = e
+
+abbrev pub exact_at : Tree Exact → ℕ → Exact
+exact_at exacts name = or_unknown (look_up exacts name)
+
+-- ## The check
+
+mod _ (layout : Layout) (h : Home) (reach : List Span) (facts : Tree Facts) (spills : Tree (List Spill)) (counts : Tree Count) (long : ℕ)
+    (rests : Tree Standing) (exacts : Tree Exact) where
+  -- What is known at a node.
+  pub record Here : Type 0 where
+    pub f : Facts
+    pub l : List Spill
+    pub n : Count
+    pub st : Standing
+    pub e : Exact
+
+  abbrev pub here_at : ℕ → Here
+  here_at name =
+      record { f = facts_at facts name; l = spills_at spills name; n = count_at counts name; st = rest_at rests name; e = exact_at exacts name }
+
+  abbrev pub at_home : Here → Mem → (size : ℕ) → Bool
+  at_home k m size = in_some (some (rule_of h)) k.n [ own_span h ] k.f (plain k.e m) size
+
+  abbrev pub in_reach : Here → Mem → (size : ℕ) → Bool
+  in_reach k m size = in_some (some (rule_of h)) k.n reach k.f (plain k.e m) size
+
+  -- A store misses so many bytes at a place in the function's part of the stack.
+  abbrev pub misses : (wide : ℕ) → Here → Mem → (size place : ℕ) → Bool
+  misses wide k m size place =
+      (at_home k m size && (leb (place + wide) h.at || leb (h.at + h.size) place)) || (in_reach k m size && leb (place + wide) layout.span)
+
+  abbrev pub aside : Here → Mem → (size : ℕ) → Bool
+  aside k m size = at_home k m size || in_reach k m size
+
+  abbrev pub clear_from : (from k size : ℕ) → Bool
+  clear_from from k size = leb (k + size) from || leb (from + 4) k
+
+  abbrev pub inner : (k size : ℕ) → Bool
+  inner k size = clear_from (h.at + h.place) k size && clear_from (h.at + h.limit) k size
+
+  abbrev pub facts_then : Known → Here → Line → (to : ℕ) → (known' : Known) → Facts
+  facts_then known k line to known' =
+      improved layout h known' (after_facts (misses 8 k) layout known k.f k.l (simpler k.e line.inst) line.next to)
+
+  -- The function has set the number to 0 and its limit to what it is.
+  abbrev pub set_up : Exact → Bool
+  set_up e = same_number (bytes_from e.bytes 4 (h.at + h.place)) 0 && same_number (bytes_from e.bytes 4 (h.at + h.limit)) h.top
+
+  abbrev pub goes_on : Known → Here → (after : Facts) → Line → (to : ℕ) → (want : Count) → Bool
+  goes_on known k after line to want =
+      gives_count after (ahead_after (rule_of h) layout known k.f k.n line.inst line.next to)
+        (part_after (rule_of h) layout known (few_from (some long) k.st) k.f k.n line.inst line.next to)
+        (zero_after (rule_of h) layout known k.f k.n line.inst line.next to) (test_after (rule_of h) k.f k.n line.inst)
+        (lost_after (rule_of h) layout known (aside k) inner k.f k.n line.inst) (round_after (rule_of h) k.f k.n line.inst line.next to)
+        (low_after (rule_of h) k.n line.inst) want
+
+  abbrev pub count_then : Known → Here → (after : Facts) → Exact → Line → (to : ℕ) → (want : Count) → Bool
+  count_then known k after e' line to want =
+      (set_up e' && gives_count after 0 (λ _. unclear) true none false true none want)
+      || cond (tops_up (rule_of h) (few_from (some long) k.st) (nothing_from (some long) k.st) k.f k.n line.inst)
+        (gives_count after 0 (λ _. unclear) false none false false none want) (goes_on known k after line to want)
+
+  abbrev pub left_between : Known → Here → Line → (to : ℕ) → (have want : Standing) → Bool
+  left_between known k line to (rest_is st) (rest_is want) =
+      leads_rest layout.span (after_facts (misses 8 k) layout known st.facts st.spills line.inst line.next to)
+        (after_spills (misses 8 k) layout known st.facts st.spills line.inst) st line.inst line.next to want
+  left_between _ _ _ _ _ _ = false
+
+  -- What is said at the next node is so there, or no run gets to it.
+  abbrev pub is_so_there : Known → Here → Line → (name : ℕ) → Option Node → Bool
+  is_so_there _ _ _ _ none = true
+  is_so_there known k line name (some to) =
+      cannot (some long) k.st line to.at
+      || ((leb line.next layout.size && never_goes k.e line.inst line.next to.at)
+        || (gives (facts_then known k line to.at to.known) (facts_at facts name)
+          && (gives_spills layout.span k.f.least (after_spills (misses 8 k) layout known k.f k.l line.inst) (spills_at spills name)
+            && (gives_exact (after_exact layout known (misses 1 k) k.e line.inst) (exact_at exacts name)
+              && (count_then known k (facts_then known k line to.at to.known) (after_exact layout known (misses 1 k) k.e line.inst) line to.at (count_at counts name)
+                && left_between known k line to.at k.st (rest_at rests name))))))
+
+  abbrev pub all_so : Tree Node → Known → Here → Line → (ahead : List ℕ) → Bool
+  all_so _ _ _ _ [] = true
+  all_so nodes known k line (name ∷ rest) = is_so_there known k line name (look_up nodes name) && all_so nodes known k line rest
+
+  -- A store is off the function's part of the stack, or in the state and the certificate allows for that. With `none` there is no
+  -- such mark to check.
+  abbrev pub stretches : Option Stretch → Here → Mem → (size : ℕ) → Bool
+  stretches none _ _ _ = true
+  stretches (some s) k m size = in_reach k m size || (at_home k m size && (leb s.from h.at && leb (h.at + h.size) s.to))
+
+  abbrev pub is_inside : Tree Node → Node → Here → Option Line → Bool
+  is_inside _ _ _ none = true
+  is_inside nodes node k (some line) =
+      not (is_some node.calls)
+      && (is_gone (some long) k.st
+        || (only_memory node.marks
+          && ((is_some node.marks.stray || not node.marks.guarded)
+            && (not node.marks.constant && (stores_in (stretches node.marks.stray k) line.inst && all_so nodes node.known k line node.ahead)))))
+
+  abbrev pub nodes_inside : Tree Node → Code → Tree Node → Bool
+  nodes_inside _ _ leaf = true
+  nodes_inside all lines (fork name node less more) =
+      is_inside all node (here_at name) (look_up lines node.at) && (nodes_inside all lines less && nodes_inside all lines more)
+
+-- Before the function has set the number, nothing is said of what is there.
+abbrev pub begins_lost : Count → Bool
+begins_lost want = gives_count at_first 0 (λ _. unclear) true none true true none want
+
+abbrev pub all_inside : (it : Certificate) → Home → (reach : List Span) → (facts : Tree Facts) (spills : Tree (List Spill)) (counts : Tree Count)
+    (long : ℕ) (rests : Tree Standing) (exacts : Tree Exact) → Code → Bool
+all_inside it h reach facts spills counts long rests exacts lines =
+    home_fits it.main.layout h
+    && (real_ones reach
+      && (ltb long own
+        && (gives at_first (facts_at facts it.main.entry)
+          && (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)
+            && (gives_exact unknown (exact_at exacts it.main.entry)
+              && (begins_lost (count_at counts it.main.entry)
+                && (begins_so (some long) it.main.layout.span (rest_at rests it.main.entry)
+                  && nodes_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes lines it.main.nodes)))))))
+
+-- ## What follows
+
+abbrev pub OffStack : (low span : ℕ) → ℕ → Type 0
+OffStack low span a = (a < low) ⊎ (low + span ≤ a)
+
+-- What `home_fits` says.
+pub record Fitting (layout : Layout) (h : Home) : Type 0 where
+  pub whole : h.at + h.size ≤ layout.span
+  pub number_in : h.at + h.place + 4 ≤ layout.span
+  pub limit_in : h.at + h.limit + 4 ≤ layout.span
+  pub number_behind : h.size ≤ h.place
+  pub limit_behind : h.size ≤ h.limit
+  pub sound : is_sound_rule (rule_of h) ≡ true
+  pub at_most : h.top ≤ h.most
+  pub even : h.top % factor h.step ≡ 0
+  pub by_eight : h.top % 8 ≡ 0
+  pub some_room : 0 < h.top
+
+is-ltb : (a b : ℕ) → ltb a b ≡ true → a < b
+is-ltb _ _ is = grind_qf
+
+not-leb : (a b : ℕ) → leb a b ≡ false → b < a
+not-leb _ _ is = grind_qf
+
+fitting : (layout : Layout) (h : Home) → home_fits layout h ≡ true → Fitting layout h
+fitting layout h is =
+    let (a, is) = both (leb (h.at + h.size) layout.span) _ is in
+    let (b, is) = both (leb (h.at + h.place + 4) layout.span) _ is in
+    let (c, is) = both (leb (h.at + h.limit + 4) layout.span) _ is in
+    let (d, is) = both (leb h.size h.place) _ is in
+    let (e, is) = both (leb h.size h.limit) _ is in
+    let (f, is) = both (is_sound_rule (rule_of h)) _ is in
+    let (g, is) = both (leb h.top h.most) _ is in
+    let (i, is) = both (eqb (h.top % factor h.step) 0) _ is in
+    let (j, k) = both (eqb (h.top % 8) 0) _ is in
+    record {
+      whole = is-leb _ _ a; number_in = is-leb _ _ b; limit_in = is-leb _ _ c; number_behind = is-leb _ _ d; limit_behind = is-leb _ _ e;
+      sound = f; at_most = is-leb _ _ g; even = is-eqb _ _ i; by_eight = is-eqb _ _ j; some_room = is-ltb _ _ k;
+    }
+
+none-left : (s : Scale) → 0 % factor s ≡ 0
+none-left Scale.X1 = refl
+none-left Scale.X2 = refl
+none-left Scale.X4 = refl
+none-left Scale.X8 = refl
+
+-- One of two that are tested in turn.
+either : {A : Type 0} (one other : Bool) → (one || other) ≡ true → (one ≡ true → A) → (other ≡ true → A) → A
+either true _ _ on _ = on refl
+either false _ is _ on = on is
+
+is-not : (b : Bool) → not b ≡ true → b ≡ false
+is-not false _ = refl
+is-not true never = grind_qf
+
+-- ### What is known exactly
+
+known-is : (v : Option ℕ) (n a : ℕ) → same_number v n ≡ true → Is v a → a ≡ n
+known-is (some m) n a same is = is ∙ is-eqb m n same
+known-is none _ _ never _ = grind_qf
+
+number-is : (v : Option ℕ) (n : ℕ) → same_number v n ≡ true → v ≡ some n
+number-is (some m) n same = ap some (is-eqb m n same)
+number-is none _ never = grind_qf
+
+bit-is : (a b : Option Bool) → same_bit a b ≡ true → a ≡ b
+bit-is none none _ = refl
+bit-is (some true) (some true) _ = refl
+bit-is (some false) (some false) _ = refl
+bit-is none (some _) never = grind_qf
+bit-is (some true) none never = grind_qf
+bit-is (some false) none never = grind_qf
+bit-is (some true) (some false) never = grind_qf
+bit-is (some false) (some true) never = grind_qf
+
+flags-give : (have want : Option Flags) (f : Flags) → gives_flags have want ≡ true → Flags-are have f → Flags-are want f
+flags-give _ none _ _ _ = tt
+flags-give none (some _) _ never _ = grind_qf
+flags-give (some a) (some b) f same is =
+    let (cf, same) = both (same_bit a.cf b.cf) _ same in
+    let (pf, same) = both (same_bit a.pf b.pf) _ same in
+    let (zf, same) = both (same_bit a.zf b.zf) _ same in
+    let (sf, of) = both (same_bit a.sf b.sf) _ same in
+    is ∙ alike a b (bit-is _ _ cf) (bit-is _ _ pf) (bit-is _ _ zf) (bit-is _ _ sf) (bit-is _ _ of)
+  where
+    alike : (a b : Flags) → a.cf ≡ b.cf → a.pf ≡ b.pf → a.zf ≡ b.zf → a.sf ≡ b.sf → a.of ≡ b.of → a ≡ b
+    alike a b p q r s t = rw (p, q, r, s, t) refl
+
+mod _ (low : ℕ) where
+  exact-gives : (have want : Exact) (g m : ℕ → ℕ) (f : Flags) → gives_exact have want ≡ true → So low have g m f → So low want g m f
+  exact-gives have want g m f is so =
+      let (regs, is) = both (gives_regs have 0 want.regs) _ is in
+      let (bytes, flags) = both (gives_bytes have.bytes want.bytes) _ is in
+      record {
+        regs = λ r. subst (λ n. Is (reg want r) (g n)) (from-zero r) (each-reg 0 want.regs regs r);
+        bytes = each-byte want.bytes bytes;
+        flags = flags-give have.flags want.flags f flags so.flags;
+      }
+    where
+      from-zero : (n : ℕ) → 0 + n ≡ n
+      from-zero _ = omega
+      each-reg : (r : ℕ) (want : List (Option ℕ)) → gives_regs have r want ≡ true → (q : ℕ) → Is (get_or want q none) (g (r + q))
+      each-reg _ [] _ _ = tt
+      each-reg _ (none ∷ _) _ zero = tt
+      each-reg r (some n ∷ rest) is zero =
+          let e : r ≡ r + 0 = omega in
+          subst (λ q. g q ≡ n) e (known-is (reg have r) n (g r) (both (same_number (reg have r) n) _ is).0 (so.regs r))
+      each-reg r (none ∷ rest) is (suc q) =
+          let e : suc r + q ≡ r + suc q = omega in
+          subst (λ p. Is (get_or rest q none) (g p)) e (each-reg (suc r) rest is q)
+      each-reg r (some n ∷ rest) is (suc q) =
+          let e : suc r + q ≡ r + suc q = omega in
+          subst (λ p. Is (get_or rest q none) (g p)) e (each-reg (suc r) rest (both (same_number (reg have r) n) _ is).1 q)
+      each-byte : (want : List Byte) → gives_bytes have.bytes want ≡ true → Bytes-are low want m
+      each-byte [] _ = tt
+      each-byte (b ∷ rest) is =
+          let (this, more) = both (same_number (byte_at have.bytes b.place) b.is) _ is in
+          (byte-so low have.bytes m b.place b.is so.bytes (number-is _ _ this), each-byte rest more)
+
+  -- ### A place by what is known exactly
+
+  plain-is : (e : Exact) (g : ℕ → ℕ) → ((r : ℕ) → Is (reg e r) (g r)) → (m : Mem) → address g m ≡ address g (plain e m)
+  plain-is e g so (Mem.Indexed b i s z) = by_reg (reg e i.n) (so i.n)
+    where
+      by_far : (z : ℤ) (n : ℕ) → displace (g b.n + n) z ≡ address g (moved_by b (Mem.Indexed b i s z) n z) ⊎ (moved_by b (Mem.Indexed b i s z) n z ≡ Mem.Indexed b i s z)
+      by_far (pos z) n = inl (let e : g b.n + n + z ≡ g b.n + (n + z) = omega in ap (λ a. a % 2 ^ 64) e)
+      by_far (negsuc z) n = by_test (ltb z n && ltb z (2 ^ 63)) refl
+        where
+          by_test : (test : Bool) → (ltb z n && ltb z (2 ^ 63)) ≡ test
+              → (displace (g b.n + n) (negsuc z) ≡ address g (cond test (Mem.Base b (pos (n - suc z))) (Mem.Indexed b i s (negsuc z))))
+                ⊎ (cond test (Mem.Base b (pos (n - suc z))) (Mem.Indexed b i s (negsuc z)) ≡ Mem.Indexed b i s (negsuc z))
+          by_test false _ = inr refl
+          by_test true is =
+              let (enough, few) = both (ltb z n) _ is in
+              let enough = is-ltb _ _ enough in
+              let few = is-ltb _ _ few in
+              inl omega
+      by_reg : (v : Option ℕ) → Is v (g i.n) → address g (Mem.Indexed b i s z) ≡ address g (plain_by v b (Mem.Indexed b i s z) (factor s) z)
+      by_reg none _ = refl
+      by_reg (some n) is = by_way (by_far z (n * factor s))
+        where
+          by_way : (displace (g b.n + n * factor s) z ≡ address g (moved_by b (Mem.Indexed b i s z) (n * factor s) z))
+                ⊎ (moved_by b (Mem.Indexed b i s z) (n * factor s) z ≡ Mem.Indexed b i s z)
+              → address g (Mem.Indexed b i s z) ≡ address g (moved_by b (Mem.Indexed b i s z) (n * factor s) z)
+          by_way (inl same) = ap (λ a. displace (g b.n + a * factor s) z) is ∙ same
+          by_way (inr same) = ap (address g) (sym same)
+  plain-is _ _ _ (Mem.Base _ _) = refl
+  plain-is _ _ _ (Mem.Scaled _ _ _) = refl
+
+  simpler-runs : (e : Exact) (c : Core) → ((r : ℕ) → Is (reg e r) (c.gpr r)) → (inst : Inst) (onto : ℕ) (s : State)
+      → exec inst onto c ≡ some s → exec (simpler e inst) onto c ≡ some s
+  unfolding exec perform meaning
+  simpler-runs e c so (Inst.Op Coding.Plain (Op.Lea Size.S64 d m)) onto s is = rw (← plain-is e c.gpr so m) is
+  simpler-runs e c so (Inst.Op Coding.Vex (Op.Lea Size.S64 d m)) onto s is = rw (← plain-is e c.gpr so m) is
+  simpler-runs _ _ _ _ _ _ is = is
+
+-- ### Registers that hold the state's address
+
+mod _ (first : ℕ → ℕ) (small : (r : ℕ) → first r < 2 ^ 64) (layout : Layout) (h : Home) where
+  tidy-holds : (b : Bound) (a : ℕ) → Bounded first b a → Bounded first (tidy b) a
+  tidy-holds (past e zero) a is = let top = small e in omega
+  tidy-holds (past _ (suc _)) _ is = is
+  tidy-holds anything _ is = is
+  tidy-holds (parameter _) _ is = is
+  tidy-holds (short _ _) _ is = is
+  tidy-holds (under _ _) _ is = is
+  tidy-holds (exactly _) _ is = is
+
+  improved-holds : (known : Known) (f : Facts) (c : Core)
+      → ((r : ℕ) → is_home h (value_of layout known r) ≡ true → c.gpr r ≡ first own)
+      → Holds first f c
+      → Holds first (improved layout h known f) c
+  improved-holds known f c at_home so =
+      record { regs = λ r. subst (λ n. Bounded first (get_or (better layout h known f 0 16) r anything) (c.gpr n)) (from-zero r) (each 0 16 r); least = so.least; test = so.test }
+    where
+      from-zero : (n : ℕ) → 0 + n ≡ n
+      from-zero _ = omega
+      one : (r : ℕ) (test : Bool) → is_home h (value_of layout known r) ≡ test → Bounded first (cond test (parameter own) (tidy (bound f r))) (c.gpr r)
+      one r true is = at_home r is
+      one r false _ = tidy-holds (bound f r) (c.gpr r) (so.regs r)
+      each : (r left q : ℕ) → Bounded first (get_or (better layout h known f r left) q anything) (c.gpr (r + q))
+      each _ zero _ = tt
+      each r (suc left) zero =
+          let e : r ≡ r + 0 = omega in
+          subst (λ n. Bounded first (cond (is_home h (value_of layout known r)) (parameter own) (tidy (bound f r))) (c.gpr n)) e (one r _ refl)
+      each r (suc left) (suc q) =
+          let e : suc r + q ≡ r + suc q = omega in
+          subst (λ n. Bounded first (get_or (better layout h known f (suc r) left) q anything) (c.gpr n)) e (each (suc r) left q)
+
+-- ### One line
+
+mod _ (first : ℕ → ℕ) (small : (r : ℕ) → first r < 2 ^ 64) (layout : Layout) (h : Home) (reach : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill)) (counts : Tree Count) (long : ℕ) (rests : Tree Standing) (exacts : Tree Exact) (low : ℕ)
+    (room : low + layout.span < 2 ^ 64) (fits : Fitting layout h) (at_own : first own ≡ low + h.at)
+    (off : Every (OffStack low layout.span) first reach) where
+  abbrev InState : ℕ → Type 0
+  InState a = (low + h.at ≤ a) × (a < low + h.at + h.size)
+
+  -- The bytes of the number and of its limit.
+  OfNumber : ℕ → Type 0
+  OfNumber a =
+      ((first own + h.place ≤ a) × (a < first own + h.place + 4)) ⊎ ((first own + h.limit ≤ a) × (a < first own + h.limit + 4))
+
+  abbrev pub IsCounted : Count → Core → Type 0
+  IsCounted n c = (v : ℕ) × Counted (rule_of h) first h.top v n.ahead (part_of n) n.at_zero n.tested n.lost n.round n.low c
+
+  abbrev pub IsLeft : Standing → Core → Type 0
+  IsLeft gone _ = ⊥
+  IsLeft (rest_is st) c = Next (first long) (small long) layout low st c
+
+  few-so : (st : Standing) (c : Core) → IsLeft st c → (r : ℕ) → few_from (some long) st r ≡ true → c.gpr r ≤ 7
+  few-so gone _ never _ _ = absurd never
+  few-so (rest_is st) c it r is = by_bound (bound st.facts r) (it.kept.facts.regs r) is
+    where
+      by_bound : (b : Bound) → Bounded (numbers (first long) it.taken) b (c.gpr r) → is_seven b ≡ true → c.gpr r ≤ 7
+      by_bound (under (suc (suc (suc (suc zero)))) _) low _ = omega
+      by_bound _ _ never = grind_qf
+
+  nothing-so : (st : Standing) (c : Core) → IsLeft st c → (r : ℕ) → nothing_from (some long) st r ≡ true → c.gpr r ≡ 0
+  nothing-so gone _ never _ _ = absurd never
+  nothing-so (rest_is st) c it r is = by_bound (bound st.facts r) (it.kept.facts.regs r) is
+    where
+      by_bound : (b : Bound) → Bounded (numbers (first long) it.taken) b (c.gpr r) → is_nothing b ≡ true → c.gpr r ≡ 0
+      by_bound (exactly n) (is, _) nought = is ∙ is-eqb n 0 nought
+      by_bound (under (suc (suc (suc (suc zero)))) c) low enough = let enough = is-leb 7 c enough in omega
+      by_bound _ _ never = grind_qf
+
+  own-every : Every InState first [ own_span h ]
+  own-every =
+      let whole = fits.whole in
+      let e : first own ≡ low + h.at = at_own in
+      ((omega, λ a from to. let e : first own ≡ low + h.at = at_own in (omega, omega)), tt)
+
+  mod _ (k : Here layout h reach facts spills counts long rests exacts) (known : Known) (c : Core) (is_known : Holds first k.f c)
+      (tally : IsCounted k.n c) (exact : So low k.e c.gpr c.mem c.flags)
+      (at_frame : (m : Mem) (p : ℕ) → locate layout known m ≡ frame p → address c.gpr m ≡ low + p)
+      (at_top : (p : ℕ) → value_of layout known rsp ≡ frame p → (c.gpr rsp ≡ low + p) × (p ≤ layout.span)) where
+    -- An access that is among some bytes, by what is known of the registers there.
+    among-any : (P : ℕ → Type 0) (spans : List Span) → Every P first spans → (m : Mem) (size : ℕ)
+        → in_some (some (rule_of h)) k.n spans k.f (plain k.e m) size ≡ true → (offset : ℕ) → offset < size → P (address c.gpr m + offset)
+    among-any P spans every m size is offset inside =
+        subst (λ a. P (a + offset)) (sym (plain-is low k.e c.gpr exact.regs m))
+          (either (in_one spans k.f (plain k.e m) size) _ is
+            (λ is. among first P spans k.f c (plain k.e m) size every is_known is offset inside)
+            λ is. among-counted first (rule_of h) h.top fits.at_most k.n tally.0 c tally.1 P spans k.f (plain k.e m) size every is_known is offset inside)
+
+    home-is : (m : Mem) (size : ℕ) → at_home layout h reach facts spills counts long rests exacts k m size ≡ true → (offset : ℕ) → offset < size → InState (address c.gpr m + offset)
+    home-is = among-any InState [ own_span h ] own-every
+
+    reach-is : (m : Mem) (size : ℕ) → in_reach layout h reach facts spills counts long rests exacts k m size ≡ true → (offset : ℕ) → offset < size
+        → OffStack low layout.span (address c.gpr m + offset)
+    reach-is = among-any (OffStack low layout.span) reach off
+
+    misses-is : (wide : ℕ) (m : Mem) (size place : ℕ) → misses layout h reach facts spills counts long rests exacts wide k m size place ≡ true
+        → (offset : ℕ) → offset < size
+        → (address c.gpr m + offset < low + place) ⊎ (low + place + wide ≤ address c.gpr m + offset)
+    misses-is wide m size place is offset inside =
+        either (at_home layout h reach facts spills counts long rests exacts k m size && (leb (place + wide) h.at || leb (h.at + h.size) place)) _ is
+          (λ is.
+            let (here, apart) = both (at_home layout h reach facts spills counts long rests exacts k m size) _ is in
+            let (above, below) = home-is m size here offset inside in
+            either (leb (place + wide) h.at) _ apart
+              (λ before. let before = is-leb _ _ before in inr omega)
+              λ behind. let behind = is-leb _ _ behind in inl omega)
+          λ is.
+            let (here, within) = both (in_reach layout h reach facts spills counts long rests exacts k m size) _ is in
+            let within = is-leb _ _ within in
+            by_side within (reach-is m size here offset inside)
+      where
+        by_side : place + wide ≤ layout.span → OffStack low layout.span (address c.gpr m + offset)
+            → (address c.gpr m + offset < low + place) ⊎ (low + place + wide ≤ address c.gpr m + offset)
+        by_side within (inl before) = inl omega
+        by_side within (inr behind) = inr omega
+
+    -- One byte is missed by the whole of a store that is over none of it.
+    byte-missed : (m : Mem) (size place : ℕ) → misses layout h reach facts spills counts long rests exacts 1 k m size place ≡ true
+        → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place)
+    byte-missed m size place is = by_below (leb (address c.gpr m) (low + place)) refl (leb (address c.gpr m + size) (low + place)) refl
+      where
+        by_below : (one : Bool) → leb (address c.gpr m) (low + place) ≡ one → (two : Bool) → leb (address c.gpr m + size) (low + place) ≡ two
+            → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place)
+        by_below false so _ _ = inl (not-leb _ _ so)
+        by_below true _ true so = inr (is-leb _ _ so)
+        by_below true from false until =
+            let from = is-leb _ _ from in
+            let until = not-leb _ _ until in
+            let e : address c.gpr m + (low + place - address c.gpr m) ≡ low + place = omega in
+            absurd (by_side (subst (λ a. (a < low + place) ⊎ (low + place + 1 ≤ a)) e (misses-is 1 m size place is (low + place - address c.gpr m) omega)))
+          where
+            by_side : (low + place < low + place) ⊎ (low + place + 1 ≤ low + place) → ⊥
+            by_side (inl never) = omega
+            by_side (inr never) = omega
+
+    aside-is : (m : Mem) (size : ℕ) → aside layout h reach facts spills counts long rests exacts k m size ≡ true → (offset : ℕ) → offset < size
+        → ¬ OfNumber (address c.gpr m + offset)
+    unfolding OfNumber
+    aside-is m size is offset inside =
+        either (at_home layout h reach facts spills counts long rests exacts k m size) _ is
+          (λ here. in_state (home-is m size here offset inside)) λ here. off_it (reach-is m size here offset inside)
+      where
+        e : first own ≡ low + h.at
+        e = at_own
+        in_state : InState (address c.gpr m + offset) → ¬ OfNumber (address c.gpr m + offset)
+        in_state (_, below) (inl (above, _)) = let e = e in let b = fits.number_behind in omega
+        in_state (_, below) (inr (above, _)) = let e = e in let b = fits.limit_behind in omega
+        off_it : OffStack low layout.span (address c.gpr m + offset) → ¬ OfNumber (address c.gpr m + offset)
+        off_it (inl before) (inl (above, _)) = let e = e in omega
+        off_it (inl before) (inr (above, _)) = let e = e in omega
+        off_it (inr behind) (inl (_, below)) = let e = e in let b = fits.number_in in omega
+        off_it (inr behind) (inr (_, below)) = let e = e in let b = fits.limit_in in omega
+
+    inner-is : (p size : ℕ) → inner layout h reach facts spills counts long rests exacts p size ≡ true → (a : ℕ) → OfNumber a → (a < low + p) ⊎ (low + p + size ≤ a)
+    unfolding OfNumber
+    inner-is p size is a =
+        let (one, two) = both (clear_from layout h reach facts spills counts long rests exacts (h.at + h.place) p size) _ is in by_part one two
+      where
+        e : first own ≡ low + h.at
+        e = at_own
+        apart : (from : ℕ) → clear_from layout h reach facts spills counts long rests exacts from p size ≡ true → low + from ≤ a → a < low + from + 4
+            → (a < low + p) ⊎ (low + p + size ≤ a)
+        apart from is above below =
+            either (leb (p + size) from) _ is (λ is. let is = is-leb _ _ is in inr omega) λ is. let is = is-leb _ _ is in inl omega
+        by_part : clear_from layout h reach facts spills counts long rests exacts (h.at + h.place) p size ≡ true
+            → clear_from layout h reach facts spills counts long rests exacts (h.at + h.limit) p size ≡ true
+            → OfNumber a → (a < low + p) ⊎ (low + p + size ≤ a)
+        by_part one _ (inl (above, below)) = let e = e in apart (h.at + h.place) one omega omega
+        by_part _ two (inr (above, below)) = let e = e in apart (h.at + h.limit) two omega omega
+
+    -- What the function sets the number to keeps to the rule.
+    set-up-counts : (e' : Exact) (d : Core) → So low e' d.gpr d.mem d.flags → set_up layout h reach facts spills counts long rests exacts e' ≡ true
+        → Counted (rule_of h) first h.top 0 0 (λ _. unclear) true none false true none d
+    set-up-counts e' d so is =
+        let (nought, limit) = both (same_number (bytes_from e'.bytes 4 (h.at + h.place)) 0) _ is in
+        let nought = bytes-so low e'.bytes d.mem 4 (h.at + h.place) 0 so.bytes (number-is _ _ nought) in
+        let limit = bytes-so low e'.bytes d.mem 4 (h.at + h.limit) h.top so.bytes (number-is _ _ limit) in
+        let e = at_own in
+        let one : low + (h.at + h.place) ≡ first own + h.place = omega in
+        let two : low + (h.at + h.limit) ≡ first own + h.limit = omega in
+        let nothing : 0 + 0 < 2 ^ 32 = omega in
+        record {
+          below = fits.some_room;
+          whole = none-left h.step;
+          enough = tt;
+          there = λ _. (subst (λ a. load_bytes d.mem 4 a ≡ 0) one nought, (nothing, subst (λ a. load_bytes d.mem 4 a ≡ h.top) two limit));
+          parts_are = λ _. tt;
+          zero_is = λ _. refl;
+          test_is = tt;
+          round_is = λ _. refl;
+          low_is = tt;
+        }
+
+    mod _ (is_left : IsLeft k.st c) (steady : Op → Bool) (marks : Marks) (line : Line) (base to : ℕ) (there : List Ahead) (s : State)
+        (follows : follow layout steady marks line.inst line.next known ≡ some there) (ran : exec line.inst (base + line.next) c ≡ some s)
+        (at_to : s.pc ≡ base + to) where
+      eight : (m : Mem) (size place : ℕ) → place + 8 ≤ layout.span → misses layout h reach facts spills counts long rests exacts 8 k m size place ≡ true
+          → (offset : ℕ) → offset < size → (address c.gpr m + offset < low + place) ⊎ (low + place + 8 ≤ address c.gpr m + offset)
+      eight m size place _ = misses-is 8 m size place
+
+      room_too : low + layout.span ≤ 2 ^ 64
+      room_too = omega
+
+      exact-then : So low (after_exact layout known (misses layout h reach facts spills counts long rests exacts 1 k) k.e line.inst) s.core.gpr s.core.mem s.core.flags
+      exact-then =
+          exact-so low layout known (misses layout h reach facts spills counts long rests exacts 1 k) c at_frame byte-missed room_too at_top k.e line.inst (base + line.next) s exact ran
+
+      facts-now : (known' : Known) → ((r : ℕ) → is_home h (value_of layout known' r) ≡ true → s.core.gpr r ≡ first own) → Spilled first small layout low c.mem k.l
+          → Holds first (facts_then layout h reach facts spills counts long rests exacts known k line to known') s.core
+      facts-now known' at_home saved_there =
+          improved-holds first small layout h known' _ s.core at_home
+            (facts-hold first small layout low (misses layout h reach facts spills counts long rests exacts 8 k) steady marks known c room_too at_frame at_top eight k.f k.l
+              is_known saved_there line.next (base + line.next) there s (simpler k.e line.inst) base line.next to refl
+              (simpler-runs low k.e c exact.regs line.inst (base + line.next) s ran) at_to)
+
+      spills-now : Spilled first small layout low c.mem k.l
+          → Spilled first small layout low s.core.mem (after_spills (misses layout h reach facts spills counts long rests exacts 8 k) layout known k.f k.l line.inst)
+      spills-now saved_there =
+          spills-hold first small layout low (misses layout h reach facts spills counts long rests exacts 8 k) steady marks known c room_too at_frame at_top eight k.f k.l is_known
+            saved_there line.next (base + line.next) there s line.inst follows ran
+
+      count-now : (after : Facts) → Holds first after s.core → (want : Count)
+          → count_then layout h reach facts spills counts long rests exacts known k after
+            (after_exact layout known (misses layout h reach facts spills counts long rests exacts 1 k) k.e line.inst) line to want ≡ true
+          → IsCounted want s.core
+      unfolding OfNumber
+      count-now after after_known want is =
+          either (set_up layout h reach facts spills counts long rests exacts e' && gives_count after 0 (λ _. unclear) true none false true none want) _ is
+            (λ is.
+              let (set, gives_so) = both (set_up layout h reach facts spills counts long rests exacts e') _ is in
+              (0, count-gives (rule_of h) first h.top after first 0 0 _ _ _ _ _ _ want s.core after_known gives_so (set-up-counts e' s.core exact-then set)))
+            λ is.
+              by-test Goes (tops_up (rule_of h) (few_from (some long) k.st) (nothing_from (some long) k.st) k.f k.n line.inst) _ _
+                (λ tops gives_so.
+                  let (v', tally') =
+                    topped (rule_of h) first h.top fits.at_most fits.even (λ _. fits.by_eight) fits.sound in_memory k.f k.n tally.0 c is_known tally.1 (base + line.next) s
+                      (few_from (some long) k.st) (few-so k.st c is_left) (nothing_from (some long) k.st) (nothing-so k.st c is_left) line.inst tops ran in
+                  (v', count-gives (rule_of h) first h.top after first v' 0 _ _ _ _ _ _ want s.core after_known gives_so tally'))
+                (λ _ gives_so.
+                  let (v', tally') =
+                    line-counts (rule_of h) first h.top fits.at_most fits.even (λ _. fits.by_eight) fits.sound in_memory k.f k.n tally.0 c is_known tally.1
+                      (base + line.next) s (few_from (some long) k.st) (few-so k.st c is_left) layout low steady marks known room_too at_frame at_top line.inst base
+                      line.next to refl there follows ran at_to OfNumber (inner layout h reach facts spills counts long rests exacts) inner-is
+                      (aside layout h reach facts spills counts long rests exacts k) aside-is of_word of_limit in
+                  (v', count-gives (rule_of h) first h.top after first v' _ _ _ _ _ _ _ want s.core after_known gives_so tally'))
+                is
+        where
+          e' : Exact
+          e' = after_exact layout known (misses layout h reach facts spills counts long rests exacts 1 k) k.e line.inst
+          Goes : Bool → Type 0
+          Goes it = it ≡ true → IsCounted want s.core
+          limit-is : (p : ℕ) → some h.limit ≡ some p → first own + p < 2 ^ 64
+          limit-is p is = let e = at_own in let b = fits.limit_in in let q : h.limit ≡ p = some-injective _ _ is in omega
+          in_memory : (first own + h.place < 2 ^ 64) × ((p : ℕ) → some h.limit ≡ some p → first own + p < 2 ^ 64)
+          in_memory = (let e = at_own in let b = fits.number_in in omega, limit-is)
+          of_word : (offset : ℕ) → offset < 4 → OfNumber (first own + h.place + offset)
+          of_word offset inside = inl (omega, omega)
+          of_limit : (p : ℕ) → some h.limit ≡ some p → (offset : ℕ) → offset < 4 → OfNumber (first own + p + offset)
+          of_limit p is offset inside = let q : h.limit ≡ p = some-injective _ _ is in inr (omega, omega)
+
+      left-now : (want : Standing) → left_between layout h reach facts spills counts long rests exacts known k line to k.st want ≡ true → IsLeft want s.core
+      left-now = by_rest k.st is_left
+        where
+          by_rest : (st : Standing) → IsLeft st c → (want : Standing) → left_between layout h reach facts spills counts long rests exacts known k line to st want ≡ true → IsLeft want s.core
+          by_rest gone never _ _ = absurd never
+          by_rest (rest_is _) _ gone never = grind_qf
+          by_rest (rest_is st) now (rest_is want) is =
+              let numbers_small = numbers-small (first long) (small long) now.taken now.kept.fits in
+              let facts_so =
+                facts-hold (numbers (first long) now.taken) numbers_small layout low (misses layout h reach facts spills counts long rests exacts 8 k) steady marks known c room_too
+                  at_frame at_top eight st.facts st.spills now.kept.facts now.kept.spills line.next (base + line.next) there s line.inst base line.next to refl ran at_to in
+              let spills_so =
+                spills-hold (numbers (first long) now.taken) numbers_small layout low (misses layout h reach facts spills counts long rests exacts 8 k) steady marks known c
+                  room_too at_frame at_top eight st.facts st.spills now.kept.facts now.kept.spills line.next (base + line.next) there s line.inst follows ran in
+              rest-step (first long) (small long) layout low st now.taken c now.kept line.inst base line.next to s ran at_to _ _ facts_so spills_so want is
+
+      -- No run takes a way that it can't.
+      goes-there : base + layout.size < 2 ^ 47 → (more : Bool) → (cannot (some long) k.st line to || ((leb line.next layout.size && never_goes k.e line.inst line.next to) || more)) ≡ true → more ≡ true
+      goes-there near more is =
+          either (cannot (some long) k.st line to) _ is (λ is. absurd (by_rest k.st is_left is)) λ is.
+            either (leb line.next layout.size && never_goes k.e line.inst line.next to) _ is
+              (λ is.
+                let (in_code, is) = both (leb line.next layout.size) _ is in
+                let in_code = is-leb _ _ in_code in
+                absurd (never-goes low k.e c line.inst base line.next to s exact omega ran at_to is))
+              λ is. is
+        where
+          by_rest : (st : Standing) → IsLeft st c → cannot (some long) st line to ≡ true → ⊥
+          by_rest gone never _ = never
+          by_rest (rest_is st) now is = cannot-go (first long) (small long) layout low st now.taken c now.kept line.inst base line.next to s ran at_to is
+
+-- ### What a line claims
+
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (stray : Option Stretch) (guarded : Bool) (is_there : Mem → (size : ℕ) → Bool) (c d : Core)
+    (stays : (m : Mem) (size : ℕ) → is_there m size ≡ true → (offset : ℕ) → offset < size
+      → StaysIn base low Shared layout stray (address c.gpr m + offset) × (guarded ≡ true → ¬ Shared (address c.gpr m + offset))) where
+  writes-stay : (to : List Dst) → all_stored is_there to ≡ true → WritesAsMarked base low Shared layout (only stray guarded false) c d to
+  writes-stay [] _ = tt
+  writes-stay (to_mem m size ∷ rest) is =
+      let (this, more) = both (is_there m size) _ is in
+      (λ offset inside. stays m size this offset inside, writes-stay rest more)
+  writes-stay (to_gpr _ ∷ rest) is = (tt, writes-stay rest is)
+  writes-stay (to_vec _ ∷ rest) is = (tt, writes-stay rest is)
+  writes-stay (to_whole _ ∷ rest) is = (tt, writes-stay rest is)
+  writes-stay (to_mask _ ∷ rest) is = (tt, writes-stay rest is)
+  writes-stay (to_counted _ _ ∷ rest) is = (tt, writes-stay rest is)
+  writes-stay (to_spread _ ∷ rest) is = (tt, writes-stay rest is)
+
+  reads-claim-nothing : (from : List Src) → ReadsAsMarked base low Shared layout (only stray guarded false) c d from
+  reads-claim-nothing [] = tt
+  reads-claim-nothing (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is)), reads-claim-nothing rest)
+  reads-claim-nothing (gpr _ ∷ rest) = (tt, reads-claim-nothing rest)
+  reads-claim-nothing (vec _ ∷ rest) = (tt, reads-claim-nothing rest)
+  reads-claim-nothing (mask _ ∷ rest) = (tt, reads-claim-nothing rest)
+  reads-claim-nothing (literal _ ∷ rest) = (tt, reads-claim-nothing rest)
+  reads-claim-nothing (whole _ _ ∷ rest) = (tt, reads-claim-nothing rest)
+  reads-claim-nothing (counted _ _ ∷ rest) = (tt, reads-claim-nothing rest)
+  reads-claim-nothing (spread _ ∷ rest) = (tt, reads-claim-nothing rest)
+  reads-claim-nothing (address_of _ ∷ rest) = (tt, reads-claim-nothing rest)
+
+  as-inside : (inst : Inst) → stores_in is_there inst ≡ true → AsMarked base low Shared layout (only stray guarded false) c d inst
+  as-inside (Inst.Op _ op) is = (reads-claim-nothing (meaning op).reads, writes-stay (meaning op).writes is)
+  as-inside (Inst.Sync o w m r) is = (reads-claim-nothing (synced o (width w) m r).reads, writes-stay (synced o (width w) m r).writes is)
+  as-inside (Inst.Jcc _ _) _ = λ is. absurd (never is)
+  as-inside (Inst.Jmp _) _ = tt
+  as-inside (Inst.JmpTo _) _ = tt
+  as-inside (Inst.Call _) _ = tt
+  as-inside (Inst.CallTo _) _ = tt
+  as-inside Inst.Ret _ = tt
+  as-inside (Inst.LeaRip _ _) _ = tt
+  as-inside Inst.Ud2 _ = tt
+  as-inside Inst.Vzeroupper _ = tt
+  as-inside Inst.Pause _ = tt
+  as-inside (Inst.Push _) _ = tt
+  as-inside (Inst.Pop _) _ = tt
+
+-- ## Along the run
+
+-- What each register held when the function was called, and where the state is.
+abbrev pub entered : (low : ℕ) → Home → Core → ℕ → ℕ
+entered low h c r = cond (eqb r own) (low + h.at) (c.gpr r)
+
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (h : Home) (reach : List Span) (facts : Tree Facts) (spills : Tree (List Spill))
+    (counts : Tree Count) (long : ℕ) (rests : Tree Standing) (exacts : Tree Exact)
+    (within : all_inside it h reach facts spills counts long rests exacts lines ≡ true) where
+  Fine : ℕ → Node → Type 0
+  Fine name node =
+      is_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes node
+        (here_at it.main.layout h reach facts spills counts long rests exacts name) (look_up lines node.at) ≡ true
+
+  node-fine : (nodes : Tree Node) (name : ℕ) (node : Node)
+      → nodes_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes lines nodes ≡ true
+      → look_up nodes name ≡ some node
+      → Fine name node
+  unfolding Fine
+  node-fine leaf _ _ _ never = grind_qf
+  node-fine (fork key here less more) name node is found =
+      let (this, is) =
+        both (is_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes here
+          (here_at it.main.layout h reach facts spills counts long rests exacts key) (look_up lines here.at)) _ is in
+      let (left, right) = both (nodes_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes lines less) _ is in
+      by_key (eqb name key) refl (ltb name key) this (node-fine less name node left) (node-fine more name node right) found
+    where
+      by_key : (at_key : Bool) → eqb name key ≡ at_key → (below : Bool)
+          → Fine key here
+          → (look_up less name ≡ some node → Fine name node)
+          → (look_up more name ≡ some node → Fine name node)
+          → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some node
+          → Fine name node
+      by_key true e _ this _ _ found = subst (λ n. Fine n node) (sym (is-eqb name key e)) (subst (Fine key) (some-injective _ _ found) this)
+      by_key false _ true _ left _ found = left found
+      by_key false _ false _ _ right found = right found
+
+  -- What `all_inside` says of where the function begins.
+  record Begun : Type 0 where
+    fits : home_fits it.main.layout h ≡ true
+    real : real_ones reach ≡ true
+    real_long : ltb long own ≡ true
+    facts_so : gives at_first (facts_at facts it.main.entry) ≡ true
+    spills_so : gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry) ≡ true
+    exact_so : gives_exact unknown (exact_at exacts it.main.entry) ≡ true
+    count_so : begins_lost (count_at counts it.main.entry) ≡ true
+    left_so : begins_so (some long) it.main.layout.span (rest_at rests it.main.entry) ≡ true
+    nodes_so : nodes_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes lines it.main.nodes ≡ true
+
+  begun : Begun
+  begun =
+      let (a, is) = both (home_fits it.main.layout h) _ within in
+      let (b, is) = both (real_ones reach) _ is in
+      let (c, is) = both (ltb long own) _ is in
+      let (d, is) = both (gives at_first (facts_at facts it.main.entry)) _ is in
+      let (e, is) = both (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)) _ is in
+      let (f, is) = both (gives_exact unknown (exact_at exacts it.main.entry)) _ is in
+      let (g, is) = both (begins_lost (count_at counts it.main.entry)) _ is in
+      let (i, j) = both (begins_so (some long) it.main.layout.span (rest_at rests it.main.entry)) _ is in
+      record { fits = a; real = b; real_long = c; facts_so = d; spills_so = e; exact_so = f; count_so = g; left_so = i; nodes_so = j }
+
+  mod _ (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) where
+    -- There is only the first function, and nothing waits for it.
+    abbrev Alone : (nth : ℕ) → (first : ℕ → ℕ) → (low : ℕ) → List Waiting → Type 0
+    Alone nth _ _ waiting = (nth ≡ 0) × (waiting ≡ [])
+
+    first-part : (nth : ℕ) (part : Part) → nth ≡ 0 → part_at it nth ≡ some part → it.main ≡ part
+    first-part _ part zero_is is = some-injective _ _ (subst (λ n. part_at it n ≡ some part) zero_is is)
+
+    Checked : ℕ → Node → Line → Type 0
+    Checked name node line =
+        is_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes node
+          (here_at it.main.layout h reach facts spills counts long rests exacts name) (some line) ≡ true
+
+    line-fine : (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line)
+        → nth ≡ 0
+        → part_at it nth ≡ some part
+        → look_up part.nodes name ≡ some node
+        → look_up lines node.at ≡ some line
+        → Checked name node line
+    unfolding Fine Checked
+    line-fine nth part name node line zero_is is_part is_there is_line =
+        subst (λ o. is_inside it.main.layout h reach facts spills counts long rests exacts it.main.nodes node
+            (here_at it.main.layout h reach facts spills counts long rests exacts name) o ≡ true) is_line
+          (node-fine it.main.nodes name node begun.nodes_so
+            (subst (λ (p : Part). look_up p.nodes name ≡ some node) (sym (first-part nth part zero_is is_part)) is_there))
+
+    calls-none : (name : ℕ) (node : Node) (line : Line) → Checked name node line → node.calls ≡ none
+    unfolding Checked
+    calls-none name node line is = no-call node.calls (both (not (is_some node.calls)) _ is).0
+
+    pub alone : Care steady lines it base Shared permissions
+    alone = record {
+      Promise = Alone;
+      hands = λ nth part name node line _ _ _ _ _ _ _ _ _ _ _ _ _ is_part is_there is_line called _ _ _ _ _ _ _ _ _ (zero_is, _).
+        absurd (some-ne-none _ (sym called ∙ (calls-none name node line (line-fine nth part name node line zero_is is_part is_there is_line))));
+    }
+
+    mod _ (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) (low : ℕ) (first : ℕ → ℕ)
+        (code_room : base + it.main.layout.size < 2 ^ 47) (room : low + it.main.layout.span < 2 ^ 64) (small : (r : ℕ) → first r < 2 ^ 64)
+        (fits : Fitting it.main.layout h) (at_own : first own ≡ low + h.at) (off : Every (OffStack low it.main.layout.span) first reach)
+        (off_stack : (a : ℕ) → Shared a → OffStack low it.main.layout.span a) (beside : Every (λ a. ¬ Shared a) first reach) where
+      abbrev pub Meet : Position → (s t : State) → Type 1
+      Meet = Meets steady lines it certified base Shared permissions alone
+
+      abbrev its : ℕ → Here it.main.layout h reach facts spills counts long rests exacts
+      its name = here_at it.main.layout h reach facts spills counts long rests exacts name
+
+      -- What is known at each node is so, and the function's part of the stack stays where it is.
+      abbrev pub Kept : Position → State → Type 0
+      Kept at s =
+          Holds first (facts_at facts at.name) s.core
+          × (Spilled first small it.main.layout low s.core.mem (spills_at spills at.name)
+            × ((at.low ≡ low)
+              × (IsCounted first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off (count_at counts at.name) s.core
+                × (IsLeft first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off (rest_at rests at.name) s.core
+                  × So low (exact_at exacts at.name) s.core.gpr s.core.mem s.core.flags))))
+
+      not-gone : (st : Standing) (c : Core) → IsLeft first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off st c
+          → (more : Bool) → (is_gone (some long) st || more) ≡ true → more ≡ true
+      not-gone gone _ never _ _ = absurd never
+      not-gone (rest_is _) _ _ _ is = is
+
+      -- Where the runs are, as what is known there says.
+      record Stood (at : Position) (known : Known) (s : State) : Type 0 where
+        at_frame : (m : Mem) (k : ℕ) → locate it.main.layout known m ≡ frame k → address s.core.gpr m ≡ low + k
+        at_top : (k : ℕ) → value_of it.main.layout known rsp ≡ frame k → (s.core.gpr rsp ≡ low + k) × (k ≤ it.main.layout.span)
+        at_home : (r : ℕ) → is_home h (value_of it.main.layout known r) ≡ true → s.core.gpr r ≡ first own
+
+      stood : (at : Position) (s t : State) (meet : Meet at s t) → at.low ≡ low → Stood at meet.node.known s
+      unfolding alone
+      stood at s t meet stays =
+          let same_part : meet.part ≡ it.main = sym (first-part at.part meet.part meet.promised.0 meet.is_part) in
+          let alike : Alike base low meet.outer it.main.layout Shared permissions meet.node.known s.core t.core =
+            subst (λ (p : Part). Alike base low meet.outer p.layout Shared permissions meet.node.known s.core t.core) same_part
+              (subst (λ n. Alike base n meet.outer meet.part.layout Shared permissions meet.node.known s.core t.core) stays meet.alike) in
+          record {
+            at_frame = λ m k is.
+              (subst (λ v. Agrees base low meet.outer it.main.layout v (address s.core.gpr m) (address t.core.gpr m)) is
+                (locate-agrees base low meet.outer it.main.layout room Shared permissions meet.node.known s.core t.core alike m)).0;
+            at_top = λ k is.
+              let (here_top, _, inside) = subst (λ v. Agrees base low meet.outer it.main.layout v (s.core.gpr rsp) (t.core.gpr rsp)) is (alike.values rsp) in
+              (here_top, inside);
+            at_home = λ r is. by_value (value_of it.main.layout meet.node.known r) (s.core.gpr r) (t.core.gpr r) is (alike.values r);
+          }
+        where
+          by_value : (v : Value) (a b : ℕ) → is_home h v ≡ true → Agrees base low meet.outer it.main.layout v a b → a ≡ first own
+          by_value (frame k) a _ is (here, _, _) = here ∙ ap (λ n. low + n) (is-eqb k h.at is) ∙ sym at_own
+          by_value secret _ _ never _ = grind_qf
+          by_value public _ _ never _ = grind_qf
+          by_value (saved _) _ _ never _ = grind_qf
+          by_value (kept _) _ _ never _ = grind_qf
+          by_value (beyond _ _) _ _ never _ = grind_qf
+          by_value (code _) _ _ never _ = grind_qf
+          by_value home _ _ never _ = grind_qf
+          by_value (number _) _ _ never _ = grind_qf
+
+      each-so : (nodes : Tree Node) (known : Known) (k : Here it.main.layout h reach facts spills counts long rests exacts) (line : Line) (name : ℕ) (names : List ℕ)
+          → IsOneOf name names
+          → all_so it.main.layout h reach facts spills counts long rests exacts nodes known k line names ≡ true
+          → is_so_there it.main.layout h reach facts spills counts long rests exacts known k line name (look_up nodes name) ≡ true
+      each-so _ _ _ _ _ [] there _ = elim there [ ]
+      each-so nodes known k line name (_ ∷ _) is_first is =
+          (both (is_so_there it.main.layout h reach facts spills counts long rests exacts known k line name (look_up nodes name)) _ is).0
+      each-so nodes known k line name (other ∷ rest) (is_later there) is =
+          each-so nodes known k line name rest there
+            (both (is_so_there it.main.layout h reach facts spills counts long rests exacts known k line other (look_up nodes other)) _ is).1
+
+      each-of : (part : Part) → part_holds steady lines it part ≡ true → each_holds steady lines it part part.nodes ≡ true
+      each-of part holds =
+          (both (is_node part.nodes (record { pc = part.start; known = at_entry part }) (look_up part.nodes part.entry)) (each_holds steady lines it part part.nodes)
+            (both (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span) _
+              (both (are_labels part.parameters) _ holds).1).1).1
+
+      pub keeps : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → (to : Position) (s' t' : State)
+          → exec line.inst (base + line.next) s.core ≡ some s'
+          → Leads it at meet.part meet.node to
+          → Meet to s' t'
+          → Kept at s
+          → Kept to s'
+      unfolding alone Checked
+      keeps at s t meet line is_line _ s' t' ran (onto_node name _ is_one) meet' (is_known, (saved_there, (stays, (tally, (is_left, exact))))) =
+          let k = its at.name in
+          let known = meet.node.known in
+          let is = line-fine at.part meet.part at.name meet.node line meet.promised.0 meet.is_part meet.is_there is_line in
+          let is = not-gone k.st s.core is_left _ (both (not (is_some meet.node.calls)) _ is).1 in
+          let (marked, is) = both (only_memory meet.node.marks) _ is in
+          let (_, is) = both (is_some meet.node.marks.stray || not meet.node.marks.guarded) _ is in
+          let (_, is) = both (not meet.node.marks.constant) _ is in
+          let (_, well) = both (stores_in (stretches it.main.layout h reach facts spills counts long rests exacts meet.node.marks.stray k) line.inst) _ is in
+          let so =
+            subst (λ o. is_so_there it.main.layout h reach facts spills counts long rests exacts known k line name o ≡ true)
+              (subst (λ (p : Part). look_up p.nodes name ≡ some meet'.node) (sym (first-part at.part meet'.part meet.promised.0 meet'.is_part)) meet'.is_there)
+              (each-so it.main.nodes known k line name meet.node.ahead is_one well) in
+          let marks = only-that meet.node.marks marked in
+          let here =
+            followed steady lines it certified base Shared permissions alone meet.part meet.node (λ no_line. some-ne-none _ (sym is_line ∙ no_line))
+              (λ e. never (sym (ap (λ (m : Marks). m.never) marks) ∙ e))
+              (node-holds steady lines it certified base Shared permissions alone meet.part at.name meet.node
+                (each-of meet.part (part-holds steady lines it certified base Shared permissions alone at.part meet.part meet.is_part)) meet.is_there) in
+          let same_line : here.line ≡ line = some-injective _ _ (sym here.is_line ∙ is_line) in
+          let same_part : meet.part ≡ it.main = sym (first-part at.part meet.part meet.promised.0 meet.is_part) in
+          let follows : follow it.main.layout steady meet.node.marks line.inst line.next known ≡ some here.there =
+            subst (λ (p : Part). follow p.layout steady meet.node.marks line.inst line.next known ≡ some here.there) same_part
+              (subst (λ (x : Line). follow meet.part.layout steady meet.node.marks x.inst x.next known ≡ some here.there) same_line here.follows) in
+          let now = stood at s t meet stays in
+          let then = stood (record at { name = name }) s' t' meet' stays in
+          let so =
+            goes-there first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k known s.core is_known tally exact now.at_frame
+              now.at_top is_left steady meet.node.marks line base meet'.node.at here.there s' follows ran meet'.places.0 code_room _ so in
+          let (facts_so, is) =
+            both (gives (facts_then it.main.layout h reach facts spills counts long rests exacts known k line meet'.node.at meet'.node.known) (facts_at facts name)) _ so in
+          let (spills_so, is) =
+            both (gives_spills it.main.layout.span k.f.least
+              (after_spills (misses it.main.layout h reach facts spills counts long rests exacts 8 k) it.main.layout known k.f k.l line.inst) (spills_at spills name)) _ is in
+          let (exact_so, is) =
+            both (gives_exact (after_exact it.main.layout known (misses it.main.layout h reach facts spills counts long rests exacts 1 k) k.e line.inst) (exact_at exacts name)) _ is in
+          let (count_so, left_so) =
+            both (count_then it.main.layout h reach facts spills counts long rests exacts known k
+              (facts_then it.main.layout h reach facts spills counts long rests exacts known k line meet'.node.at meet'.node.known)
+              (after_exact it.main.layout known (misses it.main.layout h reach facts spills counts long rests exacts 1 k) k.e line.inst) line meet'.node.at (count_at counts name)) _ is in
+          let after_known =
+            facts-now first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k known s.core is_known tally exact now.at_frame
+              now.at_top is_left steady meet.node.marks line base meet'.node.at here.there s' follows ran meet'.places.0 meet'.node.known then.at_home saved_there in
+          (facts-give first _ (facts_at facts name) s'.core facts_so after_known,
+            (spills-give first small it.main.layout low s'.core.mem k.f.least _ (spills_at spills name) is_known.least spills_so
+                (spills-now first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k known s.core is_known tally exact now.at_frame
+                  now.at_top is_left steady meet.node.marks line base meet'.node.at here.there s' follows ran meet'.places.0 saved_there),
+              (stays,
+                (count-now first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k known s.core is_known tally exact now.at_frame
+                    now.at_top is_left steady meet.node.marks line base meet'.node.at here.there s' follows ran meet'.places.0 _ after_known (count_at counts name) count_so,
+                  (left-now first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k known s.core is_known tally exact now.at_frame
+                      now.at_top is_left steady meet.node.marks line base meet'.node.at here.there s' follows ran meet'.places.0 (rest_at rests name) left_so,
+                    exact-gives low _ (exact_at exacts name) s'.core.gpr s'.core.mem s'.core.flags exact_so
+                      (exact-then first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k known s.core is_known tally exact
+                        now.at_frame now.at_top is_left steady meet.node.marks line base meet'.node.at here.there s' follows ran meet'.places.0))))))
+      keeps at s t meet line is_line _ s' t' ran (into_call _ _ _ _ _ called _ _) meet' _ =
+          absurd (some-ne-none _
+            (sym called ∙ calls-none at.name meet.node line (line-fine at.part meet.part at.name meet.node line meet.promised.0 meet.is_part meet.is_there is_line)))
+      keeps at s t meet line is_line _ s' t' ran (back_to w rest waits _ _) meet' _ = absurd (empty (sym waits ∙ meet.promised.1))
+        where
+          empty : (w ∷ rest) ≡ [] → ⊥
+          empty never = grind_qf
+
+      pub settled : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → Kept at s
+          → (meet.node.marks.never ≢ true)
+            × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+            × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+      unfolding alone Checked
+      settled at s t meet line is_line (is_known, (_, (stays, (tally, (is_left, exact))))) =
+          let k = its at.name in
+          let is = line-fine at.part meet.part at.name meet.node line meet.promised.0 meet.is_part meet.is_there is_line in
+          let is = not-gone k.st s.core is_left _ (both (not (is_some meet.node.calls)) _ is).1 in
+          let (marked, is) = both (only_memory meet.node.marks) _ is in
+          let (guarded, is) = both (is_some meet.node.marks.stray || not meet.node.marks.guarded) _ is in
+          let (constant, is) = both (not meet.node.marks.constant) _ is in
+          let (stores, _) = both (stores_in (stretches it.main.layout h reach facts spills counts long rests exacts meet.node.marks.stray k) line.inst) _ is in
+          let now = stood at s t meet stays in
+          let marks : meet.node.marks ≡ only meet.node.marks.stray meet.node.marks.guarded false =
+            only-that meet.node.marks marked ∙ ap (λ c. only meet.node.marks.stray meet.node.marks.guarded c) (is-not _ constant) in
+          (λ e. never (sym (ap (λ (m : Marks). m.never) marks) ∙ e),
+            subst (λ m. AsMarked base at.low Shared meet.part.layout m s.core t.core line.inst) (sym marks)
+              (subst (λ (p : Part). AsMarked base at.low Shared p.layout (only meet.node.marks.stray meet.node.marks.guarded false) s.core t.core line.inst)
+                (first-part at.part meet.part meet.promised.0 meet.is_part)
+                (subst (λ l. AsMarked base l Shared it.main.layout (only meet.node.marks.stray meet.node.marks.guarded false) s.core t.core line.inst) (sym stays)
+                  (as-inside base low Shared it.main.layout meet.node.marks.stray meet.node.marks.guarded
+                    (stretches it.main.layout h reach facts spills counts long rests exacts meet.node.marks.stray k) s.core t.core
+                    (by_stray k now.at_frame now.at_top is_known tally exact meet.node.marks.stray meet.node.marks.guarded guarded) line.inst stores))),
+            subst (λ w. Spares base at.low Shared meet.part.layout w (shows s.core steady line.inst)) (sym meet.promised.1)
+              (nothing-waits base at.low Shared meet.part.layout (shows s.core steady line.inst)))
+        where
+          by_stray : (k : Here it.main.layout h reach facts spills counts long rests exacts)
+              → ((m : Mem) (p : ℕ) → locate it.main.layout meet.node.known m ≡ frame p → address s.core.gpr m ≡ low + p)
+              → ((p : ℕ) → value_of it.main.layout meet.node.known rsp ≡ frame p → (s.core.gpr rsp ≡ low + p) × (p ≤ it.main.layout.span))
+              → Holds first k.f s.core
+              → IsCounted first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k.n s.core
+              → So low k.e s.core.gpr s.core.mem s.core.flags
+              → (stray : Option Stretch) (guarded : Bool) → (is_some stray || not guarded) ≡ true → (m : Mem) (size : ℕ)
+              → stretches it.main.layout h reach facts spills counts long rests exacts stray k m size ≡ true
+              → (offset : ℕ) → offset < size
+              → StaysIn base low Shared it.main.layout stray (address s.core.gpr m + offset) × (guarded ≡ true → ¬ Shared (address s.core.gpr m + offset))
+          by_stray _ _ _ _ _ _ none guarded unguarded _ _ _ _ _ = (tt, λ is. absurd (never (sym (is-not guarded unguarded) ∙ is)))
+          by_stray k at_frame at_top is_known tally exact (some stretch) _ _ m size is offset inside =
+              either (in_reach it.main.layout h reach facts spills counts long rests exacts k m size) _ is
+                (λ is.
+                  (inl (reach-is first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k meet.node.known s.core is_known tally exact
+                    at_frame at_top m size is offset inside),
+                    λ _. among-any first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k meet.node.known s.core is_known tally
+                      exact at_frame at_top (λ a. ¬ Shared a) reach beside m size is offset inside))
+                λ is.
+                  let (here, is) = both (at_home it.main.layout h reach facts spills counts long rests exacts k m size) _ is in
+                  let (from, to) = both (leb stretch.from h.at) _ is in
+                  let from = is-leb _ _ from in
+                  let to = is-leb _ _ to in
+                  let (above, below) =
+                    home-is first small it.main.layout h reach facts spills counts long rests exacts low room fits at_own off k meet.node.known s.core is_known tally exact
+                      at_frame at_top m size here offset inside in
+                  (inr (omega, omega), λ _ there. inside_it above below (off_stack _ there))
+            where
+              inside_it : {a : ℕ} → low + h.at ≤ a → a < low + h.at + h.size → OffStack low it.main.layout.span a → ⊥
+              inside_it above below (inl before) = omega
+              inside_it above below (inr behind) = let whole = fits.whole in omega
+
+      pub all-vouched : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Kept at s → Vouched steady base Shared lines it n at s t
+      all-vouched = discharged-with steady lines it certified base Shared permissions alone Kept keeps settled
+
+-- ## Two calls
+
+-- Each register but the one that stands for the state holds what it held.
+entered-is : (low : ℕ) (h : Home) (c : Core) (r : ℕ) → r < own → entered low h c r ≡ c.gpr r
+entered-is low h c r real = by_test (eqb r own) refl
+  where
+    by_test : (test : Bool) → eqb r own ≡ test → cond test (low + h.at) (c.gpr r) ≡ c.gpr r
+    by_test true is = let same = is-eqb _ _ is in absurd omega
+    by_test false _ = refl
+
+entered-holds : (low : ℕ) (h : Home) (c : Core) → Holds (entered low h c) at_first c
+entered-holds low h c =
+    record { regs = λ r. subst (λ n. Bounded (entered low h c) (bound at_first r) (c.gpr n)) (from-zero r) (here 0 16 omega r); least = λ _. omega; test = tt }
+  where
+    from-zero : (n : ℕ) → 0 + n ≡ n
+    from-zero _ = omega
+    here : (r left : ℕ) → r + left ≤ own → (q : ℕ) → Bounded (entered low h c) (get_or (from_here r left) q anything) (c.gpr (r + q))
+    here _ zero _ _ = tt
+    here r (suc left) real zero =
+        let e : r + 0 ≡ r = omega in
+        ap c.gpr e ∙ sym (entered-is low h c r omega)
+    here r (suc left) real (suc q) =
+        let e : suc r + q ≡ r + suc q = omega in
+        subst (λ n. Bounded (entered low h c) (get_or (from_here (suc r) left) q anything) (c.gpr n)) e (here (suc r) left omega q)
+
+every-real : (P : ℕ → Type 0) (low : ℕ) (h : Home) (c : Core) (spans : List Span) → real_ones spans ≡ true → Every P c.gpr spans → Every P (entered low h c) spans
+every-real _ _ _ _ [] _ _ = tt
+every-real P low h c (s ∷ rest) is (this, more) =
+    let (start, is) = both (ltb s.register own) _ is in
+    let (count, is) = both (ltb s.count own) _ is in
+    let start = entered-is low h c s.register (is-ltb _ _ start) in
+    let count = entered-is low h c s.count (is-ltb _ _ count) in
+    (subst (λ n. (n + (s.to + s.unit * entered low h c s.count) ≤ 2 ^ 64)
+          × ((a : ℕ) → s.from ≤ a → a < s.to + s.unit * entered low h c s.count → P (n + a))) (sym start)
+        (subst (λ n. (c.gpr s.register + (s.to + s.unit * n) ≤ 2 ^ 64) × ((a : ℕ) → s.from ≤ a → a < s.to + s.unit * n → P (c.gpr s.register + a))) (sym count) this),
+      every-real P low h c rest is more)
+
+-- All that the certificate claims of the two runs is so, as the function itself sees to what is in the state.
+pub vouched-inside : (steady : Op → Bool) (lines : Code) (it : Certificate) (h : Home) (reach : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill)) (counts : Tree Count) (long : ℕ) (rests : Tree Standing) (exacts : Tree Exact)
+    → check steady lines it ≡ true
+    → all_inside it h reach facts spills counts long rests exacts lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → Every (Elsewhere base low Shared it.main.layout) s.core.gpr reach
+    → Every (λ a. ¬ Shared a) s.core.gpr reach
+    → (steps : ℕ)
+    → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+unfolding alone
+vouched-inside steady lines it h reach facts spills counts long rests exacts checked within base low Shared s t room small placed same off beside steps =
+    all-vouched steady lines it h reach facts spills counts long rests exacts within base Shared s.core.perm (certified_by steady lines it checked) low first room
+      placed.room first_small fits at_own off_first placed.off_stack beside_first steps _ s t
+      (meets-first steady lines it checked base low Shared s t
+        (alone steady lines it h reach facts spills counts long rests exacts within base Shared s.core.perm) (refl, refl) placed same)
+      kept_first
+  where
+    first : ℕ → ℕ
+    first = entered low h s.core
+    begins : Begun steady lines it h reach facts spills counts long rests exacts within
+    begins = begun steady lines it h reach facts spills counts long rests exacts within
+    fits : Fitting it.main.layout h
+    fits = fitting it.main.layout h begins.fits
+    at_own : first own ≡ low + h.at
+    at_own = refl
+    first_small : (r : ℕ) → first r < 2 ^ 64
+    first_small r = by_test (eqb r own)
+      where
+        by_test : (test : Bool) → cond test (low + h.at) (s.core.gpr r) < 2 ^ 64
+        by_test true = let a = placed.room in let b = fits.whole in omega
+        by_test false = small r
+    off_first : Every (OffStack low it.main.layout.span) first reach
+    off_first = every-real (OffStack low it.main.layout.span) low h s.core reach begins.real off
+    beside_first : Every (λ a. ¬ Shared a) first reach
+    beside_first = every-real (λ a. ¬ Shared a) low h s.core reach begins.real beside
+    long_is : s.core.gpr long ≡ first long
+    long_is = sym (entered-is low h s.core long (is-ltb _ _ begins.real_long))
+    left_first : (st : Standing) → begins_so (some long) it.main.layout.span st ≡ true
+        → IsLeft first first_small it.main.layout h reach facts spills counts long rests exacts low placed.room fits at_own off_first st s.core
+    left_first (rest_is st) is = rest-first (first long) (first_small long) it.main.layout low long st s.core long_is is
+    left_first gone never = grind_qf
+    nothing_counted : Counted (rule_of h) first h.top 0 0 (λ _. unclear) true none true true none s.core
+    nothing_counted = record {
+      below = fits.some_room;
+      whole = none-left h.step;
+      enough = tt;
+      there = λ never. grind_qf;
+      parts_are = λ _. tt;
+      zero_is = λ _. refl;
+      test_is = tt;
+      round_is = λ _. refl;
+      low_is = tt;
+    }
+    kept_first : Kept steady lines it h reach facts spills counts long rests exacts within base Shared s.core.perm (certified_by steady lines it checked) low first room
+        placed.room first_small fits at_own off_first placed.off_stack beside_first (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s
+    kept_first =
+        (facts-give first at_first (facts_at facts it.main.entry) s.core begins.facts_so (entered-holds low h s.core),
+          (spills-give first first_small it.main.layout low s.core.mem [] [] (spills_at spills it.main.entry) (λ _. omega) begins.spills_so tt,
+            (refl,
+              ((0, count-gives (rule_of h) first h.top at_first first 0 0 _ _ _ _ _ _ (count_at counts it.main.entry) s.core (entered-holds low h s.core) begins.count_so nothing_counted),
+                (left_first (rest_at rests it.main.entry) begins.left_so,
+                  exact-gives low unknown (exact_at exacts it.main.entry) s.core.gpr s.core.mem s.core.flags begins.exact_so nothing_exact)))))
+      where
+        nothing_exact : So low unknown s.core.gpr s.core.mem s.core.flags
+        nothing_exact = record { regs = λ _. tt; bytes = tt; flags = tt }
+
+-- Whatever the secrets are, two calls look the same to a watcher, if the function's stores through a pointer are in the state that it
+-- keeps in its own part of the stack, or in bytes that the caller says
+-- are off that part of the stack and not public. Of what is in the state nothing is asked.
+pub same-inside : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (h : Home) (reach : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill)) (counts : Tree Count) (long : ℕ) (rests : Tree Standing) (exacts : Tree Exact)
+    → Careful steady
+    → check steady lines it ≡ true
+    → flags_settled labels lines it ≡ true
+    → are_inside it.main.layout lines ≡ true
+    → all_inside it h reach facts spills counts long rests exacts lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → Every (Elsewhere base low Shared it.main.layout) s.core.gpr reach
+    → Every (λ a. ¬ Shared a) s.core.gpr reach
+    → (steps : ℕ)
+    → watched steady lines base steps s ≡ watched steady lines base steps t
+same-inside steady lines it labels h reach facts spills counts long rests exacts careful checked settled inside within base low Shared s t room small placed same off
+      beside steps =
+    same-to-a-watcher steady lines it labels careful checked settled inside base low Shared s t room placed same steps
+      (vouched-inside steady lines it h reach facts spills counts long rests exacts checked within base low Shared s t room small placed same off beside steps)

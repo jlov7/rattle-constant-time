@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, and how SHA-3 takes in a message.**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, and SHA3-256 of a whole message.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -38,13 +38,23 @@ For each of the two, AnTT, Rattle's proof checker, accepts this theorem:
 
 Two conditions matter to a caller. The 32 bytes of the result must not land on the function's own working memory (its part of the stack), and the program must be loaded where ordinary programs are (below address 2^47). The rest are in [docs/PROOF.md](docs/PROOF.md#what-it-assumes).
 
-### Taking a message into SHA-3
+### SHA3-256 of a whole message
 
 SHA-3 is a hash function: it turns a message of any length into a short fingerprint. It works the message into 200 bytes of memory, called the state, scrambling it whenever enough has gone in, and then copies the fingerprint out of there. If the message is secret, so is the state.
 
 The code is from Mike Kelly's [rattle-sha3](https://github.com/mikekelly/rattle-sha3), which is ported from Microsoft's SymCrypt. Its own proofs say that it computes SHA-3 correctly, and its README says that it makes no claim about constant time.
 
-The main result here is about `append`, the function that a program calls to give SHA-3 a message, or the next piece of one, **of any length**. The other four are steps inside the library. Three of them do part of what `append` does:
+The function `sha3_256` does the whole job in one call: it sets up the state, takes the message in, pads it, and writes out the 32 bytes of the fingerprint. With all that it calls, that is 6 functions, 3,773 bytes of compiled code. The theorem is:
+
+> Call the function twice, from the same place, with the same pointers and the same length, but with **different messages**. The observer **sees exactly the same both times**, for a message of any length.
+
+So what the observer sees may depend on how long the message is and on where things are in memory, but not on what the message says. The conditions are like those for X25519. The 32 bytes of the result must not land on the function's own part of the stack, and must not be somewhere that is taken to hold public data, as the result depends on the message. The program must be loaded where ordinary programs are. The [proof guide](docs/PROOF.md#a-whole-hash) has the exact list.
+
+What makes this harder than X25519 is that SHA-3 decides where to store the next piece of the message from a number that it keeps in memory, just behind the secret state. If that number were wrong, a piece of the message could land on something public. Here nobody has to promise that it is right: the function sets it itself, and the proof follows it from there to the end.
+
+### The steps of SHA-3 on their own
+
+A program can also feed SHA-3 a message in pieces. Then the state belongs to the caller, and the proof needs a promise from the caller about it. That is covered for `append`, the function that takes a message in, or the next piece of one, **of any length**. Four steps inside the library are covered on their own too. Three of them do part of what `append` does:
 
 - `append_lanes` puts eight-byte words of the message into the state, as many as it is asked for.
 - `append_bytes` puts in any number of bytes that there is still room for.
@@ -53,7 +63,7 @@ The main result here is about `append`, the function that a program calls to giv
 
 Only part of the state is used at a time. When that part is full, or has all been given out, the state is scrambled and the work goes on. With the function that scrambles, the five are 2,854 bytes of compiled code.
 
-What is new compared with X25519 is that the code decides what to do next from a value that it reads from memory. A record of how far it has got is kept outside the secret bytes (except for `append_byte`, right beside them). Depending on it, the code takes one path or another, or stores in one place or another. The proof has to be told that this record is public, and to show that no secret is ever written there.
+Each of these decides what to do next from a value that it reads from memory. A record of how far it has got is kept outside the secret bytes (except for `append_byte`, right beside them). Depending on it, the code takes one path or another, or stores in one place or another. The proof has to be told that this record is public, and to show that no secret is ever written there.
 
 For taking a message in, that is the hard part, because the record also says **where the next piece goes**. If it said too much, a piece of a secret message would land on whatever comes after the state, such as the record itself. So the proof needs a rule from the caller, about the record as it is when the function is called:
 
@@ -70,11 +80,11 @@ A long message goes in piece by piece, with one call to `append` after another. 
 
 > Call the function twice, from the same place, with the same pointers, the same length and the same record of how far it has got, but with **different states**, and for the four that take a message in with **different messages** too. The observer **sees exactly the same both times**, for any length that the rule above allows. For `append`, that is any length at all.
 
-The program must again be loaded where ordinary programs are. If the message overlaps the record, those bytes have to be the same in both calls. The state must not overlap the record, and nor must the buffer that `extract_lanes` writes to. All of these must fit in memory and be off the function's part of the stack. For taking a message in, the rule above must hold. And the record must not depend on a secret. The [proof guide](docs/PROOF.md#ranges-the-functions-of-sha-3) has the exact list.
+The program must again be loaded where ordinary programs are. If the message overlaps the record, those bytes have to be the same in both calls. The state must not overlap the record, and nor must the buffer that `extract_lanes` writes to. All of these must fit in memory and be off the function's part of the stack. For taking a message in, the rule above must hold. And the record must not depend on a secret. The [proof guide](docs/PROOF.md#ranges-the-steps-of-sha-3) has the exact list.
 
 rattle-sha3's own proofs already ask callers for these rules, or for more, with one exception. After a result has been read out, a state may say that it is exactly full. `append` starts again from nothing then, but my theorem doesn't cover that call.
 
-### What both are about
+### What all of these are about
 
 Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorems are about the simple one. So is the result about what holds after a call to `append`. For the detailed one, what is proved is that both calls go through the same instruction addresses, for as long as the simple one says what happens.
 
@@ -89,7 +99,7 @@ Setup downloads Rattle's repository and compiles its proof checker, inside this 
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
-scripts/verify.py    # runs the checks shown below, in a few minutes
+scripts/verify.py    # runs the checks shown below, in about ten minutes
 ```
 
 ```
@@ -122,6 +132,10 @@ ok      proved: after a call that takes a message in, another can follow
 ok              with no axioms, no gaps and nothing assumed
 ok      proved: runs of taking in a whole message, and why each part of its condition is needed
 ok              with no axioms, no gaps and nothing assumed
+ok      proved: SHA3-256 of a whole message is constant-time
+ok              with no axioms, no gaps and nothing assumed
+ok      proved: any two messages of one length meet its conditions, and runs of it that return
+ok              with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
 ok      key agreement: refused if it writes 31 bytes, not 32
@@ -153,7 +167,12 @@ ok      SHA-3 input, whole message: refused if the code has another first byte
 ok      SHA-3 input, whole message: refused if the state may hold 208 bytes, not 200
 ok      SHA-3 input, whole message: refused if the block size may be any number up to 200
 ok      SHA-3 input, whole message: refused if the length may differ too
-All as claimed, in 443 seconds.
+ok      SHA3-256: a copy of the certificate is accepted
+ok      SHA3-256: refused if the code has another first byte
+ok      SHA3-256: refused if it writes 31 bytes, not 32
+ok      SHA3-256: refused if it makes a state with blocks of 144 bytes, not 136
+ok      SHA3-256: refused if the length may differ too
+All as claimed, in 752 seconds.
 ```
 
 "Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each "refused" is a certificate with one thing made false.
@@ -167,14 +186,14 @@ node search/find.mjs program my::function my.antt    # looks for a certificate
 scripts/verify.py program my.antt                    # checks it, and says what it claims
 ```
 
-It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. The certificates for SHA-3 came from a newer version that isn't ready to share yet, and this one can't find them. For taking a message in, I also had to say by hand what the rule is. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
+It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. The certificates for SHA-3 came from a newer version that isn't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, and for `sha3_256` where on the stack the state is. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these seven functions are covered here, not SHA-3 as a whole.** Setting up a state, the padding at the end of a message, and `extract`, which gives the result out, aren't covered. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+- **Only these eight functions are covered.** Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes, SHAKE, and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own builds of the two libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -194,7 +213,8 @@ A **certificate** lists, for every instruction, what two calls with different se
 | --- | --- |
 | [`proof/src/X25519.antt`](proof/src/X25519.antt) | the certificate for key agreement, and at the end the theorem about it (generated, 22,000 lines) |
 | [`proof/src/PublicKey.antt`](proof/src/PublicKey.antt) | the same for making a public key |
-| [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for SHA-3 |
+| [`Hash.antt`](proof/src/Hash.antt) | the same for SHA3-256 of a whole message (23,800 lines) |
+| [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for the steps of SHA-3 |
 | [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
 | [`x25519/library.elf`](x25519/library.elf), [`sha3/library.elf`](sha3/library.elf) | the compiled libraries |

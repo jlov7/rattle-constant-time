@@ -52,11 +52,11 @@ from_frame _ _ = anything
 
 -- ## What a line leaves
 
--- `elsewhere` says that a store is off the function's part of the stack.
-mod _ (elsewhere : Mem → (size : ℕ) → Bool) (layout : Layout) (known : Known) where
+-- `elsewhere` says that a store misses the eight bytes at that place in the function's part of the stack.
+mod _ (elsewhere : Mem → (size place : ℕ) → Bool) (layout : Layout) (known : Known) where
   abbrev pub clear_at : (place : ℕ) → (stored_at : Value) → Mem → (size : ℕ) → Bool
   clear_at place (frame k) _ size = leb (k + size) place || leb (place + 8) k
-  clear_at _ _ m size = elsewhere m size
+  clear_at place _ m size = elsewhere m size place
 
   abbrev pub clear_of : (place : ℕ) → List Dst → Bool
   clear_of _ [] = true
@@ -199,11 +199,11 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
         by_key true is _ = subst (λ n. Bounded first s.what (load_bytes m 8 (low + n))) (same-key s.place k is) this
         by_key false _ later = later
 
-    mod _ (elsewhere : Mem → ℕ → Bool) (steady : Op → Bool) (marks : Marks) (known : Known) (c : Core) (room : low + layout.span ≤ 2 ^ 64)
+    mod _ (elsewhere : Mem → ℕ → ℕ → Bool) (steady : Op → Bool) (marks : Marks) (known : Known) (c : Core) (room : low + layout.span ≤ 2 ^ 64)
         (at_frame : (m : Mem) (k : ℕ) → locate layout known m ≡ frame k → address c.gpr m ≡ low + k)
         (top : (k : ℕ) → value_of layout known rsp ≡ frame k → (c.gpr rsp ≡ low + k) × (k ≤ layout.span))
-        (is_elsewhere : (m : Mem) (size : ℕ) → elsewhere m size ≡ true → (offset : ℕ) → offset < size
-          → (address c.gpr m + offset < low) ⊎ (low + layout.span ≤ address c.gpr m + offset)) where
+        (is_elsewhere : (m : Mem) (size place : ℕ) → place + 8 ≤ layout.span → elsewhere m size place ≡ true → (offset : ℕ) → offset < size
+          → (address c.gpr m + offset < low + place) ⊎ (low + place + 8 ≤ address c.gpr m + offset)) where
       mod _ (place offset : ℕ) (inside : offset < 8) (fits : place + 8 ≤ layout.span) where
         abbrev here : ℕ
         here = low + place + offset
@@ -212,7 +212,7 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
             → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
         store-clear m size is = by_value (locate layout known m) refl is
           where
-            apart : elsewhere m size ≡ true → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
+            apart : elsewhere m size place ≡ true → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
             apart off = by_below (leb (address c.gpr m) here) refl (leb (address c.gpr m + size) here) refl
               where
                 by_below : (below : Bool) → leb (address c.gpr m) here ≡ below → (past : Bool) → leb (address c.gpr m + size) here ≡ past
@@ -223,9 +223,9 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
                     let from = is-leb _ _ from in
                     let to = not-leb _ _ to in
                     let e : address c.gpr m + (here - address c.gpr m) ≡ here = omega in
-                    absurd (by_side (subst (λ n. (n < low) ⊎ (low + layout.span ≤ n)) e (is_elsewhere m size off (here - address c.gpr m) omega)))
+                    absurd (by_side (subst (λ n. (n < low + place) ⊎ (low + place + 8 ≤ n)) e (is_elsewhere m size place fits off (here - address c.gpr m) omega)))
                   where
-                    by_side : (here < low) ⊎ (low + layout.span ≤ here) → ⊥
+                    by_side : (here < low + place) ⊎ (low + place + 8 ≤ here) → ⊥
                     by_side (inl before) = omega
                     by_side (inr behind) = omega
             by_value : (v : Value) → locate layout known m ≡ v → clear_at elsewhere layout known place v m size ≡ true
