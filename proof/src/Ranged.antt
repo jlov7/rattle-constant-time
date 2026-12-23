@@ -1,0 +1,747 @@
+-- Loads and stores at a place that is worked out as the code runs, such as `p[i]`, in a function whose certificate has no
+-- calls of its own: what it calls is followed as if it stood there.
+--
+-- A caller can say which bytes of a buffer are public, if it says so of as many as the length that it passes. That such a load
+-- stays among those bytes is shown from what is known of the registers there (Bounds): one holds the buffer's address, as it was
+-- passed, and the other is at least so far below the length. Nothing is claimed of a load or a store that isn't shown so.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Bounds use
+    Bound, Bounded, Facts, Holds, Test, Tested, against, anything, at_least, bound, compared, exactly, no_facts, parameter, short,
+    under, untested
+from Timing.Checker use
+    Certificate, Node, Part, are_labels, at_entry, check, each_holds, is_node, others_hold, part_at, part_holds
+from Timing.Discharge use discharged-with
+from Timing.Known use Layout, Marks, Stretch, follow, frame, locate, value_of
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.Relation use Agrees, Alike, both, locate-agrees
+from Timing.Sound use
+    Care, IsOneOf, Leads, Meets, back_to, certified_by, followed, into_call, is_first, is_later, meets-first, node-holds, onto_node, part-holds
+from Timing.Spilled use Spill, Spilled, after_facts, after_spills, facts-hold, held-holds, held_at, spills-hold
+from Timing.Statement use
+    AsMarked, Comparable, Elsewhere, Placed, Position, ReadsAsMarked, Spares, StaysIn, Vouched, Waiting, WritesAsMarked
+from Timing.Together use Careful, are_inside, same-to-a-watcher
+from Timing.Unmarked use nothing-waits
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up, shows, watched
+from Rattle.machine.specs.Sizes use factor, width
+from Rattle.machine.types use Scale
+from Rattle.x64.specs.Exec use exec, synced
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use is_some
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec,
+    to_whole, vec, whole
+from RattleLemmas.Memory use Permission
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What a caller says
+
+-- Some bytes from what a register held when the function was called: from `from` up to `to`, and then `unit` more for each one that
+-- register `count` held.
+pub record Span : Type 0 where
+  pub register : ℕ
+  pub from : ℕ
+  pub to : ℕ
+  pub unit : ℕ
+  pub count : ℕ
+
+abbrev pub ends : (first : ℕ → ℕ) → Span → ℕ
+ends first s = s.to + s.unit * first s.count
+
+-- This is so of all those bytes, and none of them is past the end of memory.
+abbrev pub Every : (P : ℕ → Type 0) (first : ℕ → ℕ) → List Span → Type 0
+Every _ _ [] = Unit {0}
+Every P first (s ∷ rest) =
+    ((first s.register + ends first s ≤ 2 ^ 64) × ((a : ℕ) → s.from ≤ a → a < ends first s → P (first s.register + a))) × Every P first rest
+
+-- ## The check
+
+-- Nothing is claimed of the line but where it stores, and that what it loads is public.
+abbrev only_memory : Marks → Bool
+only_memory marks = not marks.released && (not marks.never && not (is_some marks.jumps))
+
+abbrev only : Option Stretch → (guarded constant : Bool) → Marks
+only stray guarded constant = record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none }
+
+only-that : (marks : Marks) → only_memory marks ≡ true → marks ≡ only marks.stray marks.guarded marks.constant
+only-that marks is = by_parts marks.released marks.never marks.jumps is
+  where
+    by_parts : (released no_run : Bool) (jumps : Option (List ℕ))
+        → (not released && (not no_run && not (is_some jumps))) ≡ true
+        → record { stray = marks.stray; guarded = marks.guarded; constant = marks.constant; released = released; never = no_run; jumps = jumps }
+          ≡ only marks.stray marks.guarded marks.constant
+    by_parts false false none _ = refl
+    by_parts true _ _ never = grind_qf
+    by_parts false true _ never = grind_qf
+    by_parts false false (some _) never = grind_qf
+
+then-so : (a b : Bool) → a ≡ true → (not a || b) ≡ true → b ≡ true
+then-so true _ _ is = is
+then-so false _ never _ = grind_qf
+
+-- What follows from one bound, where `least` is what each register held at least.
+abbrev pub gives_bound : (least : List ℕ) → (have want : Bound) → Bool
+gives_bound _ _ anything = true
+gives_bound _ (parameter e) (parameter e') = eqb e e'
+gives_bound _ (parameter e) (under e' c) = eqb e e' && eqb c 0
+gives_bound _ (short e c) (short e' c') = eqb e e' && eqb c c'
+gives_bound _ (short e c) (under e' c') = eqb e e' && leb c' c
+gives_bound _ (under e c) (under e' c') = eqb e e' && leb c' c
+gives_bound _ (exactly n) (exactly m) = eqb n m
+gives_bound least (exactly n) (under e c) = leb (n + c) (get_or least e 0)
+gives_bound _ _ _ = false
+
+abbrev pub gives_regs : (have : Facts) → (r : ℕ) → (want : List Bound) → Bool
+gives_regs _ _ [] = true
+gives_regs have r (b ∷ rest) = gives_bound have.least (bound have r) b && gives_regs have (suc r) rest
+
+abbrev pub gives_least : (have : Facts) → (e : ℕ) → (want : List ℕ) → Bool
+gives_least _ _ [] = true
+gives_least have e (n ∷ rest) = leb n (at_least have e) && gives_least have (suc e) rest
+
+abbrev pub gives_test : (have want : Test) → Bool
+gives_test _ untested = true
+gives_test (compared r x) (compared r' x') = eqb r r' && eqb x x'
+gives_test (against r n) (against r' n') = eqb r r' && eqb n n'
+gives_test _ _ = false
+
+abbrev pub gives : (have want : Facts) → Bool
+gives have want = gives_regs have 0 want.regs && (gives_least have 0 want.least && gives_test have.test want.test)
+
+-- Of what is saved in the function's part of the stack, which has that many bytes.
+abbrev pub gives_spills : (span : ℕ) → (least : List ℕ) → (have want : List Spill) → Bool
+gives_spills _ _ _ [] = true
+gives_spills span least have (s ∷ rest) =
+    leb (s.place + 8) span && (gives_bound least (held_at have s.place) s.what && gives_spills span least have rest)
+
+-- Whether an access of that size is among those bytes. The pointer has to be the parameter itself, and an index at least so far
+-- below the parameter that counts them.
+abbrev pub at_pointer : Facts → (z size : ℕ) → Span → Bound → Bool
+at_pointer f z size s (parameter p) = eqb s.register p && (leb s.from z && leb (z + size) (s.to + s.unit * at_least f s.count))
+at_pointer _ _ _ _ _ = false
+
+abbrev pub at_index : (scale z size : ℕ) → Span → (base index : Bound) → Bool
+at_index scale z size s (parameter p) (under e c) =
+    eqb s.register p && (leb s.from z && (leb (z + size) (s.to + s.unit * c) && (eqb s.unit scale && eqb s.count e)))
+at_index _ _ _ _ _ _ = false
+
+abbrev pub is_in : Facts → Mem → (size : ℕ) → Span → Bool
+is_in f (Mem.Base b (pos z)) size s = at_pointer f z size s (bound f b.n)
+is_in f (Mem.Indexed b i scale (pos z)) size s = at_index (factor scale) z size s (bound f b.n) (bound f i.n)
+is_in _ _ _ _ = false
+
+abbrev pub in_one : List Span → Facts → Mem → (size : ℕ) → Bool
+in_one [] _ _ _ = false
+in_one (s ∷ rest) f m size = is_in f m size s || in_one rest f m size
+
+abbrev pub all_stored : List Span → Facts → List Dst → Bool
+all_stored _ _ [] = true
+all_stored spans f (to_mem m size ∷ rest) = in_one spans f m size && all_stored spans f rest
+all_stored spans f (_ ∷ rest) = all_stored spans f rest
+
+abbrev pub all_loaded : List Span → Facts → List Src → Bool
+all_loaded _ _ [] = true
+all_loaded spans f (mem m size ∷ rest) = in_one spans f m size && all_loaded spans f rest
+all_loaded spans f (_ ∷ rest) = all_loaded spans f rest
+
+abbrev pub stores_in : List Span → Facts → Inst → Bool
+stores_in spans f (Inst.Op _ op) = all_stored spans f (meaning op).writes
+stores_in spans f (Inst.Sync o w m r) = all_stored spans f (synced o (width w) m r).writes
+stores_in _ _ _ = true
+
+abbrev pub loads_in : List Span → Facts → Inst → Bool
+loads_in spans f (Inst.Op _ op) = all_loaded spans f (meaning op).reads
+loads_in spans f (Inst.Sync o w m r) = all_loaded spans f (synced o (width w) m r).reads
+loads_in _ _ _ = true
+
+-- What is known at a node. Nothing is, where the certificate says nothing.
+abbrev pub or_no_facts : Option Facts → Facts
+or_no_facts none = no_facts
+or_no_facts (some f) = f
+
+abbrev pub facts_at : Tree Facts → ℕ → Facts
+facts_at facts name = or_no_facts (look_up facts name)
+
+abbrev pub or_no_spills : Option (List Spill) → List Spill
+or_no_spills none = []
+or_no_spills (some l) = l
+
+abbrev pub spills_at : Tree (List Spill) → ℕ → List Spill
+spills_at spills name = or_no_spills (look_up spills name)
+
+mod _ (layout : Layout) (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill)) where
+  -- What is said at each node that the line leads to is so there.
+  abbrev pub is_so_at : Node → Facts → List Spill → Line → (name : ℕ) → Option Node → Bool
+  is_so_at _ _ _ _ _ none = true
+  is_so_at node f l line name (some to) =
+      gives (after_facts (in_one reach f) layout node.known f l line.inst line.next to.at) (facts_at facts name)
+      && gives_spills layout.span f.least (after_spills (in_one reach f) layout node.known f l line.inst) (spills_at spills name)
+
+  abbrev pub leads_well : Tree Node → Node → Facts → List Spill → Line → (ahead : List ℕ) → Bool
+  leads_well _ _ _ _ _ [] = true
+  leads_well nodes node f l line (name ∷ rest) = is_so_at node f l line name (look_up nodes name) && leads_well nodes node f l line rest
+
+  abbrev pub is_ranged : Tree Node → Node → Facts → List Spill → Option Line → Bool
+  is_ranged _ _ _ _ none = true
+  is_ranged nodes node f l (some line) =
+      only_memory node.marks
+      && ((not (is_some node.marks.stray) || stores_in reach f line.inst)
+        && ((not node.marks.constant || loads_in told f line.inst)
+          && ((not node.marks.guarded || stores_in apart f line.inst)
+            && (not (is_some node.calls) && leads_well nodes node f l line node.ahead))))
+
+  abbrev pub nodes_ranged : Tree Node → Code → Tree Node → Bool
+  nodes_ranged _ _ leaf = true
+  nodes_ranged all lines (fork name node less more) =
+      is_ranged all node (facts_at facts name) (spills_at spills name) (look_up lines node.at) && (nodes_ranged all lines less && nodes_ranged all lines more)
+
+-- When a function is called, each register holds what it holds.
+abbrev pub from_here : (r left : ℕ) → List Bound
+from_here _ zero = []
+from_here r (suc left) = parameter r ∷ from_here (suc r) left
+
+abbrev pub at_first : Facts
+at_first = record { regs = from_here 0 16; least = []; test = untested }
+
+abbrev pub all_ranged : (it : Certificate) (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill)) → Code → Bool
+all_ranged it reach told apart facts spills lines =
+    gives at_first (facts_at facts it.main.entry)
+    && (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)
+      && nodes_ranged it.main.layout reach told apart facts spills it.main.nodes lines it.main.nodes)
+
+-- ## What follows from what
+
+same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same-key _ _ is = grind_qf
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+from-zero : (n : ℕ) → 0 + n ≡ n
+from-zero _ = omega
+
+mod _ (first : ℕ → ℕ) where
+  bound-gives : (least : List ℕ) (have want : Bound) (a : ℕ)
+      → ((e : ℕ) → get_or least e 0 ≤ first e)
+      → gives_bound least have want ≡ true
+      → Bounded first have a
+      → Bounded first want a
+  bound-gives _ _ anything _ _ _ _ = tt
+  bound-gives _ (parameter e) (parameter e') a _ is so = so ∙ ap first (same-key e e' is)
+  bound-gives _ (parameter e) (under e' c) a _ is so =
+      let (one, two) = both (eqb e e') _ is in
+      let one : first e ≡ first e' = ap first (same-key e e' one) in
+      let two = same-key c 0 two in omega
+  bound-gives _ (short e c) (short e' c') a _ is so =
+      let (one, two) = both (eqb e e') _ is in
+      let one : first e ≡ first e' = ap first (same-key e e' one) in
+      let two = same-key c c' two in omega
+  bound-gives _ (short e c) (under e' c') a _ is so =
+      let (one, two) = both (eqb e e') _ is in
+      let one : first e ≡ first e' = ap first (same-key e e' one) in
+      let two = is-leb c' c two in omega
+  bound-gives _ (under e c) (under e' c') a _ is so =
+      let (one, two) = both (eqb e e') _ is in
+      let one : first e ≡ first e' = ap first (same-key e e' one) in
+      let two = is-leb c' c two in omega
+  bound-gives _ (exactly n) (exactly m) a _ is (so, fits) = let same = same-key n m is in (so ∙ same, omega)
+  bound-gives least (exactly n) (under e c) a at_least is (so, _) = let one = is-leb (n + c) _ is in let two = at_least e in omega
+  bound-gives _ anything (parameter _) _ _ never _ = grind_qf
+  bound-gives _ anything (short _ _) _ _ never _ = grind_qf
+  bound-gives _ anything (under _ _) _ _ never _ = grind_qf
+  bound-gives _ anything (exactly _) _ _ never _ = grind_qf
+  bound-gives _ (parameter _) (short _ _) _ _ never _ = grind_qf
+  bound-gives _ (parameter _) (exactly _) _ _ never _ = grind_qf
+  bound-gives _ (short _ _) (parameter _) _ _ never _ = grind_qf
+  bound-gives _ (short _ _) (exactly _) _ _ never _ = grind_qf
+  bound-gives _ (under _ _) (parameter _) _ _ never _ = grind_qf
+  bound-gives _ (under _ _) (short _ _) _ _ never _ = grind_qf
+  bound-gives _ (under _ _) (exactly _) _ _ never _ = grind_qf
+  bound-gives _ (exactly _) (parameter _) _ _ never _ = grind_qf
+  bound-gives _ (exactly _) (short _ _) _ _ never _ = grind_qf
+
+  facts-give : (have want : Facts) (c : Core) → gives have want ≡ true → Holds first have c → Holds first want c
+  facts-give have want c is so =
+      let (regs, is) = both (gives_regs have 0 want.regs) _ is in
+      let (least, test) = both (gives_least have 0 want.least) _ is in
+      record {
+        regs = λ r. subst (λ n. Bounded first (bound want r) (c.gpr n)) (from-zero r) (each-reg 0 want.regs regs r);
+        least = λ e. subst (λ n. at_least want e ≤ first n) (from-zero e) (each-least 0 want.least least e);
+        test = by_test have.test want.test test so.test;
+      }
+    where
+      each-reg : (r : ℕ) (want : List Bound) → gives_regs have r want ≡ true → (q : ℕ) → Bounded first (get_or want q anything) (c.gpr (r + q))
+      each-reg _ [] _ _ = tt
+      each-reg r (b ∷ rest) is zero =
+          let e : r ≡ r + 0 = omega in
+          subst (λ n. Bounded first b (c.gpr n)) e
+            (bound-gives have.least (bound have r) b (c.gpr r) so.least (both (gives_bound have.least (bound have r) b) _ is).0 (so.regs r))
+      each-reg r (b ∷ rest) is (suc q) =
+          let e : suc r + q ≡ r + suc q = omega in
+          subst (λ n. Bounded first (get_or rest q anything) (c.gpr n)) e
+            (each-reg (suc r) rest (both (gives_bound have.least (bound have r) b) _ is).1 q)
+      each-least : (e : ℕ) (want : List ℕ) → gives_least have e want ≡ true → (q : ℕ) → get_or want q 0 ≤ first (e + q)
+      each-least _ [] _ _ = omega
+      each-least e (n ∷ rest) is zero =
+          let one = is-leb n _ (both (leb n (at_least have e)) _ is).0 in
+          let two = so.least e in
+          let e' : e ≡ e + 0 = omega in
+          subst (λ m. n ≤ first m) e' omega
+      each-least e (n ∷ rest) is (suc q) =
+          let e' : suc e + q ≡ e + suc q = omega in
+          subst (λ m. get_or rest q 0 ≤ first m) e' (each-least (suc e) rest (both (leb n (at_least have e)) _ is).1 q)
+      by_test : (have want : Test) → gives_test have want ≡ true → Tested first have c → Tested first want c
+      by_test _ untested _ _ = tt
+      by_test (compared r x) (compared r' x') is so =
+          let (one, two) = both (eqb r r') _ is in
+          subst (λ q. Tested first (compared q x') c) (same-key r r' one)
+            (subst (λ q. Tested first (compared r q) c) (same-key x x' two) so)
+      by_test (against r n) (against r' n') is so =
+          let (one, two) = both (eqb r r') _ is in
+          subst (λ q. Tested first (against q n') c) (same-key r r' one)
+            (subst (λ q. Tested first (against r q) c) (same-key n n' two) so)
+      by_test untested (compared _ _) never _ = grind_qf
+      by_test untested (against _ _) never _ = grind_qf
+      by_test (compared _ _) (against _ _) never _ = grind_qf
+      by_test (against _ _) (compared _ _) never _ = grind_qf
+
+  -- What each register held at least is the same all along, so what is known of it before the line will do.
+  spills-give : (small : (e : ℕ) → first e < 2 ^ 64) (layout : Layout) (low : ℕ) (m : ℕ → ℕ) (least : List ℕ) (have want : List Spill)
+      → ((e : ℕ) → get_or least e 0 ≤ first e)
+      → gives_spills layout.span least have want ≡ true
+      → Spilled first small layout low m have
+      → Spilled first small layout low m want
+  spills-give _ _ _ _ _ _ [] _ _ _ = tt
+  spills-give small layout low m least have (s ∷ rest) at_least is so =
+      let (fits, is) = both (leb (s.place + 8) layout.span) _ is in
+      let (this, more) = both (gives_bound least (held_at have s.place) s.what) _ is in
+      ((is-leb _ _ fits,
+          bound-gives least (held_at have s.place) s.what _ at_least this (held-holds first small layout low m have s.place so)),
+        spills-give small layout low m least have rest at_least more so)
+
+  scaled : (scale : Scale) (i c n u : ℕ) → u ≡ factor scale → i + c ≤ n → i * factor scale + u * c ≤ u * n
+  scaled Scale.X1 i c n u e is = subst (λ u. i * 1 + u * c ≤ u * n) (sym e) omega
+  scaled Scale.X2 i c n u e is = subst (λ u. i * 2 + u * c ≤ u * n) (sym e) omega
+  scaled Scale.X4 i c n u e is = subst (λ u. i * 4 + u * c ≤ u * n) (sym e) omega
+  scaled Scale.X8 i c n u e is = subst (λ u. i * 8 + u * c ≤ u * n) (sym e) omega
+
+  more-of : (u a b : ℕ) → a ≤ b → u * a ≤ u * b
+  more-of zero _ _ _ = omega
+  more-of (suc u) a b is = let one = more-of u a b is in omega
+
+  -- ## An access that is among the bytes of a span
+
+  among : (P : ℕ → Type 0) (spans : List Span) (f : Facts) (c : Core) (m : Mem) (size : ℕ)
+      → Every P first spans
+      → Holds first f c
+      → in_one spans f m size ≡ true
+      → (offset : ℕ) → offset < size
+      → P (address c.gpr m + offset)
+  among _ [] _ _ _ _ _ _ never _ _ = grind_qf
+  among P (s ∷ rest) f c m size ((fits, all), others) so is offset inside =
+      by_first (is_in f m size s) refl is λ is. among P rest f c m size others so is offset inside
+    where
+      -- So far above the pointer.
+      at_place : (a : ℕ) → address c.gpr m ≡ (first s.register + a) % 2 ^ 64 → s.from ≤ a → a + size ≤ ends first s → P (address c.gpr m + offset)
+      at_place a here above below =
+          subst P (let less : first s.register + a < 2 ^ 64 = omega in omega) (all (a + offset) omega omega)
+      by_first : (here : Bool) → is_in f m size s ≡ here → (here || in_one rest f m size) ≡ true
+          → (in_one rest f m size ≡ true → P (address c.gpr m + offset))
+          → P (address c.gpr m + offset)
+      by_first false _ is later = later is
+      by_first true here _ _ = by_place m refl here
+        where
+          by_base : (b z : ℕ) (known : Bound) → Bounded first known b
+              → address c.gpr m ≡ (b + z) % 2 ^ 64
+              → at_pointer f z size s known ≡ true
+              → P (address c.gpr m + offset)
+          by_base b z (parameter q) known e here =
+              let (same, here) = both (eqb s.register q) _ here in
+              let (above, below) = both (leb s.from z) _ here in
+              let same : first s.register ≡ first q = ap first (same-key s.register q same) in
+              let above = is-leb s.from z above in
+              let below = is-leb (z + size) _ below in
+              let more = more-of s.unit (at_least f s.count) (first s.count) (so.least s.count) in
+              at_place z (e ∙ ap (λ n. (n + z) % 2 ^ 64) (known ∙ sym same)) above omega
+          by_base _ _ anything _ _ never = grind_qf
+          by_base _ _ (short _ _) _ _ never = grind_qf
+          by_base _ _ (under _ _) _ _ never = grind_qf
+          by_base _ _ (exactly _) _ _ never = grind_qf
+          by_index : (b i z : ℕ) (scale : Scale) (known index : Bound) → Bounded first known b → Bounded first index i
+              → address c.gpr m ≡ (b + i * factor scale + z) % 2 ^ 64
+              → at_index (factor scale) z size s known index ≡ true
+              → P (address c.gpr m + offset)
+          by_index b i z scale (parameter q) (under e k) known index at_it here =
+              let (same, here) = both (eqb s.register q) _ here in
+              let (above, here) = both (leb s.from z) _ here in
+              let (below, here) = both (leb (z + size) (s.to + s.unit * k)) _ here in
+              let (unit, count) = both (eqb s.unit (factor scale)) _ here in
+              let same : first s.register ≡ first q = ap first (same-key s.register q same) in
+              let above = is-leb s.from z above in
+              let below = is-leb (z + size) _ below in
+              let count : first s.count ≡ first e = ap first (same-key s.count e count) in
+              let far = scaled scale i k (first s.count) s.unit (same-key s.unit (factor scale) unit) (subst (λ n. i + k ≤ n) (sym count) index) in
+              at_place (i * factor scale + z)
+                (at_it ∙ ap (λ n. (n + i * factor scale + z) % 2 ^ 64) (known ∙ sym same)
+                  ∙ ap (λ n. n % 2 ^ 64) (let e : first s.register + i * factor scale + z ≡ first s.register + (i * factor scale + z) = omega in e))
+                omega omega
+          by_index _ _ _ _ anything _ _ _ _ never = grind_qf
+          by_index _ _ _ _ (short _ _) _ _ _ _ never = grind_qf
+          by_index _ _ _ _ (under _ _) _ _ _ _ never = grind_qf
+          by_index _ _ _ _ (exactly _) _ _ _ _ never = grind_qf
+          by_index _ _ _ _ (parameter _) anything _ _ _ never = grind_qf
+          by_index _ _ _ _ (parameter _) (parameter _) _ _ _ never = grind_qf
+          by_index _ _ _ _ (parameter _) (short _ _) _ _ _ never = grind_qf
+          by_index _ _ _ _ (parameter _) (exactly _) _ _ _ never = grind_qf
+          by_place : (it : Mem) → it ≡ m → is_in f it size s ≡ true → P (address c.gpr m + offset)
+          by_place (Mem.Base b (pos z)) e here = by_base (c.gpr b.n) z (bound f b.n) (so.regs b.n) (sym (ap (address c.gpr) e)) here
+          by_place (Mem.Indexed b i scale (pos z)) e here =
+              by_index (c.gpr b.n) (c.gpr i.n) z scale (bound f b.n) (bound f i.n) (so.regs b.n) (so.regs i.n) (sym (ap (address c.gpr) e)) here
+          by_place (Mem.Base _ (negsuc _)) _ never = grind_qf
+          by_place (Mem.Indexed _ _ _ (negsuc _)) _ never = grind_qf
+          by_place (Mem.Scaled _ _ _) _ never = grind_qf
+
+-- ## What a line claims
+
+never : false ≡ true → ⊥
+never is = grind_qf
+
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (first : ℕ → ℕ) (reach told apart : List Span) (f : Facts) (c d : Core)
+    (off : Every (Elsewhere base low Shared layout) first reach) (opened : Every Shared first told) (beside : Every (λ a. ¬ Shared a) first apart)
+    (so : Holds first f c) (stray : Option Stretch) (guarded constant : Bool) where
+  writes-so : (to : List Dst)
+      → (is_some stray ≡ true → all_stored reach f to ≡ true)
+      → (guarded ≡ true → all_stored apart f to ≡ true)
+      → WritesAsMarked base low Shared layout (only stray guarded constant) c d to
+  writes-so [] _ _ = tt
+  writes-so (to_mem m size ∷ rest) is misses =
+      (λ offset inside.
+          (by_stray offset inside stray is,
+            λ marked. among first (λ a. ¬ Shared a) apart f c m size beside so (both (in_one apart f m size) _ (misses marked)).0 offset inside),
+        writes-so rest (λ marked. (both (in_one reach f m size) _ (is marked)).1) λ marked. (both (in_one apart f m size) _ (misses marked)).1)
+    where
+      by_stray : (offset : ℕ) → offset < size → (stray : Option Stretch)
+          → (is_some stray ≡ true → (in_one reach f m size && all_stored reach f rest) ≡ true)
+          → StaysIn base low Shared layout stray (address c.gpr m + offset)
+      by_stray _ _ none _ = tt
+      by_stray offset inside (some _) is =
+          inl (among first (Elsewhere base low Shared layout) reach f c m size off so (both (in_one reach f m size) _ (is refl)).0 offset inside)
+  writes-so (to_gpr _ ∷ rest) is misses = (tt, writes-so rest is misses)
+  writes-so (to_vec _ ∷ rest) is misses = (tt, writes-so rest is misses)
+  writes-so (to_whole _ ∷ rest) is misses = (tt, writes-so rest is misses)
+  writes-so (to_mask _ ∷ rest) is misses = (tt, writes-so rest is misses)
+  writes-so (to_counted _ _ ∷ rest) is misses = (tt, writes-so rest is misses)
+  writes-so (to_spread _ ∷ rest) is misses = (tt, writes-so rest is misses)
+
+  reads-so : (from : List Src)
+      → (constant ≡ true → all_loaded told f from ≡ true)
+      → ReadsAsMarked base low Shared layout (only stray guarded constant) c d from
+  reads-so [] _ = tt
+  reads-so (mem m size ∷ rest) is =
+      ((λ offset inside marked. among first Shared told f c m size opened so (both (in_one told f m size) _ (is marked)).0 offset inside,
+          λ is. absurd (never is)),
+        reads-so rest λ marked. (both (in_one told f m size) _ (is marked)).1)
+  reads-so (gpr _ ∷ rest) is = (tt, reads-so rest is)
+  reads-so (vec _ ∷ rest) is = (tt, reads-so rest is)
+  reads-so (mask _ ∷ rest) is = (tt, reads-so rest is)
+  reads-so (literal _ ∷ rest) is = (tt, reads-so rest is)
+  reads-so (whole _ _ ∷ rest) is = (tt, reads-so rest is)
+  reads-so (counted _ _ ∷ rest) is = (tt, reads-so rest is)
+  reads-so (spread _ ∷ rest) is = (tt, reads-so rest is)
+  reads-so (address_of _ ∷ rest) is = (tt, reads-so rest is)
+
+  as-ranged : (inst : Inst)
+      → (is_some stray ≡ true → stores_in reach f inst ≡ true)
+      → (constant ≡ true → loads_in told f inst ≡ true)
+      → (guarded ≡ true → stores_in apart f inst ≡ true)
+      → AsMarked base low Shared layout (only stray guarded constant) c d inst
+  as-ranged (Inst.Op _ op) is told misses = (reads-so (meaning op).reads told, writes-so (meaning op).writes is misses)
+  as-ranged (Inst.Sync o w m r) is told misses =
+      (reads-so (synced o (width w) m r).reads told, writes-so (synced o (width w) m r).writes is misses)
+  as-ranged (Inst.Jcc _ _) _ _ _ = λ is. absurd (never is)
+  as-ranged (Inst.Jmp _) _ _ _ = tt
+  as-ranged (Inst.JmpTo _) _ _ _ = tt
+  as-ranged (Inst.Call _) _ _ _ = tt
+  as-ranged (Inst.CallTo _) _ _ _ = tt
+  as-ranged Inst.Ret _ _ _ = tt
+  as-ranged (Inst.LeaRip _ _) _ _ _ = tt
+  as-ranged Inst.Ud2 _ _ _ = tt
+  as-ranged Inst.Vzeroupper _ _ _ = tt
+  as-ranged Inst.Pause _ _ _ = tt
+  as-ranged (Inst.Push _) _ _ _ = tt
+  as-ranged (Inst.Pop _) _ _ _ = tt
+
+-- ## Along the run
+
+no-call : (calls : Option ℕ) → not (is_some calls) ≡ true → calls ≡ none
+no-call none _ = refl
+no-call (some _) never = grind_qf
+
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : List Span) (facts : Tree Facts) (spills : Tree (List Spill))
+    (ranged : all_ranged it reach told apart facts spills lines ≡ true) where
+  Fine : ℕ → Node → Type 0
+  Fine name node = is_ranged it.main.layout reach told apart facts spills it.main.nodes node (facts_at facts name) (spills_at spills name) (look_up lines node.at) ≡ true
+
+  node-fine : (nodes : Tree Node) (name : ℕ) (node : Node)
+      → nodes_ranged it.main.layout reach told apart facts spills it.main.nodes lines nodes ≡ true
+      → look_up nodes name ≡ some node
+      → Fine name node
+  unfolding Fine
+  node-fine leaf _ _ _ never = grind_qf
+  node-fine (fork key here less more) name node is found =
+      let (this, is) = both (is_ranged it.main.layout reach told apart facts spills it.main.nodes here (facts_at facts key) (spills_at spills key) (look_up lines here.at)) _ is in
+      let (left, right) = both (nodes_ranged it.main.layout reach told apart facts spills it.main.nodes lines less) _ is in
+      by_key (eqb name key) refl (ltb name key) this (node-fine less name node left) (node-fine more name node right) found
+    where
+      by_key : (at_key : Bool) → eqb name key ≡ at_key → (below : Bool)
+          → Fine key here
+          → (look_up less name ≡ some node → Fine name node)
+          → (look_up more name ≡ some node → Fine name node)
+          → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some node
+          → Fine name node
+      by_key true e _ this _ _ found = subst (λ n. Fine n node) (sym (same-key name key e)) (subst (Fine key) (some-injective _ _ found) this)
+      by_key false _ true _ left _ found = left found
+      by_key false _ false _ _ right found = right found
+
+  mod _ (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) where
+    -- There is only the first function, and nothing waits for it.
+    abbrev Alone : (nth : ℕ) → (first : ℕ → ℕ) → (low : ℕ) → List Waiting → Type 0
+    Alone nth _ _ waiting = (nth ≡ 0) × (waiting ≡ [])
+
+    first-part : (nth : ℕ) (part : Part) → nth ≡ 0 → part_at it nth ≡ some part → it.main ≡ part
+    first-part _ part zero_is is = some-injective _ _ (subst (λ n. part_at it n ≡ some part) zero_is is)
+
+    line-fine : (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line)
+        → nth ≡ 0
+        → part_at it nth ≡ some part
+        → look_up part.nodes name ≡ some node
+        → look_up lines node.at ≡ some line
+        → is_ranged it.main.layout reach told apart facts spills it.main.nodes node (facts_at facts name) (spills_at spills name) (some line) ≡ true
+    unfolding Fine
+    line-fine nth part name node line zero_is is_part is_there is_line =
+        subst (λ o. is_ranged it.main.layout reach told apart facts spills it.main.nodes node (facts_at facts name) (spills_at spills name) o ≡ true) is_line
+          (node-fine it.main.nodes name node (both (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)) _
+              (both (gives at_first (facts_at facts it.main.entry)) _ ranged).1).1
+            (subst (λ (p : Part). look_up p.nodes name ≡ some node) (sym (first-part nth part zero_is is_part)) is_there))
+
+    calls-none : (nodes : Tree Node) (node : Node) (f : Facts) (l : List Spill) (line : Line)
+        → is_ranged it.main.layout reach told apart facts spills nodes node f l (some line) ≡ true
+        → (node.calls ≡ none) × (leads_well it.main.layout reach told apart facts spills nodes node f l line node.ahead ≡ true)
+    calls-none nodes node f l line is =
+        let (_, is) = both (only_memory node.marks) _ is in
+        let (_, is) = both (not (is_some node.marks.stray) || stores_in reach f line.inst) _ is in
+        let (_, is) = both (not node.marks.constant || loads_in told f line.inst) _ is in
+        let (_, is) = both (not node.marks.guarded || stores_in apart f line.inst) _ is in
+        let (alone, well) = both (not (is_some node.calls)) _ is in
+        (no-call node.calls alone, well)
+
+    pub alone : Care steady lines it base Shared permissions
+    alone = record {
+      Promise = Alone;
+      hands = λ nth part name node line _ _ _ _ _ _ _ _ _ _ _ _ _ is_part is_there is_line called _ _ _ _ _ _ _ _ _ (zero_is, _).
+        absurd (some-ne-none _ (sym called ∙ (calls-none it.main.nodes node (facts_at facts name) (spills_at spills name) line
+          (line-fine nth part name node line zero_is is_part is_there is_line)).0));
+    }
+
+    mod _ (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) (low : ℕ) (first : ℕ → ℕ)
+        (small : (e : ℕ) → first e < 2 ^ 64)
+        (off : Every (Elsewhere base low Shared it.main.layout) first reach) (opened : Every Shared first told)
+        (beside : Every (λ a. ¬ Shared a) first apart) where
+      abbrev Meet : Position → (s t : State) → Type 1
+      Meet = Meets steady lines it certified base Shared permissions alone
+
+      -- What is known at each node is so, and the function's part of the stack stays where it is.
+      abbrev Kept : Position → State → Type 0
+      Kept at s =
+          Holds first (facts_at facts at.name) s.core
+          × (Spilled first small it.main.layout low s.core.mem (spills_at spills at.name) × (at.low ≡ low))
+
+      its-line : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → is_ranged it.main.layout reach told apart facts spills it.main.nodes meet.node (facts_at facts at.name) (spills_at spills at.name) (some line) ≡ true
+      unfolding alone
+      its-line at s t meet line is_line =
+          line-fine at.part meet.part at.name meet.node line meet.promised.0 meet.is_part meet.is_there is_line
+
+      keeps : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → (to : Position) (s' t' : State)
+          → exec line.inst (base + line.next) s.core ≡ some s'
+          → Leads it at meet.part meet.node to
+          → Meet to s' t'
+          → Kept at s
+          → Kept to s'
+      unfolding alone
+      keeps at s t meet line is_line _ s' t' ran (onto_node name _ is_one) meet' (known, (saved_there, stays)) =
+          let its = its-line at s t meet line is_line in
+          let (_, well) = calls-none it.main.nodes meet.node f l line its in
+          let so : is_so_at it.main.layout reach told apart facts spills meet.node f l line name (some meet'.node) ≡ true =
+            subst (λ o. is_so_at it.main.layout reach told apart facts spills meet.node f l line name o ≡ true)
+              (subst (λ (p : Part). look_up p.nodes name ≡ some meet'.node) (sym (first-part at.part meet'.part meet.promised.0 meet'.is_part)) meet'.is_there)
+              (each-so meet.node.ahead is_one well) in
+          let (facts_so, spills_so) = both (gives (after_facts (in_one reach f) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) (facts_at facts name)) _ so in
+          let marks = only-that meet.node.marks (both (only_memory meet.node.marks) _ its).0 in
+          let here =
+            followed steady lines it certified base Shared permissions alone meet.part meet.node (λ no_line. some-ne-none _ (sym is_line ∙ no_line))
+              (λ e. never (sym (ap (λ (m : Marks). m.never) marks) ∙ e))
+              (node-holds steady lines it certified base Shared permissions alone meet.part at.name meet.node
+                (each-of meet.part (part-holds steady lines it certified base Shared permissions alone at.part meet.part meet.is_part)) meet.is_there) in
+          let same_line : here.line ≡ line = some-injective _ _ (sym here.is_line ∙ is_line) in
+          let same_part : meet.part ≡ it.main = sym (first-part at.part meet.part meet.promised.0 meet.is_part) in
+          let follows : follow it.main.layout steady meet.node.marks line.inst line.next meet.node.known ≡ some here.there =
+            subst (λ (p : Part). follow p.layout steady meet.node.marks line.inst line.next meet.node.known ≡ some here.there) same_part
+              (subst (λ (x : Line). follow meet.part.layout steady meet.node.marks x.inst x.next meet.node.known ≡ some here.there) same_line here.follows) in
+          let room : low + it.main.layout.span < 2 ^ 64 =
+            subst (λ (p : Part). low + p.layout.span < 2 ^ 64) same_part (subst (λ n. n + meet.part.layout.span < 2 ^ 64) stays meet.fits.room) in
+          let alike : Alike base low meet.outer it.main.layout Shared permissions meet.node.known s.core t.core =
+            subst (λ (p : Part). Alike base low meet.outer p.layout Shared permissions meet.node.known s.core t.core) same_part
+              (subst (λ n. Alike base n meet.outer meet.part.layout Shared permissions meet.node.known s.core t.core) stays meet.alike) in
+          let at_frame : (m : Mem) (k : ℕ) → locate it.main.layout meet.node.known m ≡ frame k → address s.core.gpr m ≡ low + k =
+            λ m k is. (subst (λ v. Agrees base low meet.outer it.main.layout v (address s.core.gpr m) (address t.core.gpr m)) is
+              (locate-agrees base low meet.outer it.main.layout room Shared permissions meet.node.known s.core t.core alike m)).0 in
+          let top : (k : ℕ) → value_of it.main.layout meet.node.known rsp ≡ frame k → (s.core.gpr rsp ≡ low + k) × (k ≤ it.main.layout.span) =
+            λ k is.
+              let (here_top, _, inside) = subst (λ v. Agrees base low meet.outer it.main.layout v (s.core.gpr rsp) (t.core.gpr rsp)) is (alike.values rsp) in
+              (here_top, inside) in
+          let is_elsewhere : (m : Mem) (size : ℕ) → in_one reach f m size ≡ true → (offset : ℕ) → offset < size
+              → (address s.core.gpr m + offset < low) ⊎ (low + it.main.layout.span ≤ address s.core.gpr m + offset) =
+            λ m size. among first (Elsewhere base low Shared it.main.layout) reach f s.core m size off known in
+          (facts-give first (after_facts (in_one reach f) it.main.layout meet.node.known f l line.inst line.next meet'.node.at) (facts_at facts name) s'.core facts_so
+              (facts-hold first small it.main.layout low (in_one reach f) steady meet.node.marks meet.node.known s.core omega at_frame top is_elsewhere f l known
+                saved_there line.next (base + line.next) here.there s' line.inst base line.next meet'.node.at refl ran meet'.places.0),
+            (spills-give first small it.main.layout low s'.core.mem f.least (after_spills (in_one reach f) it.main.layout meet.node.known f l line.inst) (spills_at spills name)
+                known.least spills_so
+                (spills-hold first small it.main.layout low (in_one reach f) steady meet.node.marks meet.node.known s.core omega at_frame top is_elsewhere f l known
+                  saved_there line.next (base + line.next) here.there s' line.inst follows ran),
+              stays))
+        where
+          f : Facts
+          f = facts_at facts at.name
+          l : List Spill
+          l = spills_at spills at.name
+          each-of : (part : Part)
+              → part_holds steady lines it part ≡ true
+              → each_holds steady lines it part part.nodes ≡ true
+          each-of part holds =
+              (both (is_node part.nodes (record { pc = part.start; known = at_entry part }) (look_up part.nodes part.entry)) (each_holds steady lines it part part.nodes)
+                (both (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span) _
+                  (both (are_labels part.parameters) _ holds).1).1).1
+          each-so : (names : List ℕ) → IsOneOf name names
+              → leads_well it.main.layout reach told apart facts spills it.main.nodes meet.node (facts_at facts at.name) (spills_at spills at.name) line names ≡ true
+              → is_so_at it.main.layout reach told apart facts spills meet.node (facts_at facts at.name) (spills_at spills at.name) line name (look_up it.main.nodes name) ≡ true
+          each-so [] there _ = elim there [ ]
+          each-so (_ ∷ rest) is_first is =
+              (both (is_so_at it.main.layout reach told apart facts spills meet.node (facts_at facts at.name) (spills_at spills at.name) line name (look_up it.main.nodes name)) _ is).0
+          each-so (other ∷ rest) (is_later there) is =
+              each-so rest there
+                (both (is_so_at it.main.layout reach told apart facts spills meet.node (facts_at facts at.name) (spills_at spills at.name) line other (look_up it.main.nodes other)) _ is).1
+      keeps at s t meet line is_line _ s' t' ran (into_call _ _ _ _ _ called _ _) meet' _ =
+          absurd (some-ne-none _
+            (sym called ∙ (calls-none it.main.nodes meet.node (facts_at facts at.name) (spills_at spills at.name) line (its-line at s t meet line is_line)).0))
+      keeps at s t meet line is_line _ s' t' ran (back_to w rest waits _ _) meet' _ = absurd (empty (sym waits ∙ meet.promised.1))
+        where
+          empty : (w ∷ rest) ≡ [] → ⊥
+          empty never = grind_qf
+
+      settled : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → Kept at s
+          → (meet.node.marks.never ≢ true)
+            × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+            × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+      unfolding alone
+      settled at s t meet line is_line (known, (_, stays)) =
+          let is = its-line at s t meet line is_line in
+          let f = facts_at facts at.name in
+          let (marks, is) = both (only_memory meet.node.marks) _ is in
+          let (stores, is) = both (not (is_some meet.node.marks.stray) || stores_in reach f line.inst) _ is in
+          let (loads, is) = both (not meet.node.marks.constant || loads_in told f line.inst) _ is in
+          let (misses, _) = both (not meet.node.marks.guarded || stores_in apart f line.inst) _ is in
+          let marks : meet.node.marks ≡ only meet.node.marks.stray meet.node.marks.guarded meet.node.marks.constant = only-that meet.node.marks marks in
+          (λ e. never (sym (ap (λ (m : Marks). m.never) marks) ∙ e),
+            subst (λ m. AsMarked base at.low Shared meet.part.layout m s.core t.core line.inst) (sym marks)
+              (subst (λ (p : Part). AsMarked base at.low Shared p.layout (only meet.node.marks.stray meet.node.marks.guarded meet.node.marks.constant) s.core t.core line.inst)
+                (first-part at.part meet.part meet.promised.0 meet.is_part)
+                (subst
+                  (λ l. AsMarked base l Shared it.main.layout (only meet.node.marks.stray meet.node.marks.guarded meet.node.marks.constant) s.core t.core line.inst)
+                  (sym stays)
+                  (as-ranged base low Shared it.main.layout first reach told apart f s.core t.core off opened beside known meet.node.marks.stray
+                    meet.node.marks.guarded meet.node.marks.constant line.inst (λ marked. then-so _ _ marked stores) (λ marked. then-so _ _ marked loads)
+                    λ marked. then-so _ _ marked misses))),
+            subst (λ w. Spares base at.low Shared meet.part.layout w (shows s.core steady line.inst)) (sym meet.promised.1)
+              (nothing-waits base at.low Shared meet.part.layout (shows s.core steady line.inst)))
+
+      pub all-vouched : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Kept at s → Vouched steady base Shared lines it n at s t
+      all-vouched = discharged-with steady lines it certified base Shared permissions alone Kept keeps settled
+
+-- ## Two calls
+
+first-holds : (c : Core) → Holds c.gpr at_first c
+first-holds c = record { regs = λ r. subst (λ n. Bounded c.gpr (bound at_first r) (c.gpr n)) (from-zero r) (here 0 16 r); least = λ _. omega; test = tt }
+  where
+    here : (r left q : ℕ) → Bounded c.gpr (get_or (from_here r left) q anything) (c.gpr (r + q))
+    here _ zero _ = tt
+    here r (suc left) zero = ap c.gpr (let e : r + 0 ≡ r = omega in e)
+    here r (suc left) (suc q) =
+        let e : suc r + q ≡ r + suc q = omega in
+        subst (λ n. Bounded c.gpr (get_or (from_here (suc r) left) q anything) (c.gpr n)) e (here (suc r) left q)
+
+-- All that the certificate claims of the two runs is so, if it is within ranges that the caller can speak for.
+pub vouched-in-ranges : (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill))
+    → check steady lines it ≡ true
+    → all_ranged it reach told apart facts spills lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → Every (Elsewhere base low Shared it.main.layout) s.core.gpr reach
+    → Every Shared s.core.gpr told
+    → Every (λ a. ¬ Shared a) s.core.gpr apart
+    → (steps : ℕ)
+    → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+unfolding alone
+vouched-in-ranges steady lines it reach told apart facts spills checked ranged base low Shared s t small placed same off opened beside steps =
+    all-vouched steady lines it reach told apart facts spills ranged base Shared s.core.perm (certified_by steady lines it checked) low s.core.gpr small off
+      opened beside steps _ s t
+      (meets-first steady lines it checked base low Shared s t (alone steady lines it reach told apart facts spills ranged base Shared s.core.perm) (refl, refl)
+        placed same)
+      (facts-give s.core.gpr at_first (facts_at facts it.main.entry) s.core (both (gives at_first (facts_at facts it.main.entry)) _ ranged).0
+          (first-holds s.core),
+        (spills-give s.core.gpr small it.main.layout low s.core.mem [] [] (spills_at spills it.main.entry) (λ _. omega)
+            (both (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)) _ (both (gives at_first (facts_at facts it.main.entry)) _ ranged).1).0 tt,
+          refl))
+
+-- Whatever the secrets are, two calls look the same to a watcher. How long the ranges are may depend on what the parameters are,
+-- such as a length.
+pub same-with-ranges : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (reach told apart : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill))
+    → Careful steady
+    → check steady lines it ≡ true
+    → flags_settled labels lines it ≡ true
+    → are_inside it.main.layout lines ≡ true
+    → all_ranged it reach told apart facts spills lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → Every (Elsewhere base low Shared it.main.layout) s.core.gpr reach
+    → Every Shared s.core.gpr told
+    → Every (λ a. ¬ Shared a) s.core.gpr apart
+    → (steps : ℕ)
+    → watched steady lines base steps s ≡ watched steady lines base steps t
+same-with-ranges steady lines it labels reach told apart facts spills careful checked settled inside ranged base low Shared s t room small placed same off
+      opened beside steps =
+    same-to-a-watcher steady lines it labels careful checked settled inside base low Shared s t room placed same steps
+      (vouched-in-ranges steady lines it reach told apart facts spills checked ranged base low Shared s t small placed same off opened beside steps)

@@ -1,0 +1,475 @@
+-- What a function saves in its own part of the stack, and loads again later.
+--
+-- A register is saved there so that it can be used for something else, or because a call may change it. What was known of it
+-- (Bounds) is known of what is loaded again, if nothing was stored over it. A store in the function's part of the stack at a known
+-- place either misses it or not. Any other has to be shown to be off that part, or nothing saved is known any more.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Bounds use
+    Bound, Bounded, Facts, Holds, Known-of, after_line, anything, bound, exactly, line-holds, parameter, set-holds, short,
+    under, untested
+from Timing.Known use Ahead, Known, Layout, Marks, Value, assign, follow, frame, locate, value_of
+from Timing.Relation use both, found_value
+from Timing.Untouched use Misses, untouched
+from Timing.Watched use
+    Event, depends_on, hidden, hints, operands, prefetches, reading, reads, reads_flags, row_shows, runs, shows, writes, writing
+from Rattle.machine.specs.Sizes use width
+from Rattle.machine.types use Reg, Size, Width as Written
+from Rattle.x64.specs.Exec use goto, pop, push, synced
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Micro, Src
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op, Rm
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, read_all, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, vec, whole, write_back
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use load_bytes, store_bytes, update
+from RattleLemmas.Processor use load, set_flags, store
+from RattleLemmas.Proofs.Memory use load_bytes-store_bytes, load_bytes_alike
+from RattleLemmas.Proofs.Options use by_bind
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What is said
+
+-- Of the eight bytes from `place` on in the function's part of the stack.
+pub record Spill : Type 0 where
+  pub place : ℕ
+  pub what : Bound
+
+abbrev pub held_at : List Spill → ℕ → Bound
+held_at [] _ = anything
+held_at (s ∷ rest) k = cond (eqb s.place k) s.what (held_at rest k)
+
+abbrev pub from_frame : List Spill → Value → Bound
+from_frame saved_there (frame k) = held_at saved_there k
+from_frame _ _ = anything
+
+-- ## What a line leaves
+
+-- `elsewhere` says that a store is off the function's part of the stack.
+mod _ (elsewhere : Mem → (size : ℕ) → Bool) (layout : Layout) (known : Known) where
+  abbrev pub clear_at : (place : ℕ) → (stored_at : Value) → Mem → (size : ℕ) → Bool
+  clear_at place (frame k) _ size = leb (k + size) place || leb (place + 8) k
+  clear_at _ _ m size = elsewhere m size
+
+  abbrev pub clear_of : (place : ℕ) → List Dst → Bool
+  clear_of _ [] = true
+  clear_of place (to_mem m size ∷ rest) = clear_at place (locate layout known m) m size && clear_of place rest
+  clear_of _ (to_counted _ _ ∷ _) = false
+  clear_of _ (to_spread _ ∷ _) = false
+  clear_of place (to_gpr _ ∷ rest) = clear_of place rest
+  clear_of place (to_vec _ ∷ rest) = clear_of place rest
+  clear_of place (to_whole _ ∷ rest) = clear_of place rest
+  clear_of place (to_mask _ ∷ rest) = clear_of place rest
+
+  abbrev pub clear_below : (place : ℕ) → (top : Value) → Bool
+  clear_below place (frame k) = leb 8 k && (leb k place || leb (place + 16) k)
+  clear_below _ _ = false
+
+  abbrev pub clear_in : (place : ℕ) → Inst → Bool
+  clear_in place (Inst.Op _ op) = clear_of place (meaning op).writes
+  clear_in place (Inst.Sync o w m r) = clear_of place (synced o (width w) m r).writes
+  clear_in place (Inst.Call _) = clear_below place (value_of layout known rsp)
+  clear_in place (Inst.CallTo _) = clear_below place (value_of layout known rsp)
+  clear_in place (Inst.Push _) = clear_below place (value_of layout known rsp)
+  clear_in _ _ = true
+
+  abbrev pub still_held : Inst → List Spill → List Spill
+  still_held _ [] = []
+  still_held inst (s ∷ rest) = cond (clear_in s.place inst) (s ∷ still_held inst rest) (still_held inst rest)
+
+  abbrev pub saved_at : Value → Bound → List Spill → List Spill
+  saved_at (frame k) b rest = cond (leb (k + 8) layout.span) (record { place = k; what = b } ∷ rest) rest
+  saved_at _ _ rest = rest
+
+  abbrev pub pushed_at : (top : Value) → Bound → List Spill → List Spill
+  pushed_at (frame k) b rest = cond (leb 8 k) (record { place = k - 8; what = b } ∷ rest) rest
+  pushed_at _ _ rest = rest
+
+  abbrev pub after_spills : Facts → List Spill → Inst → List Spill
+  after_spills f l (Inst.Op k (Op.Store Written.W64 m r)) = saved_at (locate layout known m) (bound f r.n) (still_held (Inst.Op k (Op.Store Written.W64 m r)) l)
+  after_spills f l (Inst.Push r) = pushed_at (value_of layout known rsp) (bound f r.n) (still_held (Inst.Push r) l)
+  after_spills _ l inst = still_held inst l
+
+  -- Only that register is different, and a comparison is forgotten.
+  abbrev pub set_in : Facts → ℕ → Bound → Facts
+  set_in f r b = record { regs = assign anything f.regs r b; least = f.least; test = untested }
+
+  abbrev pub after_facts : Facts → List Spill → Inst → (next to : ℕ) → Facts
+  after_facts f l (Inst.Op _ (Op.Mov Size.S64 d (Rm.Mem m))) _ _ = set_in f d.n (from_frame l (locate layout known m))
+  after_facts f _ (Inst.Push _) _ _ = set_in f rsp anything
+  after_facts f l (Inst.Pop r) _ _ = set_in (set_in f rsp anything) r.n (from_frame l (value_of layout known rsp))
+  after_facts f _ (Inst.Call _) _ _ = set_in f rsp anything
+  after_facts f _ Inst.Ret _ _ = set_in f rsp anything
+  after_facts f _ (Inst.LeaRip r _) _ _ = set_in f r.n anything
+  after_facts f _ inst next to = after_line f inst next to
+
+-- ## What follows
+
+same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same-key _ _ is = grind_qf
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+not-leb : (a b : ℕ) → leb a b ≡ false → b < a
+not-leb _ _ is = grind_qf
+
+either : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either true _ _ = inl refl
+either false _ is = inr is
+
+mod _ (place : ℕ) (c : Core) where
+  join : (one other : List Event) → Misses place one → Misses place other → Misses place (one ++ other)
+  join [] _ _ more = more
+  join (writes _ _ ∷ rest) other (this, left) more = (this, join rest other left more)
+  join (runs _ ∷ rest) other left more = join rest other left more
+  join (reads _ _ ∷ rest) other left more = join rest other left more
+  join (prefetches _ ∷ rest) other left more = join rest other left more
+  join (depends_on _ _ ∷ rest) other left more = join rest other left more
+  join (hidden ∷ rest) other left more = join rest other left more
+
+  reading-misses : (from : List Src) → Misses place (reading c from)
+  reading-misses [] = tt
+  reading-misses (mem _ _ ∷ rest) = reading-misses rest
+  reading-misses (counted _ _ ∷ rest) = reading-misses rest
+  reading-misses (spread _ ∷ rest) = reading-misses rest
+  reading-misses (gpr _ ∷ rest) = reading-misses rest
+  reading-misses (vec _ ∷ rest) = reading-misses rest
+  reading-misses (mask _ ∷ rest) = reading-misses rest
+  reading-misses (literal _ ∷ rest) = reading-misses rest
+  reading-misses (whole _ _ ∷ rest) = reading-misses rest
+  reading-misses (address_of _ ∷ rest) = reading-misses rest
+
+  row-misses : (steady flags : Bool) (row : Micro) → Misses place (writing c row.writes) → Misses place (row_shows c steady flags row)
+  row-misses steady flags row is =
+      join (reading c row.reads) _ (reading-misses row.reads) (join (writing c row.writes) _ is (by_steady steady))
+    where
+      by_steady : (steady : Bool) → Misses place (operands c steady flags row)
+      by_steady true = tt
+      by_steady false = tt
+
+  hints-miss : (op : Op) → Misses place (hints c op)
+  hints-miss (Op.Prefetch _) = tt
+  hints-miss _ = tt
+
+mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
+  -- What is known of a number is known of its lower 64 bits.
+  cut-holds : (b : Bound) (a : ℕ) → Bounded first b a → Bounded first b (a % 2 ^ 64)
+  cut-holds anything _ _ = tt
+  cut-holds (parameter e) a is = let top = small e in omega
+  cut-holds (short e c) a is = let top = small e in omega
+  cut-holds (under e c) a is = let top = small e in omega
+  cut-holds (exactly n) a (is, fits) = (omega, fits)
+
+  -- Eight bytes hold as much of a number as is known.
+  stored-holds : (b : Bound) (m : ℕ → ℕ) (a x : ℕ) → Bounded first b x → Bounded first b (load_bytes (store_bytes m 8 a x) 8 a)
+  stored-holds anything _ _ _ _ = tt
+  stored-holds (parameter e) m a x is =
+      let top = small e in subst (Bounded first (parameter e)) (sym (load_bytes-store_bytes m 8 a x omega)) is
+  stored-holds (short e c) m a x is =
+      let top = small e in subst (Bounded first (short e c)) (sym (load_bytes-store_bytes m 8 a x omega)) is
+  stored-holds (under e c) m a x is =
+      let top = small e in subst (Bounded first (under e c)) (sym (load_bytes-store_bytes m 8 a x omega)) is
+  stored-holds (exactly n) m a x (is, fits) =
+      subst (Bounded first (exactly n)) (sym (load_bytes-store_bytes m 8 a x omega)) (is, fits)
+
+  mod _ (layout : Layout) (low : ℕ) where
+    abbrev pub Spilled : (ℕ → ℕ) → List Spill → Type 0
+    Spilled _ [] = Unit {0}
+    Spilled m (s ∷ rest) =
+        ((s.place + 8 ≤ layout.span) × Bounded first s.what (load_bytes m 8 (low + s.place))) × Spilled m rest
+
+    pub held-holds : (m : ℕ → ℕ) (l : List Spill) (k : ℕ) → Spilled m l → Bounded first (held_at l k) (load_bytes m 8 (low + k))
+    held-holds _ [] _ _ = tt
+    held-holds m (s ∷ rest) k ((_, this), more) = by_key (eqb s.place k) refl (held-holds m rest k more)
+      where
+        by_key : (test : Bool) → eqb s.place k ≡ test
+            → Bounded first (held_at rest k) (load_bytes m 8 (low + k))
+            → Bounded first (cond test s.what (held_at rest k)) (load_bytes m 8 (low + k))
+        by_key true is _ = subst (λ n. Bounded first s.what (load_bytes m 8 (low + n))) (same-key s.place k is) this
+        by_key false _ later = later
+
+    mod _ (elsewhere : Mem → ℕ → Bool) (steady : Op → Bool) (marks : Marks) (known : Known) (c : Core) (room : low + layout.span ≤ 2 ^ 64)
+        (at_frame : (m : Mem) (k : ℕ) → locate layout known m ≡ frame k → address c.gpr m ≡ low + k)
+        (top : (k : ℕ) → value_of layout known rsp ≡ frame k → (c.gpr rsp ≡ low + k) × (k ≤ layout.span))
+        (is_elsewhere : (m : Mem) (size : ℕ) → elsewhere m size ≡ true → (offset : ℕ) → offset < size
+          → (address c.gpr m + offset < low) ⊎ (low + layout.span ≤ address c.gpr m + offset)) where
+      mod _ (place offset : ℕ) (inside : offset < 8) (fits : place + 8 ≤ layout.span) where
+        abbrev here : ℕ
+        here = low + place + offset
+
+        store-clear : (m : Mem) (size : ℕ) → clear_at elsewhere layout known place (locate layout known m) m size ≡ true
+            → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
+        store-clear m size is = by_value (locate layout known m) refl is
+          where
+            apart : elsewhere m size ≡ true → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
+            apart off = by_below (leb (address c.gpr m) here) refl (leb (address c.gpr m + size) here) refl
+              where
+                by_below : (below : Bool) → leb (address c.gpr m) here ≡ below → (past : Bool) → leb (address c.gpr m + size) here ≡ past
+                    → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
+                by_below false is _ _ = inl (not-leb _ _ is)
+                by_below true _ true is = inr (is-leb _ _ is)
+                by_below true from false to =
+                    let from = is-leb _ _ from in
+                    let to = not-leb _ _ to in
+                    let e : address c.gpr m + (here - address c.gpr m) ≡ here = omega in
+                    absurd (by_side (subst (λ n. (n < low) ⊎ (low + layout.span ≤ n)) e (is_elsewhere m size off (here - address c.gpr m) omega)))
+                  where
+                    by_side : (here < low) ⊎ (low + layout.span ≤ here) → ⊥
+                    by_side (inl before) = omega
+                    by_side (inr behind) = omega
+            by_value : (v : Value) → locate layout known m ≡ v → clear_at elsewhere layout known place v m size ≡ true
+                → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
+            by_value (frame k) at_k is = by_side (either (leb (k + size) place) _ is)
+              where
+                e : address c.gpr m ≡ low + k
+                e = at_frame m k at_k
+                by_side : (leb (k + size) place ≡ true) ⊎ (leb (place + 8) k ≡ true) → (here < address c.gpr m) ⊎ (address c.gpr m + size ≤ here)
+                by_side (inl before) = let before = is-leb _ _ before in let e = e in inr omega
+                by_side (inr behind) = let behind = is-leb _ _ behind in let e = e in inl omega
+            by_value _ _ is = apart is
+
+        writing-misses : (to : List Dst) → clear_of elsewhere layout known place to ≡ true → Misses here (writing c to)
+        writing-misses [] _ = tt
+        writing-misses (to_mem m size ∷ rest) is =
+            let (this, more) = both (clear_at elsewhere layout known place (locate layout known m) m size) _ is in
+            (store-clear m size this, writing-misses rest more)
+        writing-misses (to_counted _ _ ∷ _) never = grind_qf
+        writing-misses (to_spread _ ∷ _) never = grind_qf
+        writing-misses (to_gpr _ ∷ rest) is = writing-misses rest is
+        writing-misses (to_vec _ ∷ rest) is = writing-misses rest is
+        writing-misses (to_whole _ ∷ rest) is = writing-misses rest is
+        writing-misses (to_mask _ ∷ rest) is = writing-misses rest is
+
+        below-misses : clear_below elsewhere layout known place (value_of layout known rsp) ≡ true
+            → Misses here (writes ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) 8 ∷ [])
+        below-misses is = (by_value (value_of layout known rsp) refl is, tt)
+          where
+            by_value : (v : Value) → value_of layout known rsp ≡ v → clear_below elsewhere layout known place v ≡ true
+                → (here < (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) ⊎ ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 + 8 ≤ here)
+            by_value (frame k) at_k is =
+                let (deep, side) = both (leb 8 k) _ is in
+                by_side (is-leb _ _ deep) (either (leb k place) _ side)
+              where
+                e : c.gpr rsp ≡ low + k
+                e = (top k at_k).0
+                within : k ≤ layout.span
+                within = (top k at_k).1
+                by_side : 8 ≤ k → (leb k place ≡ true) ⊎ (leb (place + 16) k ≡ true)
+                    → (here < (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) ⊎ ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 + 8 ≤ here)
+                by_side deep (inl before) = let before = is-leb _ _ before in let e = e in let w = within in inr omega
+                by_side deep (inr behind) = let behind = is-leb _ _ behind in let e = e in let w = within in inl omega
+            by_value _ _ never = grind_qf
+
+        line-misses : (inst : Inst) → clear_in elsewhere layout known place inst ≡ true → Misses here (shows c steady inst)
+        line-misses (Inst.Op _ op) is =
+            join here c (hints c op) _ (hints-miss here c op)
+              (row-misses here c (steady op) (reads_flags op) (meaning op) (writing-misses (meaning op).writes is))
+        line-misses (Inst.Sync o w m r) is =
+            row-misses here c false false (synced o (width w) m r) (writing-misses (synced o (width w) m r).writes is)
+        line-misses (Inst.Call _) is = below-misses is
+        line-misses (Inst.CallTo _) is = below-misses is
+        line-misses (Inst.Push _) is = below-misses is
+        line-misses (Inst.Pop _) _ = tt
+        line-misses Inst.Ret _ = tt
+        line-misses (Inst.Jmp _) _ = tt
+        line-misses (Inst.Jcc _ _) _ = tt
+        line-misses (Inst.JmpTo _) _ = tt
+        line-misses (Inst.LeaRip _ _) _ = tt
+        line-misses Inst.Ud2 _ = tt
+        line-misses Inst.Vzeroupper _ = tt
+        line-misses Inst.Pause _ = tt
+
+      mod _ (inst : Inst) (next onto : ℕ) (there : List Ahead) (s : State) (follows : follow layout steady marks inst next known ≡ some there)
+          (ran : exec inst onto c ≡ some s) where
+        still-holds : (l : List Spill) → Spilled c.mem l → Spilled s.core.mem (still_held elsewhere layout known inst l)
+        still-holds [] _ = tt
+        still-holds (x ∷ rest) ((fits, this), more) = by_clear (clear_in elsewhere layout known x.place inst) refl (still-holds rest more)
+          where
+            by_clear : (test : Bool) → clear_in elsewhere layout known x.place inst ≡ test
+                → Spilled s.core.mem (still_held elsewhere layout known inst rest)
+                → Spilled s.core.mem (cond test (x ∷ still_held elsewhere layout known inst rest) (still_held elsewhere layout known inst rest))
+            by_clear false _ others = others
+            by_clear true is others =
+                ((fits, subst (Bounded first x.what)
+                    (load_bytes_alike c.mem s.core.mem 8 (low + x.place) (low + x.place) λ offset inside.
+                      sym (untouched (low + x.place + offset) layout steady marks known c inst next onto there s follows ran
+                        (line-misses x.place offset inside fits inst is)))
+                    this),
+                  others)
+
+      -- What a store or a push of a register leaves in memory.
+      stored-mem : (k : Coding) (m : Mem) (r : Reg) (onto : ℕ) (s : State)
+          → exec (Inst.Op k (Op.Store Written.W64 m r)) onto c ≡ some s
+          → s.core.mem ≡ store_bytes c.mem 8 (address c.gpr m) (c.gpr r.n)
+      unfolding exec perform meaning
+      stored-mem Coding.Plain m r onto s ran =
+          by_bind (perform (meaning (Op.Store Written.W64 m r)) c) _ ran λ d did last.
+            by_bind (store (set_flags c c.flags) 8 (address c.gpr m) (c.gpr r.n)) _ did λ e to_e is.
+              ap (λ (u : State). u.core.mem) (sym (some-injective _ _ last))
+              ∙ ap (λ (u : Core). u.mem) (sym (some-injective _ _ is))
+              ∙ ap (λ (u : Core). u.mem) (sym (found_value _ _ _ to_e))
+      stored-mem Coding.Vex m r onto s ran =
+          by_bind (perform (meaning (Op.Store Written.W64 m r)) c) _ ran λ d did last.
+            by_bind (store (set_flags c c.flags) 8 (address c.gpr m) (c.gpr r.n)) _ did λ e to_e is.
+              ap (λ (u : State). u.core.mem) (sym (some-injective _ _ last))
+              ∙ ap (λ (u : Core). u.mem) (sym (some-injective _ _ is))
+              ∙ ap (λ (u : Core). u.mem) (sym (found_value _ _ _ to_e))
+
+      pushed-is : (x : ℕ) (d : Core) → push c x ≡ some d
+          → (d.mem ≡ store_bytes c.mem 8 ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) x) × (d.gpr ≡ update c.gpr rsp ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64))
+      pushed-is x d is =
+          let same = sym (found_value _ _ _ is) in
+          (ap (λ (u : Core). u.mem) same, ap (λ (u : Core). u.gpr) same)
+
+      popped-is : (one : ℕ × Core) → pop c ≡ some one
+          → (one.0 ≡ load_bytes c.mem 8 (c.gpr rsp)) × (one.1.gpr ≡ update c.gpr rsp ((c.gpr rsp + 8) % 2 ^ 64))
+      popped-is one is =
+          by_bind (load c 8 (c.gpr rsp)) _ is λ v to_v is.
+            let same = sym (some-injective _ _ is) in
+            (ap (λ (o : ℕ × Core). o.0) same ∙ sym (found_value _ _ _ to_v), ap (λ (o : ℕ × Core). o.1.gpr) same)
+
+      gone-core : (to : ℕ) (d : Core) (s : State) → goto to d ≡ some s → s.core ≡ d
+      gone-core to d s is = ap (λ (u : State). u.core) (sym (found_value (ltb to (2 ^ 47)) _ s is))
+
+      -- ## What a line leaves
+
+      mod _ (f : Facts) (l : List Spill) (holds : Holds first f c) (held : Spilled c.mem l) (next onto : ℕ) (there : List Ahead) (s : State) where
+        pub spills-hold : (inst : Inst)
+            → follow layout steady marks inst next known ≡ some there
+            → exec inst onto c ≡ some s
+            → Spilled s.core.mem (after_spills elsewhere layout known f l inst)
+        unfolding exec
+        spills-hold (Inst.Op k (Op.Store Written.W64 m r)) follows ran = by_value (locate layout known m) refl
+          where
+            others : Spilled s.core.mem (still_held elsewhere layout known (Inst.Op k (Op.Store Written.W64 m r)) l)
+            others = still-holds (Inst.Op k (Op.Store Written.W64 m r)) next onto there s follows ran l held
+            by_value : (v : Value) → locate layout known m ≡ v
+                → Spilled s.core.mem (saved_at elsewhere layout known v (bound f r.n) (still_held elsewhere layout known (Inst.Op k (Op.Store Written.W64 m r)) l))
+            by_value (frame k') at_k = by_fits (leb (k' + 8) layout.span) refl
+              where
+                by_fits : (test : Bool) → leb (k' + 8) layout.span ≡ test
+                    → Spilled s.core.mem (cond test (record { place = k'; what = bound f r.n } ∷ still_held elsewhere layout known (Inst.Op k (Op.Store Written.W64 m r)) l)
+                      (still_held elsewhere layout known (Inst.Op k (Op.Store Written.W64 m r)) l))
+                by_fits false _ = others
+                by_fits true fits =
+                    ((is-leb _ _ fits,
+                        subst (λ (n : ℕ → ℕ). Bounded first (bound f r.n) (load_bytes n 8 (low + k'))) (sym (stored-mem k m r onto s ran))
+                          (subst (λ a. Bounded first (bound f r.n) (load_bytes (store_bytes c.mem 8 (address c.gpr m) (c.gpr r.n)) 8 a)) (at_frame m k' at_k)
+                            (stored-holds (bound f r.n) c.mem (address c.gpr m) (c.gpr r.n) (holds.regs r.n)))),
+                      others)
+            by_value _ _ = others
+        spills-hold (Inst.Push r) follows ran = by_value (value_of layout known rsp) refl
+          where
+            others : Spilled s.core.mem (still_held elsewhere layout known (Inst.Push r) l)
+            others = still-holds (Inst.Push r) next onto there s follows ran l held
+            is_mem : s.core.mem ≡ store_bytes c.mem 8 ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) (c.gpr r.n)
+            is_mem = by_bind (push c (c.gpr r.n)) _ ran λ d to_d last. ap (λ (u : State). u.core.mem) (sym (some-injective _ _ last)) ∙ (pushed-is (c.gpr r.n) d to_d).0
+            by_value : (v : Value) → value_of layout known rsp ≡ v
+                → Spilled s.core.mem (pushed_at elsewhere layout known v (bound f r.n) (still_held elsewhere layout known (Inst.Push r) l))
+            by_value (frame k') at_k = by_deep (leb 8 k') refl
+              where
+                e : c.gpr rsp ≡ low + k'
+                e = (top k' at_k).0
+                within : k' ≤ layout.span
+                within = (top k' at_k).1
+                by_deep : (test : Bool) → leb 8 k' ≡ test
+                    → Spilled s.core.mem (cond test (record { place = k' - 8; what = bound f r.n } ∷ still_held elsewhere layout known (Inst.Push r) l)
+                      (still_held elsewhere layout known (Inst.Push r) l))
+                by_deep false _ = others
+                by_deep true deep =
+                    let deep = is-leb _ _ deep in
+                    let e = e in
+                    let within = within in
+                    let here : (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 ≡ low + (k' - 8) = omega in
+                    ((omega,
+                        subst (λ (n : ℕ → ℕ). Bounded first (bound f r.n) (load_bytes n 8 (low + (k' - 8)))) (sym is_mem)
+                          (subst (λ a. Bounded first (bound f r.n) (load_bytes (store_bytes c.mem 8 ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) (c.gpr r.n)) 8 a)) here
+                            (stored-holds (bound f r.n) c.mem ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) (c.gpr r.n) (holds.regs r.n)))),
+                      others)
+            by_value _ _ = others
+        spills-hold (Inst.Op k op) follows ran = still-holds (Inst.Op k op) next onto there s follows ran l held
+        spills-hold inst follows ran = still-holds inst next onto there s follows ran l held
+
+        from-holds : (v : Value) (a : ℕ) → ((k : ℕ) → v ≡ frame k → a ≡ low + k) → Bounded first (from_frame l v) (load_bytes c.mem 8 a)
+        from-holds (frame k) a is = subst (λ n. Bounded first (held_at l k) (load_bytes c.mem 8 n)) (sym (is k refl)) (held-holds c.mem l k held)
+        from-holds _ _ _ = tt
+
+        set-in-holds : (g : Facts) (h : ℕ → ℕ) (r v : ℕ) (b : Bound) (d : Core)
+            → ((q : ℕ) → Bounded first (bound g q) (h q))
+            → ((e : ℕ) → get_or g.least e 0 ≤ first e)
+            → Bounded first b v
+            → d.gpr ≡ update h r v
+            → Holds first (set_in elsewhere layout known g r b) d
+        set-in-holds g h r v b d regs least is same =
+            record {
+              regs = subst (λ (n : ℕ → ℕ). Known-of first small (assign anything g.regs r b) n) (sym same) (set-holds first small g.regs h r v b regs is);
+              least = least;
+              test = tt;
+            }
+
+        loaded-gpr : (k : Coding) (d : Reg) (m : Mem)
+            → exec (Inst.Op k (Op.Mov Size.S64 d (Rm.Mem m))) onto c ≡ some s
+            → s.core.gpr ≡ update c.gpr d.n (load_bytes c.mem 8 (address c.gpr m))
+        unfolding exec perform meaning
+        loaded-gpr k d m ran = by_coding k ran
+          where
+            performed : (e : Core) → perform (meaning (Op.Mov Size.S64 d (Rm.Mem m))) c ≡ some e
+                → e.gpr ≡ update c.gpr d.n (load_bytes c.mem 8 (address c.gpr m))
+            performed e did =
+                by_bind (read_all c (mem m 8 ∷ [])) _ did λ xs to_xs is.
+                  by_bind (load c 8 (address c.gpr m)) _ to_xs λ v to_v to_one.
+                    let is = subst (λ (vs : List ℕ). (write_back c (to_gpr d.n ∷ []) ((meaning (Op.Mov Size.S64 d (Rm.Mem m))).run vs c.flags)) ≡ some e)
+                      (sym (some-injective _ _ to_one)) is in
+                    ap (λ (u : Core). u.gpr) (sym (some-injective _ _ is)) ∙ ap (λ n. update c.gpr d.n n) (sym (found_value _ _ _ to_v))
+            by_coding : (k : Coding) → exec (Inst.Op k (Op.Mov Size.S64 d (Rm.Mem m))) onto c ≡ some s
+                → s.core.gpr ≡ update c.gpr d.n (load_bytes c.mem 8 (address c.gpr m))
+            by_coding Coding.Plain ran =
+                by_bind (perform (meaning (Op.Mov Size.S64 d (Rm.Mem m))) c) _ ran λ e did last.
+                  ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ last)) ∙ performed e did
+            by_coding Coding.Vex ran =
+                by_bind (perform (meaning (Op.Mov Size.S64 d (Rm.Mem m))) c) _ ran λ e did last.
+                  ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ last)) ∙ performed e did
+
+        pub facts-hold : (inst : Inst) (base line_next to : ℕ)
+            → onto ≡ base + line_next
+            → exec inst onto c ≡ some s
+            → s.pc ≡ base + to
+            → Holds first (after_facts elsewhere layout known f l inst line_next to) s.core
+        unfolding exec
+        facts-hold (Inst.Op k (Op.Mov Size.S64 d (Rm.Mem m))) base line_next to _ ran _ =
+            set-in-holds f c.gpr d.n _ _ s.core holds.regs holds.least (from-holds (locate layout known m) (address c.gpr m) (at_frame m)) (loaded-gpr k d m ran)
+        facts-hold (Inst.Push r) _ _ _ _ ran _ =
+            by_bind (push c (c.gpr r.n)) _ ran λ d to_d last.
+              set-in-holds f c.gpr rsp _ anything s.core holds.regs holds.least tt
+                (ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ last)) ∙ (pushed-is (c.gpr r.n) d to_d).1)
+        facts-hold (Inst.Pop r) _ _ _ _ ran _ =
+            by_bind (pop c) _ ran λ one to_one last.
+              let (value, regs) = popped-is one to_one in
+              set-in-holds (set_in elsewhere layout known f rsp anything) one.1.gpr r.n one.0 _ s.core
+                (set-in-holds f c.gpr rsp _ anything one.1 holds.regs holds.least tt regs).regs holds.least
+                (subst (Bounded first (from_frame l (value_of layout known rsp))) (sym value)
+                  (from-holds (value_of layout known rsp) (c.gpr rsp) λ k is. (top k is).0))
+                (ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ last)))
+        facts-hold (Inst.Call z) _ _ _ _ ran _ =
+            by_bind (push c onto) _ ran λ d to_d last.
+              set-in-holds f c.gpr rsp _ anything s.core holds.regs holds.least tt
+                (ap (λ (u : Core). u.gpr) (gone-core _ d s last) ∙ (pushed-is onto d to_d).1)
+        facts-hold Inst.Ret _ _ _ _ ran _ =
+            by_bind (pop c) _ ran λ one to_one last.
+              set-in-holds f c.gpr rsp _ anything s.core holds.regs holds.least tt
+                (ap (λ (u : Core). u.gpr) (gone-core one.0 one.1 s last) ∙ (popped-is one to_one).1)
+        facts-hold (Inst.LeaRip r z) _ _ _ _ ran _ =
+            set-in-holds f c.gpr r.n _ anything s.core holds.regs holds.least tt (ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ ran)))
+        facts-hold (Inst.Op k op) base line_next to e ran at_to =
+            line-holds first small f (Inst.Op k op) base line_next to c s (subst (λ n. exec (Inst.Op k op) n c ≡ some s) e ran) at_to holds
+        facts-hold inst base line_next to e ran at_to =
+            line-holds first small f inst base line_next to c s (subst (λ n. exec inst n c ≡ some s) e ran) at_to holds

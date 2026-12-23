@@ -25,6 +25,7 @@ The tool works out the least that has to be the same in both calls, by its rules
 
 - **taken to be the same in both calls**: is each of these public? For a pointer, this is about the address, not what is stored there.
 - **has to be off that part**: these bytes, counted from where a pointer points, must not be on the function's own part of the stack. That is up to the caller.
+- **in memory, has to be public, and off its own part of the stack** and **may not be public, as secrets are stored there**: only a certificate with ranges has these, such as the one for SHA-3. The first bytes must not depend on a secret, and the second must not overlap anything that you count as public.
 - **the watch ends**: the theorem says nothing about what happens after these places. `_overflow` is where Rattle's own check of the stack leads when there is no room left.
 
 Parameters come in `rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`, and then on the stack. A large result goes where `r11` points.
@@ -33,7 +34,7 @@ Parameters come in `rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`, and then on the st
 
 That doesn't show that the function leaks. The tool says what stood in the way:
 
-- **The timing may depend on what is read from memory**, such as a length in a struct or on the heap. That can be harmless, but the theorem has no way to say that such a value is public. This is the most common reason, and it rules out most code that uses the heap.
+- **The timing may depend on what is read from memory**, such as a length in a struct or on the heap. That can be harmless, but the certificates that this tool writes have no way to say that such a value is public. This is the most common reason, and it rules out most code that uses the heap. The certificate for SHA-3 can say it, but it came from a newer version of the tool that isn't here yet.
 - **It writes through a pointer that isn't a parameter**, or at an index. The theorem needs to know where writes land. The same goes for a write to an array on the stack at an index.
 - **It loses track of the stack pointer**, usually because the function sets it from another register.
 - **It calls itself**, directly or through others.
@@ -48,7 +49,7 @@ Some instructions aren't on Intel's list of steady ones (see [`Steady.antt`](../
 | [`decode.mjs`](decode.mjs) | reads the functions and their instructions from the program |
 | [`analyse.mjs`](analyse.mjs) | works out what is the same in both calls at each instruction, going round until nothing changes, and where a difference comes from |
 | [`infer.mjs`](infer.mjs) | starts with every parameter secret and gives up only those that it has to, for the function and all that it calls |
-| [`certificate.mjs`](certificate.mjs) | writes the answer into [`scripts/frame.antt`](../scripts/frame.antt), the text that all certificates share |
+| [`certificate.mjs`](certificate.mjs) | writes the answer into [`scripts/frame.antt`](../scripts/frame.antt), the text that all its certificates share |
 | [`find.mjs`](find.mjs) | the command |
 
-The two certificates in `proof/src` are exactly what this tool writes for those functions. The check on GitHub makes them again and compares.
+The two certificates for X25519 in `proof/src` are exactly what this tool writes for those functions. The check on GitHub makes them again and compares.

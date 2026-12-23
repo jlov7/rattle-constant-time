@@ -1,0 +1,171 @@
+-- The same as frame.antt, for a certificate that also speaks of ranges: buffers whose length is passed, and what in memory is
+-- public. The data are also what it writes, what has to be public and what may not be (`reach`, `told`, `apart`), and what is
+-- known of the registers and of what is saved on the stack (`facts`, `spills`).
+
+from Prim.Native.Nat use ℕ
+from Timing.Checker use Certificate, Left, Node, Part, check
+from Timing.Known use Known, Marks, Slot, Stretch, Value, beyond, code, frame, home, kept, number, public, saved, secret
+from Timing.Sound use sound
+from Timing.Statement use ConstantTime
+from Timing.Steady use listed
+from Timing.Watched use Code, Line, Tree, fork, leaf
+from Timing.Text use Text, spelled
+from Rattle.machine.types use Float, FloatUn, Reg as the-Reg, Scale, Size, Vreg, Width
+unfoldable from Rattle.parts.specs.Lay use lay_disp, lay_head, lay_rm, lay_vex, little
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.types use
+    AluOp, BitOp, BitsOp, Coding, Cond, FloatOp, Imm, Inst, Mem-Type as Mem, Narrow, Op-Type as Op, Rel, Rm,
+    ShiftOp, SyncOp, ThreeOp, UnaryOp, WideOp, Xm, vector-FloatLaneOp as FloatLaneOp, vector-Lane as Lane,
+    vector-LaneOp as LaneOp, vector-Long as Long, vector-Mix as Mix, vector-PackedOp as PackedOp,
+    vector-Whole as Whole
+from RattleIntegers.Integer use negsuc, pos
+from Timing.Together use are_inside, listed-is-careful
+from Timing.Bounds use Bound, Facts, Test, against, anything, compared, exactly, parameter, short, under, untested
+from Timing.Ranged use Every, Span, all_ranged, same-with-ranges
+from Timing.Spilled use Spill
+from Timing.Statement use Comparable, Placed
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Timing.Watched use watched
+from Rattle.x64.specs.State use State
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.LinesCheck use are_real
+from Timing.Seen use Seen
+from Timing.Statement use Elsewhere
+from Timing.Lines use HasText
+from Timing.Ordinary use IsVersion3
+from Timing.Processor use Begins, Steps, real-calls-with-ranges, state_of, went
+from Timing.Addresses use addresses
+from Rattle.x86_processor.specs.Instruction use Host, Registers
+from Rattle.x86_processor.specs.Internal.Permissions use permissions
+from RattleFunction.Processor use Cpu, Image, plain as with_rights
+from RattleLemmas.Memory use can_write
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev r : ℕ → the-Reg
+r n = record { n = n }
+abbrev x : ℕ → Vreg
+x n = record { n = n }
+abbrev line : Inst → ℕ → Line
+line inst next = record { inst = inst; next = next }
+abbrev slot : ℕ → ℕ → Value → Slot
+slot at size value = record { at = at; size = size; value = value }
+abbrev known : List Value → List Bool → List Bool → (flags uncarried : Bool) → Option Flags → List Slot → Known
+known values vectors highs flags uncarried exact slots = record {
+  values = values;
+  vectors = vectors;
+  highs = highs;
+  flags = flags;
+  uncarried = uncarried;
+  exact = exact;
+  slots = slots;
+}
+abbrev is : (c p z s o : Bool) → Option Flags
+is c p z s o = some (record { cf = some c; pf = some p; zf = some z; sf = some s; of = some o })
+abbrev stretch : ℕ → ℕ → Stretch
+stretch from to = record { from = from; to = to }
+abbrev marks : Option Stretch → (guarded constant : Bool) → Marks
+marks stray guarded constant =
+    record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none }
+abbrev plain : Marks
+plain = marks none false false
+abbrev off : Marks
+off = marks (some (stretch 0 0)) false false
+-- It misses all that is public too.
+abbrev off_apart : Marks
+off_apart = marks (some (stretch 0 0)) true false
+abbrev told_public : Marks
+told_public = marks none false true
+-- No run comes to such a line in the state that is given.
+abbrev unreached : Marks
+unreached = record { stray = none; guarded = false; constant = false; released = false; never = true; jumps = none }
+abbrev goes : List ℕ → Marks
+goes places = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = some places }
+abbrev node : ℕ → Known → Marks → List ℕ → Node
+node at known marks ahead = record { at = at; known = known; marks = marks; ahead = ahead; calls = none }
+-- A call of the function with this number.
+abbrev call : ℕ → ℕ → Known → List ℕ → Node
+call name at known ahead = record { at = at; known = known; marks = plain; ahead = ahead; calls = some name }
+
+pub as_compiled : spelled text lines ≡ true
+unfolding little lay_head lay_vex lay_disp lay_rm
+as_compiled = refl
+
+pub accepted : check listed lines certificate ≡ true
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌
+accepted = refl
+
+pub constant_time : ConstantTime listed lines certificate
+constant_time = sound listed lines certificate accepted
+
+abbrev b : (c p z s o : Bool) → Seen
+b c p z s o = record { cf = c; pf = p; zf = z; sf = s; of = o }
+
+pub no_open_flag : flags_settled labels lines certificate ≡ true
+no_open_flag = refl
+
+pub real_lines : are_real certificate.main.layout.size lines ≡ true
+real_lines = refl
+
+pub inside : are_inside certificate.main.layout lines ≡ true
+inside = refl
+
+abbrev facts_are : List Bound → List ℕ → Test → Facts
+facts_are regs least test = record { regs = regs; least = least; test = test }
+
+abbrev spill : ℕ → Bound → Spill
+spill place what = record { place = place; what = what }
+
+pub ranged : all_ranged certificate reach told apart facts spills lines ≡ true
+unfolding meaning longer
+ranged = refl
+
+-- Whatever the secrets are, two calls that can be compared look the same, for any number of steps, if the bytes in `reach` are
+-- off the function's own part of the stack, those in `told` are public, none of those in `apart` is, and none of them is past the
+-- end of memory.
+pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → Every (Elsewhere base low Shared certificate.main.layout) s.core.gpr reach
+    → Every Shared s.core.gpr told
+    → Every (λ a. ¬ Shared a) s.core.gpr apart
+    → (steps : ℕ)
+    → watched listed lines base steps s ≡ watched listed lines base steps t
+same_for_all = same-with-ranges listed lines certificate labels reach told apart facts spills listed-is-careful accepted no_open_flag inside
+      ranged
+
+-- On a processor with the features that Rattle asks for, and a program that has these bytes, with any fixed rights to memory:
+-- two calls go through the same instructions, whatever the secrets are, for as long as `exec` has a result.
+pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ → Bool)
+    → IsVersion3 machine
+    → (base low : ℕ) (Shared : ℕ → Type 0)
+    → HasText image base text
+    → base + certificate.main.layout.size < 2 ^ 47
+    → low + certificate.main.layout.span < 2 ^ 64
+    → (certificate.main.layout.aligned ≡ true → low % 64 ≡ 0)
+    → ((a : ℕ) → Shared a →
+      Elsewhere base low Shared certificate.main.layout a
+      × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
+    → (one other : Cpu Registers)
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters certificate.main.arguments
+      (state_of machine image readable writable one) (state_of machine image readable writable other)
+    → ((r : ℕ) → (state_of machine image readable writable one).core.gpr r < 2 ^ 64)
+    → Every (Elsewhere base low Shared certificate.main.layout) (state_of machine image readable writable one).core.gpr reach
+    → Every Shared (state_of machine image readable writable one).core.gpr told
+    → Every (λ a. ¬ Shared a) (state_of machine image readable writable one).core.gpr apart
+    → (count : ℕ) {end_one end_other : Cpu Registers}
+    → (goes_one : Steps machine image readable writable count one end_one) (goes_other : Steps machine image readable writable count other end_other)
+    → let seen = watched listed lines base count (state_of machine image readable writable one) in
+      (seen ≡ watched listed lines base count (state_of machine image readable writable other))
+      × Begins (addresses seen.events) (went machine image readable writable goes_one)
+      × Begins (addresses seen.events) (went machine image readable writable goes_other)
+on_the_processor machine image readable writable version base low Shared loaded room fits aligned shared one other same small off are_public are_secret count goes_one goes_other =
+    real-calls-with-ranges machine image readable writable listed lines certificate labels text reach told apart facts spills listed-is-careful
+      accepted no_open_flag inside real_lines as_compiled ranged version base low Shared loaded room fits aligned shared one other same small off are_public are_secret
+      count goes_one goes_other

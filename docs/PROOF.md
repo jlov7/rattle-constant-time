@@ -4,7 +4,7 @@ For readers who know some formal verification. The [README](../README.md) has th
 
 ## The theorem
 
-There are two certificates: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, and [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`. Each file ends with the same two theorems about its own certificate. The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
+There are three certificates: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for a step of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two. The third has more premises, and [has its own section](#ranges-the-step-of-sha-3). The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
 
 **`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. For `secret_to_public` there are two pointers, `rdi` and `rsi`, and `rdx` may differ. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
 
@@ -13,7 +13,7 @@ What the watcher sees is in [`Watched.antt`](../proof/src/Watched.antt): the add
 **`on_the_processor`.** Two runs of the processor from such states go through the same instruction addresses, one after another, for as long as `exec` has a result. This is about one thread that runs alone, with fixed rights to memory, on a processor with the x86-64-v3 features. It is about the addresses of instructions. The accesses to memory that the watcher sees are those of `exec`.
 
 <details>
-<summary>Both statements, as AnTT reads them</summary>
+<summary>Both statements for X25519, as AnTT reads them</summary>
 
 ```
 pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
@@ -61,25 +61,91 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 | `OffStack` | the 32 bytes at `rdi` are off the function's part of the stack, which goes from 1,464 bytes (1,432 for `secret_to_public`) below the stack pointer on entry to the end of the return address |
 | `HasText`, `IsVersion3` | for the processor only: the bytes are in memory, and the processor has the features |
 
-`aligned` is false in both certificates, so the premise about it always holds. It is there for functions that round their stack pointer.
+For SHA-3 all of these hold too, except that [ranges](#ranges-the-step-of-sha-3) take the place of `OffStack`.
 
-`Shared` stands for addresses that hold public constants. These certificates rely on none, so it can be taken as empty.
+`aligned` is false in all three certificates, so the premise about it always holds. It is there for functions that round their stack pointer.
+
+`Shared` stands for addresses that hold public constants. The two for X25519 rely on none, so it can be taken as empty.
 
 `OffStack` is needed. [`Example.antt`](../proof/src/Example.antt) has a small function that stores a secret through a pointer. With the pointer elsewhere, the theorem applies to it for any two secrets (`theorem_applies`). With the pointer to its own stack, two runs look different (`is_needed`).
+
+### Ranges: the step of SHA-3
+
+`extract_lanes` gets a pointer to the state in `rdi`, a pointer to a buffer in `rsi`, and a number of words in `rcx`. The state is 200 bytes. The eight after it say how far it may be read and how far it has been. The function branches on those, so they have to be public, though they lie next to the secret state. And where it writes depends on how far it has got.
+
+So its certificate also has three lists of ranges. A range is counted from where a register points on entry, and its length may depend on another register.
+
+| List | What the caller has to see to | Here |
+| --- | --- | --- |
+| `told` | these bytes are public: they are in `Shared`, so they are the same in both calls and off the function's part of the stack | the 8 bytes at `rdi + 200` |
+| `apart` | none of these bytes is in `Shared`, as secrets are stored there | `rcx` words at `rsi`, and the 200 bytes at `rdi` |
+| `reach` | these bytes are off the function's part of the stack | `rcx` words at `rsi`, and the 208 bytes at `rdi` |
+
+No range may go past the end of memory, and registers hold numbers below 2^64. The same in both calls are `rcx`, `rsi`, `rdi`, `r14`, `r15`, the stack pointer, the return address, the permissions of memory and all that is in `Shared`. The function's part of the stack goes from 312 bytes below the stack pointer on entry to the end of the return address, and that takes in what the function it calls uses. All else may differ, so the state may.
+
+[`ExtractLanesExample.antt`](../proof/src/ExtractLanesExample.antt) has calls that meet all of this, for any two states and any number of words below 65,536 (`theorem_applies`). For one state, it shows that the function returns, with and without stirring on the way. It also puts the buffer over the eight public bytes. Then every other premise still holds, and two states look different (`state_shows`).
+
+Two things are left to the caller or not said at all. That the eight bytes don't depend on a secret is for the caller to see to. In SHA-3, they depend on how much has been put in and taken out. And nothing here shows that the reads stay within the state, as nothing in this function compares how far it has been read with 200. What such a read gives is taken to be secret, wherever it is. rattle-sha3's own proofs say that the reads do stay within: less than 200 bytes may be read, and the index stays within those. This theorem doesn't use that.
+
+<details>
+<summary>Both statements for this step, as AnTT reads them</summary>
+
+```
+pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → Every (Elsewhere base low Shared certificate.main.layout) s.core.gpr reach
+    → Every Shared s.core.gpr told
+    → Every (λ a. ¬ Shared a) s.core.gpr apart
+    → (steps : ℕ)
+    → watched listed lines base steps s ≡ watched listed lines base steps t
+```
+
+```
+pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ → Bool)
+    → IsVersion3 machine
+    → (base low : ℕ) (Shared : ℕ → Type 0)
+    → HasText image base text
+    → base + certificate.main.layout.size < 2 ^ 47
+    → low + certificate.main.layout.span < 2 ^ 64
+    → (certificate.main.layout.aligned ≡ true → low % 64 ≡ 0)
+    → ((a : ℕ) → Shared a →
+      Elsewhere base low Shared certificate.main.layout a
+      × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
+    → (one other : Cpu Registers)
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters certificate.main.arguments
+      (state_of machine image readable writable one) (state_of machine image readable writable other)
+    → ((r : ℕ) → (state_of machine image readable writable one).core.gpr r < 2 ^ 64)
+    → Every (Elsewhere base low Shared certificate.main.layout) (state_of machine image readable writable one).core.gpr reach
+    → Every Shared (state_of machine image readable writable one).core.gpr told
+    → Every (λ a. ¬ Shared a) (state_of machine image readable writable one).core.gpr apart
+    → (count : ℕ) {end_one end_other : Cpu Registers}
+    → (goes_one : Steps machine image readable writable count one end_one) (goes_other : Steps machine image readable writable count other end_other)
+    → let seen = watched listed lines base count (state_of machine image readable writable one) in
+      (seen ≡ watched listed lines base count (state_of machine image readable writable other))
+      × Begins (addresses seen.events) (went machine image readable writable goes_one)
+      × Begins (addresses seen.events) (went machine image readable writable goes_other)
+```
+
+</details>
 
 ### What it doesn't give
 
 - Neither theorem says that a run gets to the end. Both runs could fault, at the same step.
 - The watch ends when the function returns, or goes to `_overflow`, which is where Rattle's own check of the stack leads. That check compares the stack pointer with `r15`.
-- `all_pointed`, `check` and the other tests in the file are computed by AnTT on each certificate. They say nothing about other code.
+- `all_pointed`, `all_ranged`, `check` and the other tests in the file are computed by AnTT on each certificate. They say nothing about other code.
 
 ## How the proof goes
 
 1. **The checker** (`check`) goes through a certificate. For each instruction the certificate says which registers and stack bytes are the same in both runs, and which addresses are known. The checker computes what is left after the instruction and compares. It refuses if an address, a branch or an operand that shows could depend on a secret.
-2. **Soundness.** If it accepts, two runs that start alike stay alike, by induction on the steps. The certificate has a part for each function, so one that is called a hundred times is checked once.
+2. **Soundness.** If it accepts, two runs that start alike stay alike, by induction on the steps. For X25519, the certificate has a part for each function, so one that is called a hundred times is checked once.
 3. **Both fault or neither** (`flags_settled`, `are_inside`). `exec` has no result for some steps, for example one that uses a flag that Intel leaves undefined. Runs that use the same addresses, and settled flags, have a result at the same steps. So the theorem needs no premise about faults.
 4. **Stores through pointers** (`all_pointed`). A function writes its result where the caller says. If that were on its own stack, a secret could go over something that it relies on. Each function lists the bytes that it writes through its parameters. At each call AnTT computes that what is handed over is clear of what the calling functions still need. Only the first function's pointers are left as a premise.
-5. **The processor** (`are_real`, `spelled`). Rattle proves that when `exec` has a result, the processor's step agrees with it. This proof uses that theorem as it is.
+5. **Loads and stores in ranges** (`all_ranged`), for the step of SHA-3 in place of 4. At each instruction the certificate says what is known of the registers: that one still holds a pointer as it was passed, or that an index is below the length, which AnTT works out from the comparisons in the code. It says the same of what the function has saved on its stack, so an index is still known to be in range after the call that stirs the state. From that AnTT computes that each load of something public, and each store, stays in its range. The function that is called is followed as if its code stood at the call.
+6. **The processor** (`are_real`, `spelled`). Rattle proves that when `exec` has a result, the processor's step agrees with it. This proof uses that theorem as it is.
 
 | Files in `proof/src` | |
 | --- | --- |
@@ -87,23 +153,27 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 | `Checker`, `Known`, `Text` | the checker, what it knows at each place, and the encoding of the bytes |
 | `Relation`, `Reading`, `Writing`, `Outcomes`, `Steps`, `Moves`, `Weaken`, `Untouched` | each instruction keeps two runs alike |
 | `Calls`, `Sound`, `Discharge`, `Pointed`, `Unmarked` | whole runs, calls, and stores through pointers |
+| `Bounds`, `Spilled`, `Ranged` | what is known of indexes, in registers and on the stack, and loads and stores in ranges |
 | `Seen`, `Settled`, `Ready`, `LabelCheck`, `LabelsHold`, `Level`, `Alongside`, `Together` | flags, faults, and the theorem on `exec` |
 | `LinesCheck`, `There`, `Ordinary`, `Lines`, `Addresses`, `Processor` | from `exec` to the processor |
-| `X25519`, `PublicKey`; `ExampleCode`, `Example` | the results; the example |
+| `X25519`, `PublicKey`, `ExtractLanes` | the results |
+| `ExampleCode`, `Example`; `ExtractLanesExample` | the examples |
 
 ## What has to be trusted
 
 - **AnTT**, with its built-in arithmetic. It reports that nothing is assumed.
 - **Rattle's model of the processor**, and that a real one shows no more than the watcher sees.
-- **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. This code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names.
-- **`scripts/audit.py`**, which compares the bytes in both certificates with the library, and checks the parts of each that belong to the statement. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), which both files share, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the library.
+- **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. The X25519 code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names. On what may be secret, the SHA-3 code uses only moves, `xor`, `andn` and `rorx`.
+- **`scripts/audit.py`**, which compares the bytes in the certificates with the libraries, and checks the parts of each that belong to the statement. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), or in [`scripts/frame-ranges.antt`](../scripts/frame-ranges.antt) for a certificate with ranges, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the libraries.
 - **The statement itself.** A proof is only as good as what it says, so please read it.
 
-The analysis in the certificates doesn't have to be trusted, nor the [tool](../search/README.md) that wrote them, nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, and where the result goes. `scripts/audit.py` checks that they are what this page says.
+The analysis in the certificates doesn't have to be trusted, nor the tools that wrote them (the [one here](../search/README.md) for X25519, and a newer one for SHA-3), nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, where the result goes, and the three lists of ranges. `scripts/audit.py` checks that they are what this page says.
 
-## The library
+## The libraries
 
 `x25519/library.elf` was compiled by Rattle at the commit in `scripts/setup.sh`, with `--unproved -O3`, from rattle-x25519 at the commit in [NOTICE](../NOTICE). A function was added to the end of each module that mentions the module's functions, so that the compiler keeps them. No function was edited. Compiling needs Rattle's whole toolchain, which takes hours to build, so there is no script for it here. Its SHA-256 is `4dffb912b2e606a4e3c1ca7b9558fba06c71f3bee812112f0fe4329aede702fc`.
+
+`sha3/library.elf` was made in the same way from rattle-sha3, at the commit in NOTICE. Its SHA-256 is `7926de036846c93e350f38770e59a8e69ec65ec9651adc8a9b7a6af0224b4d28`.
 
 ## Related work
 
@@ -111,4 +181,4 @@ The analysis in the certificates doesn't have to be trusted, nor the [tool](../s
 - [Barthe and others (CCS 2014)](https://inria.hal.science/hal-01101950/document) verify a type system for constant time in Coq, on a language of the CompCert compiler just above assembly.
 - [Barthe and others (POPL 2020)](https://eprint.iacr.org/2019/926) prove that a version of CompCert preserves constant time.
 
-Here one verified checker runs on the bytes that an ordinary optimizing compiler wrote, with no proof script for either function, and on the processor model where that compiler's own proof ends (there, for the addresses of instructions only). A search found no earlier work on constant time for Rattle. That isn't proof that there is none.
+Here one verified checker runs on the bytes that an ordinary optimizing compiler wrote, with no proof script for any of the functions, and on the processor model where that compiler's own proof ends (there, for the addresses of instructions only). A search found no earlier work on constant time for Rattle. That isn't proof that there is none.

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Runs the checks that the README shows. Run scripts/setup.sh first.
 
-1. The bytes in the certificates are those of the compiled library.
+1. The bytes in the certificates are those of the compiled programs.
 2. AnTT accepts the proofs, and they assume nothing.
-3. AnTT refuses each certificate when one thing in it is made false, three times over, so an acceptance means something.
+3. AnTT refuses each certificate when one thing in it is made false, in several ways, so an acceptance means something.
 
 usage: scripts/verify.py
        scripts/verify.py PROGRAM CERTIFICATE...    checks others, such as search/find.mjs writes: only 1 and 2, and it says
@@ -28,15 +28,28 @@ MODULES = {
     "X25519": ("on_the_processor", "X25519 key agreement is constant-time"),
     "PublicKey": ("on_the_processor", "making a public key is constant-time"),
     "Example": ("is_needed", "a small example, and why the condition on the result is needed"),
+    "ExtractLanes": ("on_the_processor", "a step of writing out SHA-3's result is constant-time"),
+    "ExtractLanesExample": ("state_shows", "runs of it, and why its result can't go over public data"),
 }
-# The certificates: where the code starts, and a name for the lines below.
-CERTIFICATES = {"X25519": (45568, "key agreement"), "PublicKey": (45504, "public key")}
 # A change to a certificate, and the declaration that AnTT then has to refuse.
-FALSE_CLAIMS = [
-    ("the code has another first byte", r"(\(fork START \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled"),
+FIRST_BYTE = ("the code has another first byte", r"(\(fork START \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled")
+X25519 = [
+    FIRST_BYTE,
     ("it writes 31 bytes, not 32", r"(\(fork 0 \[ record \{ register = 7; from = 0; to = )32", r"\g<1>31", "pointed"),
     ("the secret key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){6})public", r"\1secret", "accepted"),
 ]
+SHA3 = [
+    FIRST_BYTE,
+    ("only half of its place in the state is public", r"(^told = .*?to = )208", r"\g<1>204", "ranged"),
+    ("secrets may go over what is public", r"^apart = .*$", "apart = []", "ranged"),
+    ("the length may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){1})public", r"\1secret", "accepted"),
+]
+# The certificates: where the code starts, a name for the lines below, and what is false about each.
+CERTIFICATES = {
+    "X25519": (45568, "key agreement", X25519),
+    "PublicKey": (45504, "public key", X25519),
+    "ExtractLanes": (16544, "SHA-3 output", SHA3),
+}
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 
 
@@ -120,7 +133,7 @@ def check_ours(project: Path) -> None:
     start = time.time()
 
     audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py"], capture_output=True, text=True)
-    expect(audit.returncode == 0, "the certificates have the bytes of the compiled library", audit.stderr)
+    expect(audit.returncode == 0, "the certificates have the bytes of the compiled programs", audit.stderr)
 
     for module, (theorem, what) in MODULES.items():
         source = (PROOF / f"src/{module}.antt").read_text()
@@ -129,12 +142,12 @@ def check_ours(project: Path) -> None:
         clean, report = assumes_nothing(PROOF, module)
         expect(clean, NOTHING, report)
 
-    for module, (first, name) in CERTIFICATES.items():
+    for module, (first, name, false_claims) in CERTIFICATES.items():
         certificate = (PROOF / f"src/{module}.antt").read_text()
         (project / "src/Certificate.antt").write_text(certificate)
         accepted, said = check(project, "Certificate")
         expect(accepted, f"{name}: a copy of the certificate is accepted", said[:2000])
-        for what, pattern, change, refused in FALSE_CLAIMS:
+        for what, pattern, change, refused in false_claims:
             text, count = re.subn(pattern.replace("START", str(first)), change, certificate, count=1, flags=re.M)
             if count != 1 or text == certificate:
                 sys.exit(f"verify: couldn't make the false claim that {what}")
