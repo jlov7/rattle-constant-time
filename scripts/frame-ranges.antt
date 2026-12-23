@@ -24,7 +24,7 @@ from RattleIntegers.Integer use negsuc, pos
 from Timing.Together use are_inside, listed-is-careful
 from Timing.Bounds use Bound, Facts, Test, against, anything, compared, exactly, parameter, short, under, untested
 from Timing.Ranged use Every, KeepsTo, Span, all_ranged, same-with-ranges
-from Timing.Counted use Count, Over, Rule, over, unclear
+from Timing.Counted use Count, Over, Rule, beneath, over, unclear
 from Timing.Spilled use Spill
 from Timing.Statement use Comparable, Placed
 from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
@@ -124,8 +124,8 @@ facts_are regs least test = record { regs = regs; least = least; test = test }
 abbrev spill : ℕ → Bound → Spill
 spill place what = record { place = place; what = what }
 
-abbrev count_is : ℕ → List Over → Bool → Option ℕ → Count
-count_is ahead parts at_zero tested = record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested }
+abbrev count_is : ℕ → List Over → Bool → Option ℕ → Bool → Count
+count_is ahead parts at_zero tested lost = record { ahead = ahead; parts = parts; at_zero = at_zero; tested = tested; lost = lost }
 
 pub ranged : all_ranged certificate rule reach told apart facts spills counts lines ≡ true
 unfolding meaning longer

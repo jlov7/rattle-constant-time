@@ -4,7 +4,7 @@ For readers who know some formal verification. The [README](../README.md) has th
 
 ## The theorem
 
-There are five certificates: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two. Those for SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3). The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
+There are six certificates: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt), [`AppendBytes.antt`](../proof/src/AppendBytes.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two. Those for SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3). The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
 
 **`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. For `secret_to_public` there are two pointers, `rdi` and `rsi`, and `rdx` may differ. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
 
@@ -63,7 +63,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 
 For SHA-3 all of these hold too, except that [ranges](#ranges-the-steps-of-sha-3) take the place of `OffStack`.
 
-`aligned` is false in all five certificates, so the premise about it always holds. It is there for functions that round their stack pointer.
+`aligned` is false in all six certificates, so the premise about it always holds. It is there for functions that round their stack pointer.
 
 `Shared` stands for addresses that hold public constants. The two for X25519 rely on none, so it can be taken as empty.
 
@@ -73,7 +73,7 @@ For SHA-3 all of these hold too, except that [ranges](#ranges-the-steps-of-sha-3
 
 `extract_lanes` gets a pointer to the state in `rdi`, a pointer to a buffer in `rsi`, and a number of words in `rcx`. The state is 200 bytes. The eight after it say how far it may be read and how far it has been. The function branches on those, so they have to be public, though they lie next to the secret state. And where it writes depends on how far it has got.
 
-So its certificate also has three lists of ranges, and so do the other two. A range is counted from where a register points on entry, and its length may depend on another register.
+So its certificate also has three lists of ranges, and so do the other three. A range is counted from where a register points on entry, and its length may depend on another register.
 
 | List | What the caller has to see to | For `extract_lanes` |
 | --- | --- | --- |
@@ -101,13 +101,17 @@ The ranges are smaller: `told` is the 8 bytes at `rdi + 200`, `apart` the 200 by
 
 `append_byte` gets the state in `rdi`, the address of the number in `rsi`, and the byte in `dl`. The number has to be below 200. `told` is its four bytes, `apart` the 200 bytes of the state, and `reach` both. So the two can't overlap. `rdi`, `rsi`, `r14` and `r15` are the same in both calls, and its part of the stack is the return address.
 
+`append_bytes` gets the state in `rdi`, the message in `rsi`, and its length in `rdx`. It XORs byte `i` into the state at the number at `rdi + 204` plus `i`, with a second loop that does four bytes at a time, and at the end it adds the length to the number. So a place is the sum of a number from memory and an index, and the rule speaks of both: when the function is called, the number is below 200, **and with `rdx` added to it, it is at most 200**. `told` is the four bytes of the number, `apart` the 200 bytes of the state, and `reach` the 208 bytes at `rdi`. `rdx`, `rsi`, `rdi`, `r14` and `r15` are the same in both calls, and its part of the stack goes from 8 bytes below the stack pointer on entry to the end of the return address. The state and the message may differ, except where the message overlaps what is public or the return address.
+
 For `extract_lanes` the rule is `none`, and then `KeepsTo` asks for nothing.
 
 From the rule on, the proof follows the number. At each instruction the certificate says that memory holds a number that keeps to the rule plus some constant, and that a register holds it plus a constant, or that divided by 2, 4 or 8. If the raised number isn't the rate, it keeps to the rule again: it was below the rate, both are multiples of 8, and it was raised by 8. Every other store has to go to the function's own stack or to bytes in `apart`, so it can't change the number or the rate.
 
-[`AppendLanesExample.antt`](../proof/src/AppendLanesExample.antt) has calls that meet all of this, for a rate of 136, as in SHA3-256, every number below it that is a multiple of 8, any number of words below 2^64, and any two states and messages (`theorem_applies`). For one state and message, it shows that the function returns, with and without stirring on the way. It also starts with a number of 200. Then every other premise still holds, the first word goes over the rate and the number, and two messages look different (`message_shows`). [`AppendByteExample.antt`](../proof/src/AppendByteExample.antt) has the calls for `append_byte`.
+Where the rule also speaks of a register, the proof follows sums. Where the code adds an index that it has shown to be below what that register held on entry, the certificate says how far the sum is below 200, at least, and a shift right by 3 keeps that. A store of eight bytes at eight times the result then stays within the state, as 200 is a multiple of 8. Once the length is added to the number in memory, nothing more is said of that number. So this theorem doesn't show that another call may follow: the rule has to be shown again.
 
-rattle-sha3 [states the same rule](https://github.com/mikekelly/rattle-sha3/blob/74185faa48d67e42f3b32d1404e2fdb7fa183626/sha3/src/sponge.rt) as contracts of its own, so a caller in Rattle has to show it anyway. That those are about these bytes of memory isn't proved here. And as before, that the rate and the number don't depend on a secret is for the caller to see to.
+[`AppendLanesExample.antt`](../proof/src/AppendLanesExample.antt) has calls that meet all of this, for a rate of 136, as in SHA3-256, every number below it that is a multiple of 8, any number of words below 2^64, and any two states and messages (`theorem_applies`). For one state and message, it shows that the function returns, with and without stirring on the way. It also starts with a number of 200. Then every other premise still holds, the first word goes over the rate and the number, and two messages look different (`message_shows`). [`AppendByteExample.antt`](../proof/src/AppendByteExample.antt) has the calls for `append_byte`. [`AppendBytesExample.antt`](../proof/src/AppendBytesExample.antt) has them for `append_bytes`, for every number and length that the rule allows, with runs that return through both loops. It also starts with a number of 199 and 19 bytes, where the state is right below the function's part of the stack. Then only the second half of the rule fails, two bytes of the message go over the return address, and two messages look different (`message_shows`).
+
+rattle-sha3 [states these rules, or stricter ones,](https://github.com/mikekelly/rattle-sha3/blob/74185faa48d67e42f3b32d1404e2fdb7fa183626/sha3/src/sponge.rt) as contracts of its own, so a caller in Rattle has to show it anyway. For `append_bytes` it asks that the number and the length together are below the rate. That those are about these bytes of memory isn't proved here. And as before, that the rate and the number don't depend on a secret is for the caller to see to.
 
 <details>
 <summary>Both statements for the steps of SHA-3, as AnTT reads them</summary>
@@ -180,14 +184,14 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 | `Bounds`, `Spilled`, `Counted`, `Ranged` | what is known of indexes, in registers, on the stack and by a rule about a number in memory, and loads and stores in ranges |
 | `Seen`, `Settled`, `Ready`, `LabelCheck`, `LabelsHold`, `Level`, `Alongside`, `Together` | flags, faults, and the theorem on `exec` |
 | `LinesCheck`, `There`, `Ordinary`, `Lines`, `Addresses`, `Processor` | from `exec` to the processor |
-| `X25519`, `PublicKey`, `AppendLanes`, `AppendByte`, `ExtractLanes` | the results |
-| `ExampleCode`, `Example`; `AppendLanesExample`, `AppendByteExample`, `ExtractLanesExample` | the examples |
+| `X25519`, `PublicKey`, `AppendLanes`, `AppendByte`, `AppendBytes`, `ExtractLanes` | the results |
+| `ExampleCode`, `Example`; `AppendLanesExample`, `AppendByteExample`, `AppendBytesExample`, `ExtractLanesExample` | the examples |
 
 ## What has to be trusted
 
 - **AnTT**, with its built-in arithmetic. It reports that nothing is assumed.
 - **Rattle's model of the processor**, and that a real one shows no more than the watcher sees.
-- **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. The X25519 code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names. On what may be secret, the SHA-3 code uses only moves, `xor`, `andn` and `rorx`, and in `append_byte` one `shlx`.
+- **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. The X25519 code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names. On what may be secret, the SHA-3 code uses only moves, `xor`, `andn` and `rorx`, and in `append_byte` and `append_bytes` also `shlx`.
 - **`scripts/audit.py`**, which compares the bytes in the certificates with the libraries, and checks the parts of each that belong to the statement. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), or in [`scripts/frame-ranges.antt`](../scripts/frame-ranges.antt) for a certificate with ranges, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the libraries.
 - **The statement itself.** A proof is only as good as what it says, so please read it.
 

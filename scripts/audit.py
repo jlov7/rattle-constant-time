@@ -37,12 +37,14 @@ class Range(NamedTuple):
 
 class Rule(NamedTuple):
     """What a number of four bytes in memory has to keep to when the function is called: it is below a limit, and both are
-    multiples of `step`. Both are at a fixed distance from where a register points. Without a `limit`, that is `most`."""
+    multiples of `step`. Both are at a fixed distance from where a register points. Without a `limit`, that is `most`. With what
+    `asked` holds added, it is still at most the limit."""
     register: str
     place: int
     limit: int | None
     step: int
     most: int
+    asked: str | None = None
 
 
 class Claim(NamedTuple):
@@ -103,6 +105,17 @@ CLAIMS = {
         apart=(Range("rdi", 0, 200),),
         rule=Rule("rsi", 0, None, 1, 200),
     ),
+    "AppendBytes": Claim(
+        "sha3::sponge::impl-KeccakState::append_bytes",
+        ("rdx", "rsi", "rdi", "r14", "r15"),
+        8,
+        8,
+        (Range("rdi", 0, 208),),
+        (),
+        told=(Range("rdi", 204, 208),),
+        apart=(Range("rdi", 0, 200),),
+        rule=Rule("rdi", 204, None, 1, 200, "rdx"),
+    ),
 }
 # The compiled program that each is about.
 PROGRAMS = {
@@ -111,6 +124,7 @@ PROGRAMS = {
     "ExtractLanes": "sha3/library.elf",
     "AppendLanes": "sha3/library.elf",
     "AppendByte": "sha3/library.elf",
+    "AppendBytes": "sha3/library.elf",
 }
 # The part that the theorem is about, in full.
 PART = re.compile(
@@ -135,7 +149,7 @@ WORDS = re.compile(
     r"|layout|depth|span|size|frozen|aligned|start|parameters|arguments|entry|left|registers|vectors|highs"
     r"|main|others|exits|register|from|to"
     r"|unit|count|told_public|off_apart|facts_are|spill|anything|parameter|short|under|exactly|untested|compared|against"
-    r"|told_and_off|place|limit|step|most|count_is|over|unclear"
+    r"|told_and_off|place|limit|step|most|asked|count_is|over|beneath|unclear"
 )
 # What is claimed of the whole: which part is the first, and where the watch may end.
 WHOLE = re.compile(r"  main = part;\n  others = ([^;]*);\n  exits = ([^;]*);\n")
@@ -244,11 +258,15 @@ def read_rule(text: str) -> Rule | None:
     """What a number in memory has to keep to, if anything."""
     if text == "none":
         return None
-    item = r"some \(record \{ register = (\d+); place = (\d+); limit = (?:none|some (\d+)); step = Scale\.X([1248]); most = (\d+) \}\)"
+    item = (
+        r"some \(record \{ register = (\d+); place = (\d+); limit = (?:none|some (\d+)); step = Scale\.X([1248]); most = (\d+); "
+        r"asked = (?:none|some (\d+)) \}\)"
+    )
     found = re.fullmatch(item, text)
-    if not found or int(found[1]) >= len(REGISTERS):
+    if not found or max(int(found[1]), int(found[6] or 0)) >= len(REGISTERS):
         sys.exit("audit: the rule about a number in memory can't be read")
-    return Rule(REGISTERS[int(found[1])], int(found[2]), int(found[3]) if found[3] else None, int(found[4]), int(found[5]))
+    limit, asked = int(found[3]) if found[3] else None, REGISTERS[int(found[6])] if found[6] else None
+    return Rule(REGISTERS[int(found[1])], int(found[2]), limit, int(found[4]), int(found[5]), asked)
 
 
 def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
@@ -328,7 +346,8 @@ def can_be_met(claim: Claim) -> None:
             sys.exit("audit: a range goes by a register that may differ between the calls")
         if r.end + r.unit > 2**47:
             sys.exit("audit: a range goes further than the memory of a program")
-    pointers = {"rsp", *(r.register for r in (*claim.writes, *told, *apart)), *([claim.rule.register] if claim.rule else [])}
+    # Rattle keeps addresses in r14 and r15.
+    pointers = {"rsp", "r14", "r15", *(r.register for r in (*claim.writes, *told, *apart)), *([claim.rule.register] if claim.rule else [])}
     if any(r.count in pointers for r in (*claim.writes, *told, *apart)):
         sys.exit("audit: a range is as long as an address says, which is more than a caller can meet")
     if any(r.register == "rsp" and r.start < claim.above for r in (*claim.writes, *told)):
@@ -339,11 +358,16 @@ def can_be_met(claim: Claim) -> None:
         sys.exit("audit: some bytes have to be public, and may not be: at best a call of length 0 meets this")
     if not claim.rule:
         return
-    # The number and its limit are public, and don't overlap. So 0 keeps to the rule, with `most` or the step for the limit.
-    register, place, limit, step, most = claim.rule
+    # The number and its limit are public, and don't overlap. So 0 keeps to the rule, with `most` or the step for the limit. What
+    # is asked for on top can be 0 too. That it isn't an address is only known of the registers above, so `describe` says it.
+    register, place, limit, step, most, asked = claim.rule
     places = [place] if limit is None else [place, limit]
     if register not in claim.public:
         sys.exit("audit: a number in memory is found by a register that may differ between the calls")
+    if asked and asked not in claim.public:
+        sys.exit("audit: how much room there has to be goes by a register that may differ between the calls")
+    if asked in pointers:
+        sys.exit("audit: there has to be as much room as an address says, which is more than a caller can meet")
     if not all(any(r.register == register and r.start <= at and at + 4 <= r.end for r in told) for at in places):
         sys.exit("audit: a number in memory that has to keep to a rule isn't said to be public")
     if limit is not None and abs(place - limit) < 4:
@@ -380,12 +404,15 @@ def describe(claim: Claim, covered: dict[int, int]) -> str:
         lines.insert(5, f"  may not be public, as secrets are stored there: {in_words(claim.apart)}")
         lines.insert(6, "    (so a call where these overlap isn't covered, and that can limit how long they may be)")
     if claim.rule:
-        register, place, limit, step, most = claim.rule
+        register, place, limit, step, most, asked = claim.rule
         number = f"  when it is called, the number in the 4 bytes at {register} + {place} has to be below"
         if limit is None:
             lines.insert(7, f"{number} {most}")
         else:
             lines.insert(7, f"{number} the one at {register} + {limit}, and that at most {most}")
+        if asked:
+            lines.insert(8, f"    and with {asked} added to it, still at most {most if limit is None else 'that one'}")
+            lines.insert(9, f"    (so {asked} has to be a length, and not an address)")
         if step > 1:
             lines.insert(8, f"    ({'it has' if limit is None else 'both have'} to be a multiple of {step})")
     lines.append("  and as always: its part of the stack and these ranges lie within memory, and the program below 2^47")
