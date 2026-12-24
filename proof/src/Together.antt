@@ -80,13 +80,13 @@ mod _ (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) 
   abbrev certified : (part_holds steady code it it.main && others_hold steady code it it.others) ≡ true
   certified = certified_by steady code it checked
 
-  abbrev run : ℕ → State → Watched
+  abbrev pub run : ℕ → State → Watched
   run = watched steady code base
 
   abbrev line_run : ℕ → Option Line → State → Watched
   line_run n = watched_line steady code base (run n)
 
-  abbrev Together : ℕ → Type 1
+  abbrev pub Together : ℕ → Type 1
   Together n =
       (at : Position) (s t : State)
       → Meets steady code it certified base Shared permissions (free steady code it base Shared permissions) at s t
@@ -101,7 +101,7 @@ mod _ (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) 
       ∙ ap (λ a. record { events = [ runs a ]; end = leaves }) same
       ∙ sym (ap (λ o. line_run n o t) (subst (Away code base) same away))
 
-  together : (n : ℕ) → Together n
+  pub together : (n : ℕ) → Together n
   together zero _ _ _ _ _ _ = refl
   together (suc n) at s t meet fair labelled = by_line (together n) (look_up code meet.node.at) refl
     where

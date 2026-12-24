@@ -22,7 +22,7 @@ from std.Path use refl, subst, ◌≡◌
 
 -- ## What is found in a tree holds there
 
-found-at : {A : Type 0} (Holds : ℕ → A → Type 0) (All : Tree A → Type 0)
+pub found-at : {A : Type 0} (Holds : ℕ → A → Type 0) (All : Tree A → Type 0)
     → ((key : ℕ) (a : A) (less more : Tree A) → All (fork key a less more) → Holds key a × All less × All more)
     → (tree : Tree A) (name : ℕ) (a : A)
     → All tree

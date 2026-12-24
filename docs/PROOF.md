@@ -4,7 +4,7 @@ For readers who know some formal verification. The [README](../README.md) has th
 
 ## The theorem
 
-There are 36 certificates, for fifteen functions: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, four each for Ed448's `public_key` and `sign` and for ML-KEM's `decapsulate`, `bob_encapsulate` and `encapsulate_ex`, four each for `server_respond` and `client_finish` of X25519MLKEM768, [`Hash.antt`](../proof/src/Hash.antt) for `sha3_256`, [`Append.antt`](../proof/src/Append.antt) for how SHA-3 takes in a message, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt), [`AppendBytes.antt`](../proof/src/AppendBytes.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two and for `public_key`. Those for the steps of SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3), and so have [the whole hash](#a-whole-hash), [Ed448's `sign`](#ed448) and ML-KEM ([decapsulation](#ml-kem-768-decapsulation), [the sender's whole operation](#ml-kem-768-the-senders-whole-operation), [encapsulation](#ml-kem-768-encapsulation)). For [X25519MLKEM768](#x25519mlkem768-where-two-calls-may-part) they say something else, as two calls may part at a few named branches. The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
+There are 40 certificates, for sixteen functions: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, four each for Ed448's `public_key` and `sign` and for ML-KEM's `decapsulate`, `bob_encapsulate` and `encapsulate_ex`, four each for `server_respond`, `client_finish` and `client_share` of X25519MLKEM768, [`Hash.antt`](../proof/src/Hash.antt) for `sha3_256`, [`Append.antt`](../proof/src/Append.antt) for how SHA-3 takes in a message, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt), [`AppendBytes.antt`](../proof/src/AppendBytes.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two and for `public_key`. Those for the steps of SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3), and so have [the whole hash](#a-whole-hash), [Ed448's `sign`](#ed448) and ML-KEM ([decapsulation](#ml-kem-768-decapsulation), [the sender's whole operation](#ml-kem-768-the-senders-whole-operation), [encapsulation](#ml-kem-768-encapsulation)). For [X25519MLKEM768](#x25519mlkem768-where-two-calls-may-part) they say something else, as two calls may part at a few named places, and for `client_share` there is a third theorem. The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
 
 **`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. For `secret_to_public` there are two pointers, `rdi` and `rsi`, and `rdx` may differ. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
 
@@ -434,7 +434,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 
 ### X25519MLKEM768, where two calls may part
 
-The next two functions have branches on something that comes from a secret, and tell their caller of it. So the statement is another one, `same_or_parted`. For any number of steps, one of two things holds:
+`server_respond` and `client_finish` have branches on something that comes from a secret, and tell their caller of it. (The third, `client_share`, has [a load](#the-clients-key-pair) in place of a branch, and one theorem more.) So the statement is another one, `same_or_parted`. For any number of steps, one of two things holds:
 
 - the two calls look the same, or
 - there is an earlier step, `p.at_step`, at which both are at the same one of a few named branches and go different ways (`Part-ways`, in [`Parting.antt`](../proof/src/Parting.antt)), and up to there they look the same.
@@ -534,6 +534,115 @@ The nodes are 413,425 for each of the first and third certificates and 413,439 f
 
 In `ClientExample.antt`, `every_side` shows that one of the four certificates fits each stack pointer that keeps to the convention and is at least 52,248. `theorem_applies` has calls that meet all premises for any public part, any secrets and anything from the server, with fixed pointers, registers and permissions, in each of the four ways. `zeros_return` and `too_large_returns` follow two calls to their return, after 865,038 and 529,819 instructions. By my reading both end in one of the two errors, so no call that succeeds has been followed.
 
+#### The client's key pair
+
+This is `x25519mlkem768::client_share`. It gets 64 random bytes for ML-KEM in `rdi` and the 32 of the X25519 secret in `rsi`, where the 1,216 bytes that the client sends go in `rdx`, and where the 2,432 of its private key go in `rcx`. In both calls those four pointers are the same. All 96 secret bytes may differ. Nothing in memory is said to be public but Keccak's constants, so `told` is empty. `reach` and `apart` are the two results.
+
+**One load is named, and not a branch.** ML-KEM hashes the first 32 random bytes, with one fixed byte behind them, to 64 bytes. The first half is the public seed, which the client sends at the end of its ML-KEM key. The matrix is made from it by throwing away numbers that are too large, so how long that takes depends on it. The second half has to stay secret, as the private key is made from it. `parting` is where the 32 bytes of the first half are first read. Two calls part there if what they read differs.
+
+**`same_or_parted` says little here.** Both halves come out of one hash, so two calls with the same public seed will hardly ever have other secret halves. The statement would still hold if the secret half showed after that load. So the certificates for this function have a third theorem, `only_the_exception`:
+
+1. Take any two calls that can be compared, and stop the first where it is at `parting`. Then the second is there after as many steps, and up to there the two looked the same.
+2. Now let that load read the same in the second as in the first. Let all else be as the second call has made it, or change that as well, in any way that keeps `at_parting`, what is public, and the permissions of memory (`Same-but`, in [`Swapped.antt`](../proof/src/Swapped.antt)). From there on the two look the same, for any number of steps.
+
+`at_parting` lists what is the same in any two calls that are there. That it is so is a part of the proof, so to keep it hides nothing. AnTT checks that no run comes to that load twice (`once`). In [`ClientKeysExample.antt`](../proof/src/ClientKeysExample.antt), `only_the_seed` says it for this function: what is seen of the secrets, from start to end, is what those 32 bytes show. `any_other_half` is the case that matters most: the second call gets the public seed of the first, and any 32 bytes at all as its secret half.
+
+What it doesn't say:
+
+- It is about `exec` only. `on_the_processor` is there for `same_or_parted`, not for this one.
+- It doesn't say that such a state can come about. Most of them can't, as the secret half goes with the public one. What is seen would be the same even then.
+- That those 32 bytes are the public seed is my reading of the code. What is proved is which instruction reads them and where they lie. In the one call that is followed to its return, they are bytes 1,152 to 1,183 of what is sent, where the ML-KEM key ends.
+- It doesn't say that the public seed tells nothing of the secrets. That is a matter of the hash.
+
+The nodes are 213,485 or 213,506 for each of the four certificates, worked out from 1,681 places. They go down 46,008 to 46,056 bytes.
+
+In `ClientKeysExample.antt`, `every_side` shows that one of the four certificates fits each stack pointer that keeps to the convention and is at least 46,056. `theorem_applies` and `seed_applies` have calls that meet all premises for any secrets, with fixed pointers, registers and permissions, in each of the four ways. With zeros in every secret byte and with ones, both calls are at the load after 10,732 instructions, both halves of their hashes differ, and after 35,095 the two are at different instructions. So the exception is needed. `zeros_return` follows the first of them to its return after 974,049.
+
+<details>
+<summary>All three statements, as AnTT reads them</summary>
+
+The first two read as those above, without the premise that the memory of the second call holds bytes, which only single bytes need.
+
+```
+pub same_or_parted : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → OffStack base low Shared certificate.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Are-given s.core.gpr given s.core.mem
+    → Small s.core.mem
+    → Bytes-are low begins s.core.mem
+    → Tabled base Shared table
+    → (steps : ℕ)
+    → (watched bitwise lines base steps s ≡ watched bitwise lines base steps t)
+      ⊎ ((p : Part-ways lines base the_place steps s t) × (watched bitwise lines base p.at_step s ≡ watched bitwise lines base p.at_step t))
+```
+
+```
+pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ → Bool)
+    → IsVersion3 machine
+    → (base low : ℕ) (Shared : ℕ → Type 0)
+    → HasText image base text
+    → base + certificate.main.layout.size < 2 ^ 47
+    → low + certificate.main.layout.span < 2 ^ 64
+    → (certificate.main.layout.aligned ≡ true → low % 64 ≡ 0)
+    → ((a : ℕ) → Shared a →
+      Elsewhere base low Shared certificate.main.layout a
+      × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
+    → (one other : Cpu Registers)
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters certificate.main.arguments
+      (state_of machine image readable writable one) (state_of machine image readable writable other)
+    → OffStack base low Shared certificate.main.layout (state_of machine image readable writable one).core.gpr (reached_by reach 0)
+    → Open Shared (state_of machine image readable writable one).core.gpr (reached_by told 0)
+    → Beside Shared (state_of machine image readable writable one).core.gpr (reached_by apart 0)
+    → ((r : ℕ) → (state_of machine image readable writable one).core.gpr r < 2 ^ 64)
+    → Are-given (state_of machine image readable writable one).core.gpr given (state_of machine image readable writable one).core.mem
+    → Small (state_of machine image readable writable one).core.mem
+    → Bytes-are low begins (state_of machine image readable writable one).core.mem
+    → Tabled base Shared table
+    → (count : ℕ) {end_one end_other : Cpu Registers}
+    → (goes_one : Steps machine image readable writable count one end_one) (goes_other : Steps machine image readable writable count other end_other)
+    → let seen = λ (n : ℕ). watched bitwise lines base n (state_of machine image readable writable one) in
+      ((seen count ≡ watched bitwise lines base count (state_of machine image readable writable other))
+        × Begins (addresses (seen count).events) (went machine image readable writable goes_one)
+        × Begins (addresses (seen count).events) (went machine image readable writable goes_other))
+      ⊎ ((p : Part-ways lines base the_place count (state_of machine image readable writable one) (state_of machine image readable writable other))
+        × (seen p.at_step ≡ watched bitwise lines base p.at_step (state_of machine image readable writable other))
+        × Begins (addresses (seen p.at_step).events) (went machine image readable writable goes_one)
+        × Begins (addresses (seen p.at_step).events) (went machine image readable writable goes_other))
+```
+
+```
+pub only_the_exception : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → OffStack base low Shared certificate.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Are-given s.core.gpr given s.core.mem
+    → Small s.core.mem
+    → Bytes-are low begins s.core.mem
+    → Tabled base Shared table
+    → (taken : ℕ) (one : State) → gets_to lines base taken s ≡ some one
+    → one.pc ≡ base + parting
+    → (watched bitwise lines base taken s ≡ watched bitwise lines base taken t)
+      × ((other : State) × ((gets_to lines base taken t ≡ some other)
+        × ((other.pc ≡ base + parting)
+        × (((r k : ℕ) → value_of certificate.main.layout at_parting r ≡ frame k → (one.core.gpr r ≡ low + k) × (other.core.gpr r ≡ low + k))
+        × ((u : State) → Same-but at_parting low certificate.main.layout Shared other u
+          → ((here : Line) → look_up lines parting ≡ some here → Goes-alike here.inst one.core u.core)
+          → (steps : ℕ) → watched bitwise lines base steps one ≡ watched bitwise lines base steps u)))))
+```
+
+</details>
+
 ### ML-KEM-768 encapsulation
 
 This is the step inside that makes the ciphertext, `encapsulate_ex`, for a key that has been read in already. It gets the key in `rdi`, the 32 random bytes in `rsi`, where the shared secret goes in `rdx` with its length in `rcx`, and where the ciphertext goes in `r8` with its length in `r9`. The four pointers are the same in the two calls, and the lengths are 32 and 1,088. The random bytes may differ, and so may the key in all but bytes 1 to 5, which are `given` and `told` as for decapsulation, except where they overlap something public or the return address. Nothing is said of byte 13,959, as this step has no use for the private part.
@@ -546,7 +655,7 @@ In [`MlKemEncapsExample.antt`](../proof/src/MlKemEncapsExample.antt), `every_sid
 
 ### What it doesn't give
 
-- Neither theorem says that a run gets to the end. Both runs could fault, at the same step. For `server_respond` and `client_finish` that is so up to where they part.
+- Neither theorem says that a run gets to the end. Both runs could fault, at the same step. For the three functions of X25519MLKEM768 that is so up to where they part.
 - The watch ends when the function returns, or goes to `_overflow`, which is where Rattle's own check of the stack leads. That check compares the stack pointer with `r15`.
 - `all_pointed`, `all_ranged`, `all_inside`, `all_across`, `all_numbered`, `all_carried`, `all_carried_along`, `all_followed`, `check` and the other tests in the file are computed by AnTT on each certificate. They say nothing about other code.
 
@@ -573,20 +682,21 @@ In [`MlKemEncapsExample.antt`](../proof/src/MlKemEncapsExample.antt), `every_sid
 | `Returned` | what holds of the number in memory once a call has returned |
 | `Opened`, `GivenBytes`, `Unwritten`, `Numbered`, `Unroll`, `Followed`, `Bitwise` | public bytes at fixed places, bytes that the caller gives a value, that no store changes them, the theorem for that, how nodes are computed and that there is one at every instruction, and the looser policy |
 | `Copied`, `Within`, `Carried`, `Carrying` | known numbers that are copied, also through vector registers, loads and stores at an index that is only known to be below a limit, the theorem for both, and how what is known there is computed |
-| `Outward`, `Parting` | stores through a pointer at an index of which only a limit is known, and two runs that go the same way at a few branches or part at one of them |
+| `Outward`, `Parting` | stores through a pointer at an index of which only a limit is known, and two runs that go the same way at a few branches or loads, or part at one of them |
+| `Swapped` | two runs that may part at one load, and that nothing shows of what isn't the same but for what it reads |
 | `SameBytes`, `Bytewise`, `Following` | single bytes that are the same in both runs, what the checker asks of them, and how they are computed |
-| `X25519`, `PublicKey`, `Ed448Key8` to `Ed448Sign56`, `MlKem8` to `MlKem56`, `MlKemEncaps8` to `MlKemEncaps56`, `MlKemSend8` to `MlKemSend56`, `Server8` to `Server56`, `Client8` to `Client56`, `Hash`, `Append`, `AppendReturned`, `AppendLanes`, `AppendByte`, `AppendBytes`, `ExtractLanes` | the results |
-| `ExampleCode`, `Example`; `Ed448KeyExample`, `Ed448SignExample`, `MlKemExample`, `MlKemEncapsExample`, `MlKemSendExample`, `ServerExample`, `ClientExample`, `HashExample`, `AppendExample`, `AppendLanesExample`, `AppendByteExample`, `AppendBytesExample`, `ExtractLanesExample` | the examples |
+| `X25519`, `PublicKey`, `Ed448Key8` to `Ed448Sign56`, `MlKem8` to `MlKem56`, `MlKemEncaps8` to `MlKemEncaps56`, `MlKemSend8` to `MlKemSend56`, `Server8` to `Server56`, `Client8` to `Client56`, `ClientKeys8` to `ClientKeys56`, `Hash`, `Append`, `AppendReturned`, `AppendLanes`, `AppendByte`, `AppendBytes`, `ExtractLanes` | the results |
+| `ExampleCode`, `Example`; `Ed448KeyExample`, `Ed448SignExample`, `MlKemExample`, `MlKemEncapsExample`, `MlKemSendExample`, `ServerExample`, `ClientExample`, `ClientKeysExample`, `HashExample`, `AppendExample`, `AppendLanesExample`, `AppendByteExample`, `AppendBytesExample`, `ExtractLanesExample` | the examples |
 
 ## What has to be trusted
 
 - **AnTT**, with its built-in arithmetic. It reports that nothing is assumed.
 - **Rattle's model of the processor**, and that a real one shows no more than the watcher sees.
 - **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. The X25519 code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names. On what may be secret, the SHA-3 code uses only moves, `xor`, `andn` and `rorx`, and in `append`, `append_byte`, `append_bytes` and the whole hash also `shlx`. The whole hash uses `shrx` too, and moves the result with `vmovups`. It and `append` also clear a vector register with `vxorps`. Ed448 uses nothing beyond the kinds of instruction named here. ML-KEM also adds, subtracts, multiplies, shifts, packs, widens and moves about whole numbers in vector registers, all of which were on the list when it was read on 23 December 2026. It uses `vmovss` too, where the list has `movss`. And it uses `andps`, `andnps` and `orps`, which aren't on the list in any form ([above](#ml-kem-768-decapsulation)).
-- **`scripts/audit.py`**, which compares the bytes in the certificates with the libraries, and checks the parts of each that belong to the statement. The bytes are those of whole functions. The proof doesn't go over an instruction that it shows neither call to come to, and the script says how many bytes that is: 5 for the whole hash, 707 for `public_key`, 1,293 for `sign`, and 8,423, 7,142, 12,305, 12,777 and 13,577 for ML-KEM's `decapsulate`, `encapsulate_ex` and `bob_encapsulate` and for `server_respond` and `client_finish`, where much of the code is for other sizes. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), in [`scripts/frame-ranges.antt`](../scripts/frame-ranges.antt) for a certificate with ranges, in [`scripts/frame-state.antt`](../scripts/frame-state.antt) for the whole hash, in [`scripts/frame-across.antt`](../scripts/frame-across.antt) for Ed448's `sign`, in [`scripts/frame-numbers.antt`](../scripts/frame-numbers.antt) for ML-KEM, in [`scripts/frame-copies.antt`](../scripts/frame-copies.antt) for the sender's whole operation, or in [`scripts/frame-parting.antt`](../scripts/frame-parting.antt) for X25519MLKEM768, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the libraries.
+- **`scripts/audit.py`**, which compares the bytes in the certificates with the libraries, and checks the parts of each that belong to the statement. The bytes are those of whole functions. The proof doesn't go over an instruction that it shows neither call to come to, and the script says how many bytes that is: 5 for the whole hash, 707 for `public_key`, 1,293 for `sign`, and 8,423, 7,142, 12,305, 12,777, 13,577 and 9,639 for ML-KEM's `decapsulate`, `encapsulate_ex` and `bob_encapsulate` and for `server_respond`, `client_finish` and `client_share`, where much of the code is for other sizes. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), in [`scripts/frame-ranges.antt`](../scripts/frame-ranges.antt) for a certificate with ranges, in [`scripts/frame-state.antt`](../scripts/frame-state.antt) for the whole hash, in [`scripts/frame-across.antt`](../scripts/frame-across.antt) for Ed448's `sign`, in [`scripts/frame-numbers.antt`](../scripts/frame-numbers.antt) for ML-KEM, in [`scripts/frame-copies.antt`](../scripts/frame-copies.antt) for the sender's whole operation, in [`scripts/frame-parting.antt`](../scripts/frame-parting.antt) for `server_respond` and `client_finish`, or in [`scripts/frame-once.antt`](../scripts/frame-once.antt) for `client_share`, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the libraries.
 - **The statement itself.** A proof is only as good as what it says, so please read it.
 
-The analysis in the certificates doesn't have to be trusted, nor the tools that wrote them (the [one here](../search/README.md) for X25519 and ML-KEM, where I said by hand what the public sizes are, others for SHA-3 and Ed448, for which I chose the rules, or where the state is, by hand, and one for the sender's whole ML-KEM operation and for X25519MLKEM768, where I said by hand which branches may be named), nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, where the result goes, the three lists of ranges, the table, the rule, the branches where two calls may part, and the bytes and numbers that the caller has to see to. `scripts/audit.py` checks that they are what this page says.
+The analysis in the certificates doesn't have to be trusted, nor the tools that wrote them (the [one here](../search/README.md) for X25519 and ML-KEM, where I said by hand what the public sizes are, others for SHA-3 and Ed448, for which I chose the rules, or where the state is, by hand, and one for the sender's whole ML-KEM operation and for X25519MLKEM768, where I said by hand which places may be named), nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, where the result goes, the three lists of ranges, the table, the rule, the places where two calls may part, and the bytes and numbers that the caller has to see to. `scripts/audit.py` checks that they are what this page says. `at_parting` belongs to the third theorem for `client_share`. The script doesn't show it, as AnTT checks that it is what the certificate proves to be the same there. It only looks up where the stack pointer is, to say where the load reads.
 
 ## The libraries
 

@@ -56,6 +56,7 @@ MODULES = {
     "MlKemSendExample": ("every_side", "the sender's whole ML-KEM-768 operation is constant-time, for each way that the stack can lie"),
     "ServerExample": ("every_side", "the server's half of X25519MLKEM768 is constant-time up to one branch, for each way that the stack can lie"),
     "ClientExample": ("every_side", "the client's last step of X25519MLKEM768 is constant-time up to two branches, for each way that the stack can lie"),
+    "ClientKeysExample": ("only_the_seed", "nothing shows of the secrets that the client's key pair is made from, but for the public seed"),
 }
 # What is false, where, the change, and the declaration that AnTT then has to refuse.
 FalseClaim = tuple[str, str, str | Callable[[re.Match[str]], str], str]
@@ -162,6 +163,18 @@ CLIENT = [
     STEADY,
     ("the private key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){7})public", r"\1secret", "accepted"),
 ]
+CLIENT_KEYS = [
+    FIRST_BYTE,
+    ("two calls look the same whatever the public seed is", r"^extra = parting_at the_place$", "extra = parting_at []", "carried"),
+    ("nothing marks the load where two calls may part", r"^run = may_part_at the_place grown\.nodes$", "run = grown.nodes", "accepted"),
+    ("two calls may part one instruction later", r"^parting = 26489$", "parting = 26498", "accepted"),
+    ("one more number is said to be public at that load", r"(?s)(^at_parting = known\n    \[ number 64, number 64, number 0, )secret", r"\1public", "known_there"),
+    ("a run may come to that load again, from a node that isn't looked at", r"^later = \[ \((\d+), ", lambda m: f"later = [ ({int(m[1]) + 1}, ", "once"),
+    ("it writes 2,431 bytes of private key, not 2,432", r"(^reach = .*?register = 1; from = 0; to = )2432", r"\g<1>2431", "carried"),
+    ("it writes 1,215 bytes to send, not 1,216", r"(^reach = .*?register = 2; from = 0; to = )1216", r"\g<1>1215", "carried"),
+    STEADY,
+    ("the X25519 secret's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
+]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
@@ -179,6 +192,7 @@ CERTIFICATES = {
     "MlKemSend8": (44672, "ML-KEM, the sender", SEND),
     "Server8": (76656, "X25519MLKEM768, the server", SERVER),
     "Client8": (78832, "X25519MLKEM768, the client", CLIENT),
+    "ClientKeys8": (75440, "X25519MLKEM768, the client's key pair", CLIENT_KEYS),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 
@@ -192,7 +206,7 @@ def threads(module: str) -> tuple[str, str]:
     """How many threads AnTT may use for a module. For the large certificates, each one more takes up to 5 GB more."""
     if not module.startswith(("MlKem", "Server", "Client")):
         return "-j", "4"
-    return "-j", "1" if module == "ClientExample" or MEMORY < 14 * 2**30 else "2"
+    return "-j", "1" if module in ("ClientExample", "ClientKeysExample") or MEMORY < 14 * 2**30 else "2"
 
 
 def expect(ok: bool, what: str, detail: str = "") -> None:

@@ -63,8 +63,8 @@ rattle-x25519mlkem768
   https://github.com/mikekelly/rattle-x25519mlkem768, commit ce6e014385665beda3cb3e07221e16e95f16a511
   Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
   mlkem/library.elf is compiled from it, with rattle-mlkem, rattle-x25519 and rattle-sha3 at the commits given here, and not
-  at those that it names. proof/src/Server8.antt, Server24.antt, Server40.antt and Server56.antt, and the four Client files,
-  have some of the same code as numbers, also that of rattle-mlkem, rattle-x25519 and rattle-sha3.
+  at those that it names. proof/src/Server8.antt, Server24.antt, Server40.antt and Server56.antt, and the four Client and
+  four ClientKeys files, have some of the same code as numbers, also that of rattle-mlkem, rattle-x25519 and rattle-sha3.
 
 rattle-sha3
   https://github.com/mikekelly/rattle-sha3, commit 74185faa48d67e42f3b32d1404e2fdb7fa183626

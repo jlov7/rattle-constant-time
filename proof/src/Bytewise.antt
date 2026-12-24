@@ -8,6 +8,7 @@ from Timing.Copied use Small
 from Timing.SameBytes use Fits, Followed, Same, Same-bytes, Same-lanes, after_followed, all_same, held, is_followed, kept-same, opened-so, same-at, same-load
 from Timing.Known use Known, Layout, Marks, Slot, Stretch, Value, beyond, code, frame, home, is_public, kept, locate, number, public, saved, secret, value_of
 from Timing.Opened use Open
+from Timing.Parting use Reads-alike
 from Timing.Pointed use Extent, is_given, is_within
 from Timing.Relation use Agrees, Alike, Entered, Held, SlotsAgree, both, locate-agrees, same_address
 from Timing.Exact use Byte
@@ -17,7 +18,7 @@ unfoldable from Rattle.x64.specs.Meaning use meaning
 from Rattle.x64.specs.Places use Dst, Src
 from Rattle.x64.specs.Exec use exec
 from Rattle.x64.specs.State use Core, State, address, rsp
-from Rattle.x64.types use Inst, Mem-Type as Mem
+from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op
 from RattleLemmas.Instructions use
     address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, vec, whole
 from RattleLemmas.Memory use Permission
@@ -176,6 +177,36 @@ abbrev pub loads_followed : (told : List Extent) → Layout → Known → List B
 loads_followed told layout k l marks (Inst.Op _ op) = is_released marks && all_loads_same told layout k l (meaning op).reads
 loads_followed _ _ _ _ _ _ = false
 
+-- What a line whose marks say only that has to show, if what it reads from memory is the same.
+mod _ (base low : ℕ) (layout : Layout) (Shared : ℕ → Type 0) (c d : Core) where
+  writes-released : (to : List Dst) → WritesAsMarked base low Shared layout only_released c d to
+  writes-released [] = tt
+  writes-released (to_mem _ _ ∷ rest) = ((λ _ _. (tt, λ never. grind_qf)), writes-released rest)
+  writes-released (to_gpr _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_vec _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_whole _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_mask _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_counted _ _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_spread _ ∷ rest) = (tt, writes-released rest)
+
+  reads-alike-released : (from : List Src) → Reads-alike from c d → ReadsAsMarked base low Shared layout only_released c d from
+  reads-alike-released [] _ = tt
+  reads-alike-released (mem _ _ ∷ rest) (this, others) = (((λ _ _ never. grind_qf), (λ _. this), λ _ never. grind_qf), reads-alike-released rest others)
+  reads-alike-released (gpr _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+  reads-alike-released (vec _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+  reads-alike-released (mask _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+  reads-alike-released (literal _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+  reads-alike-released (whole _ _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+  reads-alike-released (counted _ _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+  reads-alike-released (spread _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+  reads-alike-released (address_of _ ∷ rest) alike = (tt, reads-alike-released rest alike)
+
+  pub alike-marked : (marks : Marks) (op : Op) → is_released marks ≡ true → Reads-alike (meaning op).reads c d
+      → ReadsAsMarked base low Shared layout marks c d (meaning op).reads × WritesAsMarked base low Shared layout marks c d (meaning op).writes
+  alike-marked marks op is alike =
+      subst (λ (marks : Marks). ReadsAsMarked base low Shared layout marks c d (meaning op).reads × WritesAsMarked base low Shared layout marks c d (meaning op).writes)
+        (sym (released-is marks is)) (reads-alike-released (meaning op).reads alike, writes-released (meaning op).writes)
+
 mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
     (room : low + layout.span < 2 ^ 64) (alike : Alike base low outer layout Shared permissions k c d)
     (told : List Extent) (public_there : Open Shared outer.one told) (l : List Byte) (same : Same-bytes low l c.mem d.mem) where
@@ -201,22 +232,12 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
   reads-released (spread _ ∷ rest) is = (tt, reads-released rest is)
   reads-released (address_of _ ∷ rest) is = (tt, reads-released rest is)
 
-  writes-released : (to : List Dst) → WritesAsMarked base low Shared layout only_released c d to
-  writes-released [] = tt
-  writes-released (to_mem _ _ ∷ rest) = ((λ _ _. (tt, λ never. grind_qf)), writes-released rest)
-  writes-released (to_gpr _ ∷ rest) = (tt, writes-released rest)
-  writes-released (to_vec _ ∷ rest) = (tt, writes-released rest)
-  writes-released (to_whole _ ∷ rest) = (tt, writes-released rest)
-  writes-released (to_mask _ ∷ rest) = (tt, writes-released rest)
-  writes-released (to_counted _ _ ∷ rest) = (tt, writes-released rest)
-  writes-released (to_spread _ ∷ rest) = (tt, writes-released rest)
-
   pub followed-marked : (marks : Marks) (inst : Inst) → loads_followed told layout k l marks inst ≡ true
       → (marks.never ≢ true) × AsMarked base low Shared layout marks c d inst
   followed-marked marks (Inst.Op _ op) is =
       let (released, loads) = both (is_released marks) _ is in
       subst (λ (marks : Marks). (marks.never ≢ true) × (ReadsAsMarked base low Shared layout marks c d (meaning op).reads × WritesAsMarked base low Shared layout marks c d (meaning op).writes))
-        (sym (released-is marks released)) ((λ never. grind_qf), (reads-released (meaning op).reads loads, writes-released (meaning op).writes))
+        (sym (released-is marks released)) ((λ never. grind_qf), (reads-released (meaning op).reads loads, writes-released base low layout Shared c d (meaning op).writes))
   followed-marked _ (Inst.Sync _ _ _ _) never = grind_qf
   followed-marked _ (Inst.Jmp _) never = grind_qf
   followed-marked _ (Inst.Jcc _ _) never = grind_qf
