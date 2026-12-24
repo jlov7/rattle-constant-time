@@ -4,7 +4,7 @@
 -- the call comes back is only about that memory, it is so all the while, whatever the registers hold.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Timing.Bounds use Bound, Bounded, Facts, Holds, Test, Tested, against, anything, bound, compared, exactly, parameter, past, short, under, untested
+from Timing.Bounds use Bound, Bounded, Facts, Holds, Test, Tested, against, anything, bound, compared, exactly, less_than, parameter, past, short, under, untested
 from Timing.Counted use Count, Counted, IsLow, IsPart, IsTested, Over, beneath, over, part_of, the_limit, unclear
 from Timing.Exact use Byte, Bytes-are, Exact, Flags-are, Is, So
 from Timing.Inside use Home, rule_of
@@ -100,6 +100,7 @@ unsaid-is (past _ _ ∷ _) is _ = absurd (never is)
 unsaid-is (short _ _ ∷ _) is _ = absurd (never is)
 unsaid-is (under _ _ ∷ _) is _ = absurd (never is)
 unsaid-is (exactly _ ∷ _) is _ = absurd (never is)
+unsaid-is (less_than _ ∷ _) is _ = absurd (never is)
 
 unclear-is : (l : List Over) → all_unclear l ≡ true → (r : ℕ) → get_or l r unclear ≡ unclear
 unclear-is [] _ _ = refl

@@ -337,7 +337,7 @@ mod _ (base : ℕ) (Shared : ℕ → Type 0) where
           (given-clear low layout waiting outer extents (locate layout k m) (address c.gpr m) (address d.gpr m) 0 size clear
             (locate-agrees base low outer layout room Shared permissions k c d alike m) is 0 offset omega omega)
 
-    through-clear : (m : Mem) (size : ℕ)
+    pub through-clear : (m : Mem) (size : ℕ)
         → goes_through extents layout k m size ≡ true
         → (offset : ℕ) → offset < size
         → Free low layout waiting (address c.gpr m + offset)

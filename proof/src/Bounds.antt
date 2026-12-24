@@ -19,7 +19,7 @@ from Rattle.x64.specs.Places use Dst, distance
 from Rattle.x64.specs.State use Core, State
 from Rattle.x64.specs.Values use alu_flags, alu_val
 from Rattle.x64.types use AluOp, Coding, Cond, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rel, Rm, UnaryOp
-from Rattle.x64_theory.specs.Lemmas.Alu use add_is, alu_flags_cut, sub_is, xor_same
+from Rattle.x64_theory.specs.Lemmas.Alu use adc_is, add_is, alu_flags_cut, sub_is, xor_same
 from Rattle.x64_theory.specs.Lemmas.Conds use answer, holds_is
 from RattleIntegers.Integer use ℤ, negsuc, pos
 from RattleLanguage.Options use only_if, ◌>>=◌
@@ -33,7 +33,7 @@ from RattleLemmas.Processor use at, set_flags, set_gpr, set_high, store
 unfoldable from RattleLemmas.Processor use store_lanes
 from RattleLemmas.Proofs.Memory use update_other, update_same
 from RattleLemmas.Proofs.Options use by_bind
-from RattleLemmas.Widths use w32, w64
+from RattleLemmas.Widths use of_bool, w32, w64
 from RattleLemmas.Words use displace, low_part
 from native.Bits use bit_and_self
 from native.Bool use eqb, leb, ltb
@@ -59,6 +59,8 @@ pub data Bound : Type 0 where
   past : (e c : ℕ) → Bound
   -- This number.
   exactly : ℕ → Bound
+  -- Below this number.
+  less_than : ℕ → Bound
 
 -- What the carry and the zero flag say.
 pub data Test : Type 0 where
@@ -93,6 +95,7 @@ mod _ (first : ℕ → ℕ) where
   Bounded (under e c) a = a + c ≤ first e
   Bounded (past e c) a = a ≡ (first e + c) % 2 ^ 64
   Bounded (exactly n) a = (a ≡ n) × (n < 2 ^ 64)
+  Bounded (less_than n) a = (a < n) × (n ≤ 2 ^ 64)
 
   abbrev pub Says : (a b : ℕ) → Flags → Type 0
   Says a b f = (f.cf ≡ some (ltb a b)) × (f.zf ≡ some (eqb a b))
@@ -112,9 +115,16 @@ mod _ (first : ℕ → ℕ) where
 abbrev pub raised : Bound → ℕ → Bound
 raised (under e c) n = cond (leb n c) (under e (c - n)) anything
 raised (exactly m) n = cond (ltb (m + n) (2 ^ 64)) (exactly (m + n)) anything
+raised (less_than m) n = cond (leb (m + n) (2 ^ 64)) (less_than (m + n)) anything
 raised (parameter e) n = past e n
 raised (past e c) n = past e (c + n)
 raised _ _ = anything
+
+-- With a carry added, that may be 0 or 1.
+abbrev pub carried_up : Bound → Bound
+carried_up (exactly m) = cond (leb (m + 2) (2 ^ 64)) (less_than (m + 2)) anything
+carried_up (less_than m) = cond (leb (m + 1) (2 ^ 64)) (less_than (m + 1)) anything
+carried_up _ = anything
 
 abbrev pub lowered : (least : ℕ) → Bound → ℕ → Bound
 -- Where it may be less than that, it wraps, and that is said as so much more.
@@ -135,6 +145,7 @@ worth f (Op.Lea Size.S64 _ (Mem.Base b (negsuc n))) = cond (ltb n (2 ^ 63)) (low
 worth f (Op.Lea Size.S64 _ (Mem.Base b (pos n))) = raised (bound f b.n) n
 worth f (Op.Unary UnaryOp.Inc Written.W64 (Rm.Reg r)) = raised (bound f r.n) 1
 worth f (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos n))) = cond (ltb n (2 ^ 63)) (raised (bound f r.n) n) anything
+worth f (Op.AluImm AluOp.Adc (Rm.Reg r) (Imm.I64 (pos zero))) = carried_up (bound f r.n)
 worth f (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r)) = lowered (least_of f (bound f r.n)) (bound f r.n) 1
 worth f (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (negsuc n))) = cond (ltb n (2 ^ 63)) (lowered (least_of f (bound f r.n)) (bound f r.n) (suc n)) anything
 worth _ (Op.Alu AluOp.Xor Written.W32 d (Rm.Reg r)) = cond (eqb d.n r.n) (exactly 0) anything
@@ -193,6 +204,11 @@ abbrev pub apart_from : (was limit : Bound) → Bound
 apart_from (under e zero) (parameter e') = cond (eqb e e') (under e 1) (under e 0)
 apart_from was _ = was
 
+-- Of what is below one number and turns out to be below another.
+abbrev pub narrowed : (was : Bound) → ℕ → Bound
+narrowed (less_than m) n = cond (leb n m) (less_than n) (less_than m)
+narrowed was _ = was
+
 abbrev pub raise_least : Bound → ℕ → List ℕ → List ℕ
 raise_least (parameter e) n least = cond (leb n (get_or least e 0)) least (assign 0 least e n)
 raise_least _ _ least = least
@@ -200,6 +216,7 @@ raise_least _ _ least = least
 abbrev pub learned : Facts → Test → Way → Facts
 learned f (compared r x) less = record f { regs = assign anything f.regs r (sharper (bound f r) (below (bound f x))); test = untested }
 learned f (compared r x) other = record f { regs = assign anything f.regs r (apart_from (bound f r) (bound f x)); test = untested }
+learned f (against r n) less = record f { regs = assign anything f.regs r (narrowed (bound f r) n); test = untested }
 learned f (against r n) not_less = record f { least = raise_least (bound f r) n f.least; test = untested }
 learned f (against r zero) other = record f { least = raise_least (bound f r) 1 f.least; test = untested }
 learned f _ _ = record f { test = untested }
@@ -260,10 +277,40 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   raised-holds (exactly m) a n (is, _) =
       either-way (λ b. Bounded first b ((a + n) % 2 ^ 64)) (ltb (m + n) (2 ^ 64)) _ _
         (λ fits. let fits = is-ltb (m + n) (2 ^ 64) fits in (omega, fits)) λ _. tt
+  raised-holds (less_than m) a n (is, _) =
+      either-way (λ b. Bounded first b ((a + n) % 2 ^ 64)) (leb (m + n) (2 ^ 64)) _ _
+        (λ fits. let fits = is-leb (m + n) (2 ^ 64) fits in (omega, fits)) λ _. tt
   raised-holds anything _ _ _ = tt
   raised-holds (parameter e) a n is = ap (λ m. (m + n) % 2 ^ 64) is
   raised-holds (past e c) a n is = omega
   raised-holds (short _ _) _ _ _ = tt
+
+  one-at-most : (v : Bool) → of_bool v ≤ 1
+  one-at-most true = omega
+  one-at-most false = omega
+
+  carried-up-holds : (b : Bound) (a c : ℕ) → c ≤ 1 → Bounded first b a → Bounded first (carried_up b) ((a + (0 + c)) % 2 ^ 64)
+  carried-up-holds (exactly m) a c one (is, _) =
+      either-way (λ b. Bounded first b ((a + (0 + c)) % 2 ^ 64)) (leb (m + 2) (2 ^ 64)) _ _
+        (λ fits. let fits = is-leb (m + 2) (2 ^ 64) fits in (omega, fits)) λ _. tt
+  carried-up-holds (less_than m) a c one (is, _) =
+      either-way (λ b. Bounded first b ((a + (0 + c)) % 2 ^ 64)) (leb (m + 1) (2 ^ 64)) _ _
+        (λ fits. let fits = is-leb (m + 1) (2 ^ 64) fits in (omega, fits)) λ _. tt
+  carried-up-holds anything _ _ _ _ = tt
+  carried-up-holds (parameter _) _ _ _ _ = tt
+  carried-up-holds (short _ _) _ _ _ _ = tt
+  carried-up-holds (under _ _) _ _ _ _ = tt
+  carried-up-holds (past _ _) _ _ _ _ = tt
+
+  narrowed-holds : (was : Bound) (n a : ℕ) → a % 2 ^ 64 < n → Bounded first was a → Bounded first (narrowed was n) a
+  narrowed-holds (less_than m) n a lower (is, fits) =
+      either-way (λ b. Bounded first b a) (leb n m) _ _ (λ now. let now = is-leb n m now in (omega, omega)) λ _. (is, fits)
+  narrowed-holds anything _ _ _ _ = tt
+  narrowed-holds (parameter _) _ _ _ is = is
+  narrowed-holds (short _ _) _ _ _ is = is
+  narrowed-holds (under _ _) _ _ _ is = is
+  narrowed-holds (past _ _) _ _ _ is = is
+  narrowed-holds (exactly _) _ _ _ is = is
 
   lowered-holds : (f : Facts) (b : Bound) (a n : ℕ)
       → n < 2 ^ 63
@@ -280,6 +327,7 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   lowered-holds f (past e c) a n few least is = omega
   lowered-holds _ (under _ _) _ _ _ _ _ = tt
   lowered-holds _ (exactly _) _ _ _ _ _ = tt
+  lowered-holds _ (less_than _) _ _ _ _ _ = tt
 
   -- ## What a comparison says
 
@@ -447,6 +495,16 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
               (sym (add_is w64 (c.gpr r.n) (n % 2 ^ 64) ∙ ap (λ m. (c.gpr r.n + m) % 2 ^ 64) (small-number n fits)))
               (raised-holds (bound f r.n) (c.gpr r.n) n (known.regs r.n)))
             λ _. tt, tt), (tt, tt))
+  op-leaves f (Op.AluImm AluOp.Adc (Rm.Reg r) (Imm.I64 (pos zero))) c xs known is =
+      given f (Op.AluImm AluOp.Adc (Rm.Reg r) (Imm.I64 (pos zero))) c is (by_carry c.flags.cf)
+    where
+      by_carry : (cf : Option Bool)
+          → IfSome ((cf >>= λ v. some (of_bool v)) >>= λ n. some ([ alu_val AluOp.Adc n w64 (c.gpr r.n) 0 ], alu_flags AluOp.Adc n w64 (c.gpr r.n) 0))
+            λ (out : List ℕ × Flags). Valued (carried_up (bound f r.n)) [ to_gpr r.n ] out.0 × (Unit {0} × Unit {0})
+      by_carry none = tt
+      by_carry (some v) =
+          ((subst (Bounded first (carried_up (bound f r.n))) (sym (adc_is v w64 (c.gpr r.n) 0))
+              (carried-up-holds (bound f r.n) (c.gpr r.n) (of_bool v) (one-at-most v) (known.regs r.n)), tt), (tt, tt))
   op-leaves f (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r)) c xs known is =
       given f (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r)) c is
         ((subst (Bounded first (lowered (least_of f (bound f r.n)) (bound f r.n) 1)) (sym (sub_is w64 (c.gpr r.n) 1 omega ∙ down-by (c.gpr r.n) 0 omega))
@@ -551,6 +609,7 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   below-holds anything _ _ _ _ = tt
   below-holds (past _ _) _ _ _ _ = tt
   below-holds (exactly _) _ _ _ _ = tt
+  below-holds (less_than _) _ _ _ _ = tt
 
   sharper-holds : (was now : Bound) (a : ℕ) → Bounded first was a → (a < 2 ^ 64 → Bounded first now a) → Bounded first (sharper was now) a
   sharper-holds (under e c) (under _ _) a is now = let top = small e in now omega
@@ -581,6 +640,7 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   raise-holds (under _ _) _ _ _ _ _ so q = so q
   raise-holds (past _ _) _ _ _ _ _ so q = so q
   raise-holds (exactly _) _ _ _ _ _ so q = so q
+  raise-holds (less_than _) _ _ _ _ _ so q = so q
 
   -- The same registers, and one of them known better.
   pub sharpened : (regs : List Bound) (g : ℕ → ℕ) (r : ℕ) (b : Bound) → Known-of regs g → Bounded first b (g r)
@@ -621,6 +681,12 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
       record {
         regs = sharpened f.regs c.gpr r _ known.regs
           (apart-holds (bound f r) (bound f x) (c.gpr r) (c.gpr x) told (known.regs r) (known.regs x));
+        least = known.least;
+        test = tt;
+      }
+  learned-holds f (against r n) less c known told =
+      record {
+        regs = sharpened f.regs c.gpr r _ known.regs (narrowed-holds (bound f r) n (c.gpr r) told (known.regs r));
         least = known.least;
         test = tt;
       }

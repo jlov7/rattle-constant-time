@@ -1,0 +1,205 @@
+-- The nodes of a certificate for code that copies known numbers and stores at an index in a range, worked out as in Unroll.
+--
+-- Here a stage may also begin with bytes that are known on the stack or in vector registers, and with what is known of an index.
+-- Nothing rests on this file either.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Timing.Checker use Node
+from Timing.Copied use Copy, Lane, after_copy
+from Timing.Exact use Byte, bytes_from
+from Timing.GivenBytes use Given, given_by
+from Timing.Known use Ahead, Known, Layout, Marks, Stretch, Value, follow, frame, locate
+from Timing.Pointed use Extent, goes_through
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
+from Timing.Within use Range, Table, in_table, misses_at, no_range, says_nothing, then_range, within
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op
+from RattleLanguage.Options use is_some
+from RattleLemmas.Instructions use mem, to_mem
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+pub record Stage : Type 0 where
+  -- How many nodes it has.
+  pub count : ℕ
+  pub at : ℕ
+  -- The nodes that its last one leads to.
+  pub ahead : List ℕ
+  pub known : Known
+  pub copy : Copy
+  pub range : Range
+
+abbrev pub no_copy : Copy
+no_copy = record { base = record { regs = []; bytes = []; flags = none }; lanes = [] }
+
+abbrev is_nothing : Copy → Bool
+is_nothing (record { base = record { regs = []; bytes = []; flags = none }; lanes = [] }) = true
+is_nothing _ = false
+
+abbrev is_same : Option ℕ → ℕ → Bool
+is_same none _ = false
+is_same (some a) b = eqb a b
+
+abbrev bytes_there : (now : List Byte) → List Byte → List Byte
+bytes_there _ [] = []
+bytes_there now (b ∷ rest) = cond (is_same (bytes_from now 1 b.place) b.is) (b ∷ bytes_there now rest) (bytes_there now rest)
+
+abbrev is_lane : List Lane → Lane → Bool
+is_lane [] _ = false
+is_lane (h ∷ rest) l = (eqb h.reg l.reg && (eqb h.place l.place && eqb h.is l.is)) || is_lane rest l
+
+abbrev lanes_there : (now : List Lane) → List Lane → List Lane
+lanes_there _ [] = []
+lanes_there now (l ∷ rest) = cond (is_lane now l) (l ∷ lanes_there now rest) (lanes_there now rest)
+
+abbrev orelse : {A : Type 0} → Option A → Option A → Option A
+orelse none later = later
+orelse (some a) _ = some a
+
+record Walk : Type 0 where
+  name : ℕ
+  -- How many nodes this stage still has.
+  left : ℕ
+  at : ℕ
+  known : Known
+  copy : Copy
+  range : Range
+  ahead : List ℕ
+  rest : List Stage
+
+pub record Grown : Type 0 where
+  pub nodes : Tree Node
+  pub copies : Tree Copy
+  pub ranges : Tree Range
+  walk : Walk
+
+mod _ (steady : Op → Bool) (lines : Code) (layout : Layout) (given : List Given) (written told : List Extent) (table : Table) where
+  -- ## What is claimed of a line
+
+  abbrev is_frame : Value → Bool
+  is_frame (frame _) = true
+  is_frame _ = false
+
+  abbrev away : Known → Range → List Dst → Option Stretch
+  away _ _ [] = none
+  away k r (to_mem m size ∷ rest) =
+      cond (is_frame (locate layout k m)) (away k r rest) (orelse (within layout table k r.facts m size) (some (record { from = 0; to = 0 })))
+  away k r (_ ∷ rest) = away k r rest
+
+  abbrev from_copy : List Byte → Value → (size : ℕ) → Option ℕ
+  from_copy bytes (frame j) size = bytes_from bytes size j
+  from_copy _ _ _ = none
+
+  abbrev figure : Known → Copy → List Src → Option ℕ
+  figure _ _ [] = none
+  figure k c (mem m size ∷ _) = orelse (given_by given (locate layout k m) size) (from_copy c.base.bytes (locate layout k m) size)
+  figure k c (_ ∷ rest) = figure k c rest
+
+  abbrev is_open : Known → Range → List Src → Bool
+  is_open _ _ [] = false
+  is_open k r (mem m size ∷ _) = goes_through told layout k m size || in_table layout table k r.facts m size
+  is_open k r (_ ∷ rest) = is_open k r rest
+
+  abbrev claims : Option Stretch → (reads : Option ℕ) → (is_public : Bool) → Marks
+  claims stray reads is_public = record {
+    stray = stray;
+    guarded = is_some stray;
+    constant = is_public && not (is_some reads);
+    released = false;
+    never = false;
+    jumps = none;
+    reads = reads;
+  }
+
+  abbrev claimed : Known → Copy → Range → Inst → Marks
+  claimed k c r (Inst.Op _ op) = claims (away k r (meaning op).writes) (figure k c (meaning op).reads) (is_open k r (meaning op).reads)
+  claimed _ _ _ _ = claims none none false
+
+  abbrev claimed_at : Known → Copy → Range → Option Line → Marks
+  claimed_at _ _ _ none = claims none none false
+  claimed_at k c r (some line) = claimed k c r line.inst
+
+  -- ## The run
+
+  abbrev through : Known → Mem → (size : ℕ) → Bool
+  through = goes_through written layout
+
+  -- What the stage began with and is still there.
+  abbrev still : (now : Copy) → Copy → Copy
+  still now c = record { base = record { regs = []; bytes = bytes_there now.base.bytes c.base.bytes; flags = none }; lanes = lanes_there now.lanes c.lanes }
+
+  abbrev next_copy : Known → Range → Copy → Inst → Copy
+  next_copy k r c inst = cond (is_nothing c) no_copy (still (after_copy layout k (misses_at layout table through 1 k r.facts) c inst) c)
+
+  abbrev next_range : Known → Range → Inst → (next to : ℕ) → Range
+  next_range k r inst next to = cond (says_nothing r) no_range (then_range layout table through k r inst next to)
+
+  -- The next stage that has any nodes.
+  abbrev begun : (name : ℕ) → (nowhere : Known) → List Stage → Walk
+  begun name nowhere [] = record { name = name; left = 0; at = 0; known = nowhere; copy = no_copy; range = no_range; ahead = []; rest = [] }
+  begun name _ (stage ∷ rest) =
+      record { name = name; left = stage.count; at = stage.at; known = stage.known; copy = stage.copy; range = stage.range; ahead = stage.ahead; rest = rest }
+
+  abbrev ends : (left : ℕ) → Bool
+  ends left = leb left 1
+
+  abbrev here : Walk → Node
+  here w = record {
+    at = w.at;
+    known = w.known;
+    marks = claimed_at w.known w.copy w.range (look_up lines w.at);
+    ahead = cond (ends w.left) w.ahead (suc w.name ∷ []);
+    calls = none;
+  }
+
+  -- If more than one place follows, or none, then the stage was too long, and the checker refuses what is made of it.
+  abbrev moved_to : Walk → Line → Option (List Ahead) → Walk
+  moved_to w line (some (there ∷ _)) =
+      record {
+        name = suc w.name;
+        left = w.left - 1;
+        at = there.pc;
+        known = there.known;
+        copy = next_copy w.known w.range w.copy line.inst;
+        range = next_range w.known w.range line.inst line.next there.pc;
+        ahead = w.ahead;
+        rest = w.rest;
+      }
+  moved_to w _ _ = begun (suc w.name) w.known []
+
+  abbrev on_line : Walk → Option Line → Walk
+  on_line w none = begun (suc w.name) w.known []
+  on_line w (some line) = moved_to w line (follow layout steady (claimed w.known w.copy w.range line.inst) line.inst line.next w.known)
+
+  abbrev next : Walk → Walk
+  next w = cond (ends w.left) (begun (suc w.name) w.known w.rest) (on_line w (look_up lines w.at))
+
+  abbrev is_leaf : {A : Type 0} → Tree A → Bool
+  is_leaf leaf = true
+  is_leaf (fork _ _ _ _) = false
+
+  -- Of most nodes there is nothing to say, so most of these trees isn't there.
+  abbrev thin : {A : Type 0} → (nothing : Bool) → ℕ → A → Tree A → Tree A → Tree A
+  thin nothing name a less more = cond (nothing && (is_leaf less && is_leaf more)) leaf (fork name a less more)
+
+  abbrev joined : Walk → (less : Grown) → Grown → Grown
+  joined w less more = record {
+    nodes = fork w.name (here w) less.nodes more.nodes;
+    copies = thin (is_nothing w.copy) w.name w.copy less.copies more.copies;
+    ranges = thin (says_nothing w.range) w.name w.range less.ranges more.ranges;
+    walk = more.walk;
+  }
+
+  abbrev onward : Grown → (Walk → Grown) → Grown
+  onward less more = cond (leb less.walk.left 0) less (joined less.walk less (more (next less.walk)))
+
+  -- Trees of this height, of the nodes from here on in order.
+  abbrev grown : (height : ℕ) → Walk → Grown
+  grown zero w = record { nodes = leaf; copies = leaf; ranges = leaf; walk = w }
+  grown (suc height) w = onward (grown height w) (grown height)
+
+  abbrev pub carried_on : (height : ℕ) → (nowhere : Known) → List Stage → Grown
+  carried_on height nowhere stages = grown height (begun 0 nowhere stages)

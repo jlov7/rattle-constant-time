@@ -100,7 +100,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
   each-gives (spread _ ∷ rest) is = each-gives rest is
   each-gives (address_of _ ∷ rest) is = each-gives rest is
 
-  line-gives : (inst : Inst) → loads_give given layout k n inst ≡ true → LoadsGive n c d inst
+  pub line-gives : (inst : Inst) → loads_give given layout k n inst ≡ true → LoadsGive n c d inst
   line-gives (Inst.Op _ op) is = each-gives (meaning op).reads is
   line-gives (Inst.Sync o w m r) is = each-gives (synced o (width w) m r).reads is
   line-gives (Inst.Jcc _ _) _ = tt

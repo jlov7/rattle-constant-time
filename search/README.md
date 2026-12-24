@@ -85,4 +85,4 @@ Some instructions aren't on Intel's list of steady ones (see [`Steady.antt`](../
 | [`turns.mjs`](turns.mjs) | the same where the sizes are known: follows the loops turn by turn, and writes into [`scripts/frame-numbers.antt`](../scripts/frame-numbers.antt) |
 | [`find.mjs`](find.mjs) | the command |
 
-The two certificates for X25519 in `proof/src` and the eight for ML-KEM are exactly what this tool writes for those functions. The check on GitHub makes those for X25519 and for ML-KEM encapsulation again and compares.
+The two certificates for X25519 in `proof/src` and the eight for `decapsulate` and `encapsulate_ex` are exactly what this tool writes for those functions. The check on GitHub makes those for X25519 and for ML-KEM encapsulation again and compares.

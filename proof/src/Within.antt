@@ -1,0 +1,622 @@
+-- Loads and stores at a place that is only known to be within a range.
+--
+-- One is in a buffer on the function's own part of the stack, at an index that is below a number. The other is in a table that comes
+-- with the program, at such an index. That an index is below a number is followed along a run, also where it is saved on the
+-- stack and loaded again.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bounds use
+    Bound, Bounded, Facts, Holds, Known-of, Test, anything, at_least, bound, exactly, less_than, no_facts, parameter, set-holds, untested
+from Timing.Branch use branch-goes
+from Timing.Exact use Byte, Bytes-are, Exact, bytes_from, bytes-so
+from Timing.Given use bound-gives, facts-give, gives, gives_bound
+from Timing.Known use Ahead, Known, Layout, Marks, Stretch, Value, aim, assign, follow, frame, locate, value_of
+from Timing.Opened use only_loads
+from Timing.Relation use both, found_value
+from Timing.Spilled use Spill, Spilled, after_facts, after_spills, facts-hold, held-holds, held_at, set_in, spills-hold, stored-holds
+from Timing.Statement use AsMarked, Elsewhere, ReadsAsMarked, StaysIn, WritesAsMarked
+from Rattle.machine.specs.Sizes use factor
+from Rattle.machine.types use Reg, Scale, Width as Written
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use AluOp, Coding, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rm
+from RattleLanguage.Options use is_some, ◌>>=◌
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, read_all, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, vec, whole
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use load_bytes, store_bytes, update
+from RattleLemmas.Processor use at, set_flags, set_high, store
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Words use displace
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What is said at a node
+
+-- Bytes of the program that aren't code, from its start. With no length there is no table.
+pub record Table : Type 0 where
+  pub place : ℕ
+  pub length : ℕ
+
+-- The register was saved in the eight bytes from `place` on, and hasn't changed since.
+pub record Twin : Type 0 where
+  pub reg : ℕ
+  pub place : ℕ
+
+-- Here `parameter 0` is where the table begins.
+pub record Range : Type 0 where
+  pub facts : Facts
+  pub spills : List Spill
+  pub twin : Option Twin
+
+abbrev pub no_range : Range
+no_range = record { facts = no_facts; spills = []; twin = none }
+
+abbrev pub says_nothing : Range → Bool
+says_nothing (record { facts = record { regs = []; least = []; test = untested }; spills = []; twin = none }) = true
+says_nothing _ = false
+
+-- ## Where a load or a store is
+
+mod _ (layout : Layout) (table : Table) (k : Known) (f : Facts) where
+  -- In the function's own part of the stack.
+  abbrev pub stretch_at : (base : Value) → (index : Bound) → Scale → (offset size : ℕ) → Option Stretch
+  stretch_at (frame j) (less_than n) s z size =
+      cond (leb size (factor s) && leb (j + z + n * factor s) layout.span) (some (record { from = j + z; to = j + z + n * factor s })) none
+  stretch_at _ _ _ _ _ = none
+
+  abbrev pub within : Mem → (size : ℕ) → Option Stretch
+  within (Mem.Indexed b i s (pos z)) size = stretch_at (value_of layout k b.n) (bound f i.n) s z size
+  within _ _ = none
+
+  abbrev pub in_row : (base index : Bound) → Scale → (size : ℕ) → Bool
+  in_row (parameter _) (less_than n) s size = leb size (factor s) && leb (n * factor s) table.length
+  in_row _ _ _ _ = false
+
+  abbrev pub in_table : Mem → (size : ℕ) → Bool
+  in_table (Mem.Indexed b i s (pos zero)) size = in_row (bound f b.n) (bound f i.n) s size
+  in_table _ _ = false
+
+abbrev pub lies_in : (is : Option Stretch) → (marked : Option Stretch) → Bool
+lies_in none _ = false
+lies_in (some _) none = true
+lies_in (some g) (some s) = leb s.from g.from && leb g.to s.to
+
+abbrev pub misses_it : Option Stretch → (place length : ℕ) → Bool
+misses_it none _ _ = false
+misses_it (some g) place length = leb g.to place || leb (place + length) g.from
+
+mod _ (layout : Layout) (table : Table) (marks : Marks) (k : Known) (f : Facts) where
+  abbrev pub reads_within : List Src → Bool
+  reads_within [] = true
+  reads_within (mem m size ∷ rest) = (not marks.constant || in_table layout table k f m size) && reads_within rest
+  reads_within (_ ∷ rest) = reads_within rest
+
+  abbrev pub writes_within : List Dst → Bool
+  writes_within [] = true
+  writes_within (to_mem m size ∷ rest) = lies_in (within layout table k f m size) marks.stray && writes_within rest
+  writes_within (_ ∷ rest) = writes_within rest
+
+  -- What the marks of a line claim follows from what is known of its index.
+  abbrev pub is_within : Inst → Bool
+  is_within (Inst.Op _ op) = not (is_some marks.reads) && (reads_within (meaning op).reads && writes_within (meaning op).writes)
+  is_within _ = false
+
+-- ## What a line leaves
+
+-- `through` says of a store that it is off the function's part of the stack.
+mod _ (layout : Layout) (table : Table) (through : Known → Mem → (size : ℕ) → Bool) where
+  abbrev pub misses_at : (length : ℕ) → Known → Facts → Mem → (size place : ℕ) → Bool
+  misses_at length k f m size place =
+      (through k m size && leb (place + length) layout.span) || misses_it (within layout table k f m size) place length
+
+  abbrev pub is_table : Option ℕ → Bool
+  is_table none = false
+  is_table (some p) = eqb p table.place
+
+  abbrev pub then_facts : Known → Range → Inst → (next to : ℕ) → Facts
+  then_facts k r (Inst.LeaRip d z) next _ =
+      cond (is_table (aim layout next z)) (set_in (misses_at 8 k r.facts) layout k r.facts d.n (parameter 0))
+        (set_in (misses_at 8 k r.facts) layout k r.facts d.n anything)
+  then_facts k r inst next to = after_facts (misses_at 8 k r.facts) layout k r.facts r.spills inst next to
+
+  abbrev pub with_twin : Option Twin → Inst → Facts → List Spill → List Spill
+  with_twin (some t) (Inst.Jcc _ _) f l = record { place = t.place; what = bound f t.reg } ∷ l
+  with_twin _ _ _ l = l
+
+  abbrev pub twin_at : Value → (r : ℕ) → Option Twin
+  twin_at (frame p) r = cond (leb (p + 8) layout.span) (some (record { reg = r; place = p })) none
+  twin_at _ _ = none
+
+  abbrev pub then_twin : Known → Option Twin → Inst → Option Twin
+  then_twin k _ (Inst.Op _ (Op.Store Written.W64 m r)) = twin_at (locate layout k m) r.n
+  then_twin _ t (Inst.Op _ (Op.AluImm AluOp.Cmp (Rm.Reg _) _)) = t
+  then_twin _ _ _ = none
+
+  abbrev pub then_range : Known → Range → Inst → (next to : ℕ) → Range
+  then_range k r inst next to =
+      record {
+        facts = then_facts k r inst next to;
+        spills = with_twin r.twin inst (then_facts k r inst next to) (after_spills (misses_at 8 k r.facts) layout k r.facts r.spills inst);
+        twin = then_twin k r.twin inst;
+      }
+
+  -- ## What is said at the next node
+
+  abbrev pub by_bytes : Option ℕ → Bound → Bool
+  by_bytes none _ = false
+  by_bytes (some n) want = ltb n (2 ^ 64) && gives_bound [] (exactly n) want
+
+  -- A number that is saved may also be known from its bytes.
+  abbrev pub spills_from : Range → List Byte → (want : List Spill) → Bool
+  spills_from _ _ [] = true
+  spills_from have bytes (s ∷ rest) =
+      (leb (s.place + 8) layout.span
+        && (gives_bound have.facts.least (held_at have.spills s.place) s.what || by_bytes (bytes_from bytes 8 s.place) s.what))
+      && spills_from have bytes rest
+
+  abbrev pub gives_twin : (have want : Option Twin) → Bool
+  gives_twin _ none = true
+  gives_twin (some h) (some t) = eqb h.reg t.reg && eqb h.place t.place
+  gives_twin none (some _) = false
+
+  abbrev pub gives_range : Range → List Byte → (want : Range) → Bool
+  gives_range have bytes want =
+      says_nothing want || (gives have.facts want.facts && (spills_from have bytes want.spills && gives_twin have.twin want.twin))
+
+-- ## Proofs
+
+same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same-key _ _ is = grind_qf
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+not-leb : (a b : ℕ) → leb a b ≡ false → b < a
+not-leb _ _ is = grind_qf
+
+is-ltb : (a b : ℕ) → ltb a b ≡ true → a < b
+is-ltb _ _ is = grind_qf
+
+either : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either true _ _ = inl refl
+either false _ is = inr is
+
+-- With an index below n, the last one of that size ends where n of them do.
+turns : (s : Scale) (i n : ℕ) → i < n → i * factor s + factor s ≤ n * factor s
+turns Scale.X1 _ _ less = omega
+turns Scale.X2 _ _ less = omega
+turns Scale.X4 _ _ less = omega
+turns Scale.X8 _ _ less = omega
+
+abbrev pub starts : (base : ℕ) → Table → ℕ → ℕ
+starts base table _ = (base + table.place) % 2 ^ 64
+
+pub starts-small : (base : ℕ) (table : Table) (e : ℕ) → starts base table e < 2 ^ 64
+starts-small _ _ _ = omega
+
+-- The table's bytes are public. So they are the same for both, and nothing secret is stored over them.
+abbrev pub Tabled : (base : ℕ) → (Shared : ℕ → Type 0) → Table → Type 0
+Tabled base Shared table = (a : ℕ) → a < table.length → Shared (base + table.place + a)
+
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Table) (k : Known) (c : Core) where
+  -- A store within a stretch is in the function's part of the stack.
+  abbrev Lies : Option Stretch → Mem → (size : ℕ) → Type 0
+  Lies none _ _ = Unit {0}
+  Lies (some g) m size =
+      (g.to ≤ layout.span) × ((offset : ℕ) → offset < size → (low + g.from ≤ address c.gpr m + offset) × (address c.gpr m + offset < low + g.to))
+
+  mod _ (f : Facts) (holds : Holds (starts base table) f c) (room : low + layout.span < 2 ^ 64)
+      (top : (r p : ℕ) → value_of layout k r ≡ frame p → c.gpr r ≡ low + p) where
+    pub within-so : (m : Mem) (size : ℕ) → Lies (within layout table k f m size) m size
+    within-so (Mem.Indexed b i s (pos z)) size = by_base (value_of layout k b.n) refl (bound f i.n) (holds.regs i.n)
+      where
+        by_base : (v : Value) → value_of layout k b.n ≡ v → (index : Bound) → Bounded (starts base table) index (c.gpr i.n)
+            → Lies (stretch_at layout table k f v index s z size) (Mem.Indexed b i s (pos z)) size
+        by_base (frame j) at_j (less_than n) (less, _) =
+            by_fits (leb size (factor s) && leb (j + z + n * factor s) layout.span) refl
+          where
+            by_fits : (test : Bool) → (leb size (factor s) && leb (j + z + n * factor s) layout.span) ≡ test
+                → Lies (cond test (some (record { from = j + z; to = j + z + n * factor s })) none) (Mem.Indexed b i s (pos z)) size
+            by_fits false _ = tt
+            by_fits true is =
+                let (small, fits) = both (leb size (factor s)) _ is in
+                let small = is-leb _ _ small in
+                let fits = is-leb _ _ fits in
+                let at_base = top b.n j at_j in
+                let last = turns s (c.gpr i.n) n less in
+                (fits, λ offset inside. (omega, omega))
+        by_base _ _ _ _ = tt
+    within-so _ _ = tt
+
+    pub in-table-so : base + layout.size < 2 ^ 47 → table.place + table.length ≤ layout.size → Tabled base Shared table
+        → (m : Mem) (size : ℕ) → in_table layout table k f m size ≡ true → (offset : ℕ) → offset < size → Shared (address c.gpr m + offset)
+    in-table-so code_room fits tabled (Mem.Indexed b i s (pos zero)) size is offset inside =
+        by_base (bound f b.n) (bound f i.n) (holds.regs b.n) (holds.regs i.n) is
+      where
+        by_base : (start index : Bound) → Bounded (starts base table) start (c.gpr b.n) → Bounded (starts base table) index (c.gpr i.n)
+            → in_row layout table k f start index s size ≡ true → Shared (address c.gpr (Mem.Indexed b i s (pos zero)) + offset)
+        by_base (parameter _) (less_than n) at_start (less, _) is =
+            let (small, wide) = both (leb size (factor s)) _ is in
+            let small = is-leb _ _ small in
+            let wide = is-leb _ _ wide in
+            let last = turns s (c.gpr i.n) n less in
+            let e : base + table.place + (c.gpr i.n * factor s + offset) ≡ address c.gpr (Mem.Indexed b i s (pos zero)) + offset = omega in
+            subst Shared e (tabled (c.gpr i.n * factor s + offset) omega)
+        by_base _ _ _ _ never = grind_qf
+    in-table-so _ _ _ _ _ never _ _ = grind_qf
+
+    -- ## What the marks claim
+
+    mod _ (d : Core) (marks : Marks) (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a)
+        (open_row : (m : Mem) (size : ℕ) → in_table layout table k f m size ≡ true → (offset : ℕ) → offset < size → Shared (address c.gpr m + offset)) where
+      stays-in : (g : Option Stretch) (stray : Option Stretch) (m : Mem) (size : ℕ) → Lies g m size → lies_in g stray ≡ true
+          → (offset : ℕ) → offset < size
+          → StaysIn base low Shared layout stray (address c.gpr m + offset) × (Shared (address c.gpr m + offset) → ⊥)
+      stays-in none _ _ _ _ never _ _ = grind_qf
+      stays-in (some g) stray m size (inner, lies) is offset inside = (by_stray stray is, λ shared. never (off_stack _ shared))
+        where
+          never : Elsewhere base low Shared layout (address c.gpr m + offset) → ⊥
+          never (inl before) = let (from, to) = lies offset inside in omega
+          never (inr behind) = let (from, to) = lies offset inside in omega
+          by_stray : (stray : Option Stretch) → lies_in (some g) stray ≡ true → StaysIn base low Shared layout stray (address c.gpr m + offset)
+          by_stray none _ = tt
+          by_stray (some s) is =
+              let (one, two) = both (leb s.from g.from) _ is in
+              let one = is-leb _ _ one in
+              let two = is-leb _ _ two in
+              let (from, to) = lies offset inside in
+              inr (omega, omega)
+
+      writes-so : (to : List Dst) → writes_within layout table marks k f to ≡ true → WritesAsMarked base low Shared layout marks c d to
+      writes-so [] _ = tt
+      writes-so (to_mem m size ∷ rest) is =
+          let (this, more) = both (lies_in (within layout table k f m size) marks.stray) _ is in
+          (λ offset inside.
+              let (stays, own) = stays-in (within layout table k f m size) marks.stray m size (within-so m size) this offset inside in
+              (stays, λ _ shared. own shared),
+            writes-so rest more)
+      writes-so (to_gpr _ ∷ rest) is = (tt, writes-so rest is)
+      writes-so (to_vec _ ∷ rest) is = (tt, writes-so rest is)
+      writes-so (to_whole _ ∷ rest) is = (tt, writes-so rest is)
+      writes-so (to_mask _ ∷ rest) is = (tt, writes-so rest is)
+      writes-so (to_counted _ _ ∷ rest) is = (tt, writes-so rest is)
+      writes-so (to_spread _ ∷ rest) is = (tt, writes-so rest is)
+
+      mod _ (kept : marks.released ≡ false) (no_figure : marks.reads ≡ none) where
+        reads-so : (from : List Src) → reads_within layout table marks k f from ≡ true → ReadsAsMarked base low Shared layout marks c d from
+        reads-so [] _ = tt
+        reads-so (mem m size ∷ rest) is =
+            let (this, more) = both (not marks.constant || in_table layout table k f m size) _ is in
+            ((λ offset inside marked. open_row m size (by_mark marks.constant marked this) offset inside,
+                λ is. absurd (true-false (sym is ∙ kept)), λ n is. absurd (none-some (sym no_figure ∙ is))),
+              reads-so rest more)
+          where
+            by_mark : (constant : Bool) → constant ≡ true → (not constant || in_table layout table k f m size) ≡ true → in_table layout table k f m size ≡ true
+            by_mark true _ is = is
+            by_mark false never _ = grind_qf
+            true-false : true ≡ false → ⊥
+            true-false never = grind_qf
+            none-some : {n : ℕ} → none ≡ some n → ⊥
+            none-some never = grind_qf
+        reads-so (gpr _ ∷ rest) is = (tt, reads-so rest is)
+        reads-so (vec _ ∷ rest) is = (tt, reads-so rest is)
+        reads-so (mask _ ∷ rest) is = (tt, reads-so rest is)
+        reads-so (literal _ ∷ rest) is = (tt, reads-so rest is)
+        reads-so (whole _ _ ∷ rest) is = (tt, reads-so rest is)
+        reads-so (counted _ _ ∷ rest) is = (tt, reads-so rest is)
+        reads-so (spread _ ∷ rest) is = (tt, reads-so rest is)
+        reads-so (address_of _ ∷ rest) is = (tt, reads-so rest is)
+
+      not-released : only_loads marks ≡ true → marks.released ≡ false
+      not-released is = by_it marks.released (both (not marks.released) _ is).0
+        where
+          by_it : (b : Bool) → not b ≡ true → b ≡ false
+          by_it true never = grind_qf
+          by_it false _ = refl
+
+      no-figure : (o : Option ℕ) → not (is_some o) ≡ true → o ≡ none
+      no-figure none _ = refl
+      no-figure (some _) never = grind_qf
+
+      pub as-within : (inst : Inst) → only_loads marks ≡ true → is_within layout table marks k f inst ≡ true → AsMarked base low Shared layout marks c d inst
+      as-within (Inst.Op _ op) only is =
+          let (figure, is) = both (not (is_some marks.reads)) _ is in
+          let (from, to) = both (reads_within layout table marks k f (meaning op).reads) _ is in
+          (reads-so (not-released only) (no-figure marks.reads figure) (meaning op).reads from, writes-so (meaning op).writes to)
+      as-within (Inst.Sync _ _ _ _) _ never = grind_qf
+      as-within (Inst.Jcc _ _) _ never = grind_qf
+      as-within (Inst.Jmp _) _ never = grind_qf
+      as-within (Inst.JmpTo _) _ never = grind_qf
+      as-within (Inst.Call _) _ never = grind_qf
+      as-within (Inst.CallTo _) _ never = grind_qf
+      as-within (Inst.LeaRip _ _) _ never = grind_qf
+      as-within (Inst.Push _) _ never = grind_qf
+      as-within (Inst.Pop _) _ never = grind_qf
+      as-within Inst.Ret _ never = grind_qf
+      as-within Inst.Ud2 _ never = grind_qf
+      as-within Inst.Vzeroupper _ never = grind_qf
+      as-within Inst.Pause _ never = grind_qf
+
+    -- ## What a store misses
+
+    mod _ (through : Known → Mem → (size : ℕ) → Bool)
+        (is_through : (m : Mem) (size : ℕ) → through k m size ≡ true → (offset : ℕ) → offset < size → Elsewhere base low Shared layout (address c.gpr m + offset)) where
+      pub misses-so : (length : ℕ) (m : Mem) (size place : ℕ) → misses_at layout table through length k f m size place ≡ true
+          → (offset : ℕ) → offset < size → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
+      misses-so length m size place is offset inside =
+          by_side (either (through k m size && leb (place + length) layout.span) _ is)
+        where
+          by_stretch : (g : Option Stretch) → Lies g m size → misses_it g place length ≡ true
+              → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
+          by_stretch none _ never = grind_qf
+          by_stretch (some g) (_, lies) is = by_end (either (leb g.to place) _ is)
+            where
+              by_end : (leb g.to place ≡ true) ⊎ (leb (place + length) g.from ≡ true)
+                  → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
+              by_end (inl before) = let before = is-leb _ _ before in let (from, to) = lies offset inside in inl omega
+              by_end (inr behind) = let behind = is-leb _ _ behind in let (from, to) = lies offset inside in inr omega
+          by_side : ((through k m size && leb (place + length) layout.span) ≡ true) ⊎ (misses_it (within layout table k f m size) place length ≡ true)
+              → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
+          by_side (inr is) = by_stretch (within layout table k f m size) (within-so m size) is
+          by_side (inl is) =
+              let (off, fits) = both (through k m size) _ is in
+              let fits = is-leb _ _ fits in
+              by_elsewhere (is_through m size off offset inside)
+            where
+              by_elsewhere : Elsewhere base low Shared layout (address c.gpr m + offset)
+                  → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
+              by_elsewhere (inl before) = inl omega
+              by_elsewhere (inr behind) = inr (let fits = is-leb _ _ (both (through k m size) _ is).1 in omega)
+
+      -- The same of one byte, as the store has a first and a last one.
+      pub byte-missed : (m : Mem) (size place : ℕ) → misses_at layout table through 1 k f m size place ≡ true
+          → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place)
+      byte-missed m size place is = by_below (leb (address c.gpr m) (low + place)) refl (leb (address c.gpr m + size) (low + place)) refl
+        where
+          by_below : (below : Bool) → leb (address c.gpr m) (low + place) ≡ below → (past_it : Bool) → leb (address c.gpr m + size) (low + place) ≡ past_it
+              → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place)
+          by_below false is _ _ = inl (not-leb _ _ is)
+          by_below true _ true is = inr (is-leb _ _ is)
+          by_below true from false to =
+              let from = is-leb _ _ from in
+              let to = not-leb _ _ to in
+              let e : address c.gpr m + (low + place - address c.gpr m) ≡ low + place = omega in
+              absurd (by_side (subst (λ n. (n < low + place) ⊎ (low + place + 1 ≤ n)) e (misses-so 1 m size place is (low + place - address c.gpr m) omega)))
+            where
+              by_side : (low + place < low + place) ⊎ (low + place + 1 ≤ low + place) → ⊥
+              by_side (inl never) = omega
+              by_side (inr never) = omega
+
+-- ## Along a line
+
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Table) (through : Known → Mem → (size : ℕ) → Bool) where
+  abbrev first : ℕ → ℕ
+  first = starts base table
+
+  abbrev small : (e : ℕ) → starts base table e < 2 ^ 64
+  small = starts-small base table
+
+  -- Whatever is known of the register is so of what was saved.
+  abbrev pub TwinIs : Option Twin → Core → Type 0
+  TwinIs none _ = Unit {0}
+  TwinIs (some t) c =
+      (t.place + 8 ≤ layout.span) × ((b : Bound) → Bounded (starts base table) b (c.gpr t.reg) → Bounded (starts base table) b (load_bytes c.mem 8 (low + t.place)))
+
+  pub record RangeIs (r : Range) (c : Core) : Type 0 where
+    pub facts : Holds (starts base table) r.facts c
+    pub spills : Spilled (starts base table) (starts-small base table) layout low c.mem r.spills
+    pub twin : TwinIs r.twin c
+
+  pub nothing-is : (c : Core) → RangeIs no_range c
+  nothing-is _ = record { facts = record { regs = λ _. tt; least = λ _. omega; test = tt }; spills = tt; twin = tt }
+
+  -- What a store of a register leaves as it was.
+  stored-core : (code : Coding) (m : Mem) (r : Reg) (onto : ℕ) (c : Core) (s : State) → exec (Inst.Op code (Op.Store Written.W64 m r)) onto c ≡ some s
+      → (s.core.mem ≡ store_bytes c.mem 8 (address c.gpr m) (c.gpr r.n)) × (s.core.gpr ≡ c.gpr)
+  unfolding exec perform meaning
+  stored-core Coding.Plain m r onto c s ran =
+      by_bind (perform (meaning (Op.Store Written.W64 m r)) c) _ ran λ d did last.
+        by_bind (store (set_flags c c.flags) 8 (address c.gpr m) (c.gpr r.n)) _ did λ e to_e is.
+          let wrote = found_value _ _ _ to_e ∙ some-injective _ _ is in
+          (ap (λ (u : State). u.core.mem) (sym (some-injective _ _ last)) ∙ ap (λ (u : Core). u.mem) (sym wrote),
+            ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ last)) ∙ ap (λ (u : Core). u.gpr) (sym wrote))
+  stored-core Coding.Vex m r onto c s ran =
+      by_bind (perform (meaning (Op.Store Written.W64 m r)) c) _ ran λ d did last.
+        by_bind (store (set_flags c c.flags) 8 (address c.gpr m) (c.gpr r.n)) _ did λ e to_e is.
+          let wrote = found_value _ _ _ to_e ∙ some-injective _ _ is in
+          (ap (λ (u : State). u.core.mem) (sym (some-injective _ _ last)) ∙ ap (λ (u : Core). u.mem) (sym wrote),
+            ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ last)) ∙ ap (λ (u : Core). u.gpr) (sym wrote))
+
+  ends-as : (m g : ℕ → ℕ) (u s : State) → some u ≡ some s → (u.core.mem ≡ m) × (u.core.gpr ≡ g) → (s.core.mem ≡ m) × (s.core.gpr ≡ g)
+  ends-as m g _ _ is = subst (λ (u : State). (u.core.mem ≡ m) × (u.core.gpr ≡ g)) (some-injective _ _ is)
+
+  -- A comparison changes only flags.
+  compared-core : (code : Coding) (r : Reg) (n : Imm) (onto : ℕ) (c : Core) (s : State) → exec (Inst.Op code (Op.AluImm AluOp.Cmp (Rm.Reg r) n)) onto c ≡ some s
+      → (s.core.mem ≡ c.mem) × (s.core.gpr ≡ c.gpr)
+  unfolding exec perform meaning
+  compared-core Coding.Plain r n onto c s ran =
+      by_bind (perform (meaning (Op.AluImm AluOp.Cmp (Rm.Reg r) n)) c) _ ran λ d did last.
+        by_bind (read_all c (meaning (Op.AluImm AluOp.Cmp (Rm.Reg r) n)).reads) _ did λ xs _ did.
+          by_bind ((meaning (Op.AluImm AluOp.Cmp (Rm.Reg r) n)).run xs c.flags) _ did λ out _ is.
+            let same : set_flags c out.1 ≡ d = some-injective _ _ is in
+            ends-as c.mem c.gpr (at onto (set_high d c.high)) s last
+              (subst (λ (u : Core). (u.mem ≡ c.mem) × (u.gpr ≡ c.gpr)) same (refl, refl))
+  compared-core Coding.Vex r n onto c s ran =
+      by_bind (perform (meaning (Op.AluImm AluOp.Cmp (Rm.Reg r) n)) c) _ ran λ d did last.
+        by_bind (read_all c (meaning (Op.AluImm AluOp.Cmp (Rm.Reg r) n)).reads) _ did λ xs _ did.
+          by_bind ((meaning (Op.AluImm AluOp.Cmp (Rm.Reg r) n)).run xs c.flags) _ did λ out _ is.
+            let same : set_flags c out.1 ≡ d = some-injective _ _ is in
+            ends-as c.mem c.gpr (at onto d) s last
+              (subst (λ (u : Core). (u.mem ≡ c.mem) × (u.gpr ≡ c.gpr)) same (refl, refl))
+
+  lea-core : (d : Reg) (z : _) (onto : ℕ) (c : Core) (s : State) → exec (Inst.LeaRip d z) onto c ≡ some s
+      → s.core.gpr ≡ update c.gpr d.n (displace onto z)
+  unfolding exec
+  lea-core d z onto c s ran = ap (λ (u : State). u.core.gpr) (sym (some-injective _ _ ran))
+
+  -- The address that `lea` gives is where the table begins, if the certificate's code has it there.
+  lea-is : (z : _) (next : ℕ) → base + layout.size < 2 ^ 47 → is_table layout table through (aim layout next z) ≡ true
+      → displace (base + next) z ≡ starts base table 0
+  lea-is (pos n) next room is = by_fits (leb (next + n) layout.size) refl is
+    where
+      by_fits : (test : Bool) → leb (next + n) layout.size ≡ test → is_table layout table through (cond test (some (next + n)) none) ≡ true
+          → displace (base + next) (pos n) ≡ starts base table 0
+      by_fits true _ is = let e = same-key _ _ is in omega
+      by_fits false _ never = grind_qf
+  lea-is (negsuc n) next room is = by_fits (leb (suc n) next && leb next layout.size) refl is
+    where
+      by_fits : (test : Bool) → (leb (suc n) next && leb next layout.size) ≡ test → is_table layout table through (cond test (some (next - suc n)) none) ≡ true
+          → displace (base + next) (negsuc n) ≡ starts base table 0
+      by_fits true fits is =
+          let (deep, inside) = both (leb (suc n) next) _ fits in
+          let deep = is-leb _ _ deep in
+          let inside = is-leb _ _ inside in
+          let e = same-key _ _ is in omega
+      by_fits false _ never = grind_qf
+
+  mod _ (code_room : base + layout.size < 2 ^ 47) (steady : Op → Bool) (marks : Marks) (k : Known) (c : Core) (room : low + layout.span < 2 ^ 64)
+      (at_frame : (m : Mem) (p : ℕ) → locate layout k m ≡ frame p → address c.gpr m ≡ low + p)
+      (values : (r p : ℕ) → value_of layout k r ≡ frame p → c.gpr r ≡ low + p)
+      (top : (p : ℕ) → value_of layout k rsp ≡ frame p → (c.gpr rsp ≡ low + p) × (p ≤ layout.span))
+      (is_through : (m : Mem) (size : ℕ) → through k m size ≡ true → (offset : ℕ) → offset < size → Elsewhere base low Shared layout (address c.gpr m + offset))
+      (r : Range) (holds : RangeIs r c) (inst : Inst) (next to : ℕ) (there : List Ahead) (s : State)
+      (follows : follow layout steady marks inst next k ≡ some there) (ran : exec inst (base + next) c ≡ some s) (at_to : s.pc ≡ base + to) where
+    missed : (m : Mem) (size place : ℕ) → place + 8 ≤ layout.span → misses_at layout table through 8 k r.facts m size place ≡ true
+        → (offset : ℕ) → offset < size → (address c.gpr m + offset < low + place) ⊎ (low + place + 8 ≤ address c.gpr m + offset)
+    missed m size place _ = misses-so base low Shared layout table k c r.facts holds.facts room values through is_through 8 m size place
+
+    facts-then : Holds first (then_facts layout table through k r inst next to) s.core
+    facts-then = by_line inst refl
+      where
+        others : Holds first (after_facts (misses_at layout table through 8 k r.facts) layout k r.facts r.spills inst next to) s.core
+        others =
+            facts-hold first small layout low (misses_at layout table through 8 k r.facts) steady marks k c (omega room) at_frame top missed r.facts r.spills holds.facts holds.spills
+              next (base + next) there s inst base next to refl ran at_to
+        by_line : (i : Inst) → inst ≡ i → Holds first (then_facts layout table through k r i next to) s.core
+        by_line (Inst.LeaRip d z) e = by_table (is_table layout table through (aim layout next z)) refl
+          where
+            wrote : s.core.gpr ≡ update c.gpr d.n (displace (base + next) z)
+            wrote = lea-core d z (base + next) c s (subst (λ i. exec i (base + next) c ≡ some s) e ran)
+            sets : (b : Bound) → Bounded first b (displace (base + next) z)
+                → Holds first (set_in (misses_at layout table through 8 k r.facts) layout k r.facts d.n b) s.core
+            sets b is =
+                record {
+                  regs = subst (λ (g : ℕ → ℕ). Known-of first small (assign anything r.facts.regs d.n b) g) (sym wrote)
+                    (set-holds first small r.facts.regs c.gpr d.n _ b holds.facts.regs is);
+                  least = holds.facts.least;
+                  test = tt;
+                }
+            by_table : (test : Bool) → is_table layout table through (aim layout next z) ≡ test
+                → Holds first (cond test (set_in (misses_at layout table through 8 k r.facts) layout k r.facts d.n (parameter 0))
+                    (set_in (misses_at layout table through 8 k r.facts) layout k r.facts d.n anything)) s.core
+            by_table true is = sets (parameter 0) (lea-is z next code_room is)
+            by_table false _ = sets anything tt
+        by_line i e = subst (λ i. Holds first (after_facts (misses_at layout table through 8 k r.facts) layout k r.facts r.spills i next to) s.core) e others
+
+    spills-then : Spilled first small layout low s.core.mem (after_spills (misses_at layout table through 8 k r.facts) layout k r.facts r.spills inst)
+    spills-then =
+        spills-hold first small layout low (misses_at layout table through 8 k r.facts) steady marks k c (omega room) at_frame top missed r.facts r.spills holds.facts holds.spills
+          next (base + next) there s inst follows ran
+
+    -- At a jump nothing changes, so what is known of the register then is known of its twin.
+    twinned : (t : Option Twin) → TwinIs t c → (i : Inst) → inst ≡ i → (f : Facts) → Holds first f s.core → (l : List Spill) → Spilled first small layout low s.core.mem l
+        → Spilled first small layout low s.core.mem (with_twin layout table through t i f l)
+    twinned (some t) (fits, is_twin) (Inst.Jcc j z) e f known l saved_there =
+        ((fits,
+            subst (λ (u : Core). Bounded first (bound f t.reg) (load_bytes u.mem 8 (low + t.place))) (sym same)
+              (is_twin (bound f t.reg) (subst (λ (u : Core). Bounded first (bound f t.reg) (u.gpr t.reg)) same (known.regs t.reg)))),
+          saved_there)
+      where
+        same : s.core ≡ c
+        same = (branch-goes j z base next to c s (subst (λ i. exec i (base + next) c ≡ some s) e ran) at_to).0
+    twinned none _ _ _ _ _ _ saved_there = saved_there
+    twinned (some _) _ _ _ _ _ _ saved_there = saved_there
+
+    twin-then : (t : Option Twin) → TwinIs t c → (i : Inst) → inst ≡ i → TwinIs (then_twin layout table through k t i) s.core
+    twin-then _ _ (Inst.Op code (Op.Store Written.W64 m d)) e = by_value (locate layout k m) refl
+      where
+        wrote : (s.core.mem ≡ store_bytes c.mem 8 (address c.gpr m) (c.gpr d.n)) × (s.core.gpr ≡ c.gpr)
+        wrote = stored-core code m d (base + next) c s (subst (λ i. exec i (base + next) c ≡ some s) e ran)
+        by_value : (v : Value) → locate layout k m ≡ v → TwinIs (twin_at layout table through v d.n) s.core
+        by_value (frame p) at_p = by_fits (leb (p + 8) layout.span) refl
+          where
+            by_fits : (test : Bool) → leb (p + 8) layout.span ≡ test → TwinIs (cond test (some (record { reg = d.n; place = p })) none) s.core
+            by_fits true fits =
+                (is-leb _ _ fits, λ b is.
+                  subst (λ (n : ℕ → ℕ). Bounded first b (load_bytes n 8 (low + p))) (sym wrote.0)
+                    (subst (λ a. Bounded first b (load_bytes (store_bytes c.mem 8 (address c.gpr m) (c.gpr d.n)) 8 a)) (at_frame m p at_p)
+                      (stored-holds first small b c.mem (address c.gpr m) (c.gpr d.n) (subst (λ (g : ℕ → ℕ). Bounded first b (g d.n)) wrote.1 is))))
+            by_fits false _ = tt
+        by_value _ _ = tt
+    twin-then none _ (Inst.Op _ (Op.AluImm AluOp.Cmp (Rm.Reg _) _)) _ = tt
+    twin-then (some t) (fits, is_twin) (Inst.Op code (Op.AluImm AluOp.Cmp (Rm.Reg d) n)) e =
+        (fits, λ b is.
+          subst (λ (m : ℕ → ℕ). Bounded first b (load_bytes m 8 (low + t.place))) (sym same.0)
+            (is_twin b (subst (λ (g : ℕ → ℕ). Bounded first b (g t.reg)) same.1 is)))
+      where
+        same : (s.core.mem ≡ c.mem) × (s.core.gpr ≡ c.gpr)
+        same = compared-core code d n (base + next) c s (subst (λ i. exec i (base + next) c ≡ some s) e ran)
+    twin-then _ _ _ _ = tt
+
+    pub range-then : RangeIs (then_range layout table through k r inst next to) s.core
+    range-then =
+        record {
+          facts = facts-then;
+          spills = twinned r.twin holds.twin inst refl (then_facts layout table through k r inst next to) facts-then _ spills-then;
+          twin = twin-then r.twin holds.twin inst refl;
+        }
+
+  pub from-nothing : (want : Range) (c : Core) → says_nothing want ≡ true → RangeIs want c
+  from-nothing (record { facts = record { regs = []; least = []; test = untested }; spills = []; twin = none }) c _ = nothing-is c
+  from-nothing _ _ never = grind_qf
+
+  -- What follows for the next node.
+  pub range-gives : (have : Range) (bytes : List Byte) (want : Range) (c : Core) → RangeIs have c → Bytes-are low bytes c.mem
+      → gives_range layout table through have bytes want ≡ true → RangeIs want c
+  range-gives have bytes want c is are gives_so = by_nothing (says_nothing want) refl gives_so
+    where
+      each : (want : List Spill) → spills_from layout table through have bytes want ≡ true → Spilled first small layout low c.mem want
+      each [] _ = tt
+      each (s ∷ rest) is_so =
+          let (this, more) = both (leb (s.place + 8) layout.span && (gives_bound have.facts.least (held_at have.spills s.place) s.what
+            || by_bytes layout table through (bytes_from bytes 8 s.place) s.what)) _ is_so in
+          let (fits, this) = both (leb (s.place + 8) layout.span) _ this in
+          ((is-leb _ _ fits,
+              by_side (either (gives_bound have.facts.least (held_at have.spills s.place) s.what) _ this)),
+            each rest more)
+        where
+          by_number : (o : Option ℕ) → bytes_from bytes 8 s.place ≡ o → by_bytes layout table through o s.what ≡ true
+              → Bounded first s.what (load_bytes c.mem 8 (low + s.place))
+          by_number none _ never = grind_qf
+          by_number (some n) found is_n =
+              let (fits, is_n) = both (ltb n (2 ^ 64)) _ is_n in
+              bound-gives first [] (exactly n) s.what _ (λ _. omega) is_n (bytes-so low bytes c.mem 8 s.place n are found, is-ltb _ _ fits)
+          by_side : (gives_bound have.facts.least (held_at have.spills s.place) s.what ≡ true) ⊎ (by_bytes layout table through (bytes_from bytes 8 s.place) s.what ≡ true)
+              → Bounded first s.what (load_bytes c.mem 8 (low + s.place))
+          by_side (inl held) =
+              bound-gives first have.facts.least (held_at have.spills s.place) s.what _ is.facts.least held (held-holds first small layout low c.mem have.spills s.place is.spills)
+          by_side (inr known) = by_number (bytes_from bytes 8 s.place) refl known
+      twin-gives : (have want : Option Twin) → gives_twin layout table through have want ≡ true → TwinIs have c → TwinIs want c
+      twin-gives _ none _ _ = tt
+      twin-gives (some h) (some t) is_so so =
+          let (one, two) = both (eqb h.reg t.reg) _ is_so in
+          subst (λ r. TwinIs (some (record { reg = r; place = t.place })) c) (same-key _ _ one)
+            (subst (λ p. TwinIs (some (record { reg = h.reg; place = p })) c) (same-key _ _ two) so)
+      twin-gives none (some _) never _ = grind_qf
+      by_nothing : (nothing : Bool) → says_nothing want ≡ nothing
+          → (nothing || (gives have.facts want.facts && (spills_from layout table through have bytes want.spills && gives_twin layout table through have.twin want.twin))) ≡ true
+          → RangeIs want c
+      by_nothing true is_nothing _ = from-nothing want c is_nothing
+      by_nothing false _ gives_so =
+          let (one, more) = both (gives have.facts want.facts) _ gives_so in
+          let (two, three) = both (spills_from layout table through have bytes want.spills) _ more in
+          record { facts = facts-give first have.facts want.facts c one is.facts; spills = each want.spills two; twin = twin-gives have.twin want.twin three is.twin }

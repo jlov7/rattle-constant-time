@@ -7,8 +7,9 @@ parts of a certificate that belong to the statement: where it starts, what is pu
 counts as the function's own, and what it writes through its parameters. All that isn't data, such as where each name comes
 from and what the theorems say, has to be as in scripts/frame.antt, in scripts/frame-ranges.antt for a certificate that also
 says what in memory is public, in scripts/frame-state.antt for a function that keeps a state on its own stack, in
-scripts/frame-across.antt for one that also calls functions with parts of their own, or in scripts/frame-numbers.antt for one where
-the caller says what a few public bytes are. What it can't read in full, it refuses.
+scripts/frame-across.antt for one that also calls functions with parts of their own, in scripts/frame-numbers.antt for one where
+the caller says what a few public bytes are, or in scripts/frame-copies.antt for one that also copies such numbers and goes by indexes
+that are only known to be below a limit. What it can't read in full, it refuses.
 
 usage: scripts/audit.py                           the certificates here, which have to claim what docs/PROOF.md says
        scripts/audit.py PROGRAM CERTIFICATE...    others. Whether what they claim is enough is for you to judge.
@@ -22,8 +23,9 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parent.parent
 # What a certificate has apart from its data. The second kind also speaks of ranges of memory. The third is for a function that
 # keeps a state in its own part of the stack, and the fourth for one that also calls functions with parts of their own. The fifth is
-# for one whose loops hang on a few public bytes, which the caller says.
-FRAMES = {name: (ROOT / f"scripts/{name}.antt").read_text() for name in ("frame", "frame-ranges", "frame-state", "frame-across", "frame-numbers")}
+# for one whose loops hang on a few public bytes, which the caller says, and the sixth for one that also copies such numbers and stores
+# at an index that is only known to be below a limit.
+FRAMES = {name: (ROOT / f"scripts/{name}.antt").read_text() for name in ("frame", "frame-ranges", "frame-state", "frame-across", "frame-numbers", "frame-copies")}
 REGISTERS = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 
 Library = dict[int, tuple[str, bytes]]
@@ -77,6 +79,10 @@ class Claim(NamedTuple):
     given: tuple[tuple[str, int, int], ...] = ()
     # Whether `andps`, `andnps` and `orps` count as steady too, which aren't on Intel's list.
     bitwise: bool = False
+    # A table of constants in the program, which has to be public: where it starts and how long it is.
+    table: tuple[int, int] | None = None
+    # Bytes that the caller has to leave on the stack: how far above the stack pointer on entry, and value.
+    begins: tuple[tuple[int, int], ...] = ()
 
 
 RESULT = (Range("rdi", 0, 32),)
@@ -85,6 +91,7 @@ WORDS_OUT = Range("rsi", 0, 0, 8, "rcx")
 # the stack pointer can leave on entry when divided by 64, and how far down each goes.
 KEY_DEPTHS = {8: 4680, 24: 4696, 40: 4648, 56: 4664}
 SIGN_DEPTHS = {8: 6088, 24: 6104, 40: 6056, 56: 6072}
+SEND_DEPTHS = {8: 42248, 24: 42264, 40: 42216, 56: 42232}
 KEM_DEPTHS = {8: 20552, 24: 20504, 40: 20520, 56: 20536}
 ENCAPS_DEPTHS = {8: 14216, 24: 14232, 40: 14248, 56: 14264}
 CLAIMS = {
@@ -216,6 +223,29 @@ CLAIMS = {
         )
         for tilt, depth in ENCAPS_DEPTHS.items()
     },
+    **{
+        f"MlKemSend{tilt}": Claim(
+            "mlkem::workflow::bob_encapsulate",
+            ("rcx", "rsi", "r8", "r9", "r14", "r15"),
+            depth,
+            16,
+            (Range("r8", 0, 32), Range("r9", 0, 1088)),
+            ("_overflow",),
+            arguments=(0,),
+            tilt=tilt,
+            told=(Range("rsi", 0, 1184),),
+            apart=(Range("r8", 0, 32), Range("r9", 0, 1088)),
+            read_only=False,
+            # The size of ML-KEM, by its number in the library, and the length of the key.
+            numbers=(("rdx", 1184), ("rdi", 0)),
+            bitwise=True,
+            # Keccak's round constants.
+            table=(8448, 192),
+            # How much room there is for the ciphertext: 1088, in eight bytes.
+            begins=tuple((8 + place, value) for place, value in enumerate((1088).to_bytes(8, "little"))),
+        )
+        for tilt, depth in SEND_DEPTHS.items()
+    },
 }
 # The compiled program that each is about.
 PROGRAMS = {
@@ -228,7 +258,7 @@ PROGRAMS = {
     "Append": "sha3/library.elf",
     "Hash": "sha3/library.elf",
     **{f"Ed448{what}{tilt}": "ed448/library.elf" for what in ("Key", "Sign") for tilt in KEY_DEPTHS},
-    **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps") for tilt in KEM_DEPTHS},
+    **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps", "Send") for tilt in KEM_DEPTHS},
 }
 # The part that the theorem is about, in full.
 PART = re.compile(
@@ -245,8 +275,8 @@ DATA = re.compile(
     r"|long : Option ℕ|rests : Tree Standing|exacts : Tree Exact"
     r"|place_of_state : Home|into_state : Marks|signature : List Span|lengths : Tree ℕ"
     r"|fact\d+ : Facts|spilt\d+ : List Spill|count\d+ : Count|rest\d+ : Standing|exact\d+ : Exact"
-    r"|(?:told|apart) : Reach|layout : Layout|given : List Given|stages : List Stage|seen : Tree Seen"
-    r"|nodes\d* : Tree Node|s\d+ : List (?:Value|Slot|Bool))\n(\w+) = .*\n(?:[ }].*\n)*",
+    r"|(?:told|apart) : Reach|layout : Layout|given : List Given|stages : List Stage|seen : Tree Seen|table : Table|begins : List Byte"
+    r"|nodes\d* : Tree Node|s\d+ : List (?:Value|Slot|Bool|Byte|Bound|Spill)|c\d+ : (?:Copy|Range))\n(\w+) = .*\n(?:[ }].*\n)*",
     re.M,
 )
 # All that data is written with, apart from numbers and names like `Op.Mov`. It has no word that could give another a new meaning.
@@ -258,7 +288,7 @@ WORDS = re.compile(
     r"|main|others|exits|register|from|to"
     r"|unit|count|told_public|off_apart|facts_are|spill|anything|parameter|short|under|exactly|untested|compared|against"
     r"|told_and_off|place|limit|step|most|asked|rounded|count_is|over|beneath|unclear|the_limit|past|left_is|gone|in_state|exact_is|byte|flags_are"
-    r"|run|stage|through"
+    r"|run|stage|through|copy|c\d+|no_copy|lane|range|no_range|less_than|length|inst|n"
     r"|(?:fact|spilt|count|rest|exact)\d+|into_state|marks|stretch|at|top|cf|pf|zf|sf|of"
 )
 # What is claimed of the whole: which part is the first, and where the watch may end.
@@ -407,8 +437,25 @@ def read_given(text: str) -> tuple[tuple[str, int, int], ...]:
     return tuple((REGISTERS[register], place, value) for register, place, value in found)
 
 
+def read_table(text: str, size: int) -> tuple[int, int]:
+    """Where in the program the table of constants is, and how long."""
+    found = re.fullmatch(r"record \{ place = (\d+); length = (\d+) \}", text)
+    if not found or not int(found[2]) or int(found[1]) + int(found[2]) > size:
+        sys.exit("audit: the table of constants can't be read, is empty, or isn't in the program")
+    return int(found[1]), int(found[2])
+
+
+def read_begins(text: str, depth: int) -> tuple[tuple[int, int], ...]:
+    """What the caller leaves on the stack. The certificate counts from the bottom of the function's own part of it."""
+    if text == "[]":
+        return ()
+    return tuple((int(place) - depth, int(value)) for place, value in read_list(text, r"byte (\d+) (\d+)"))
+
+
 def kind_of(names: set[str]) -> str:
     """Which frame a certificate has to have, by the data in it."""
+    if "begins" in names:
+        return "frame-copies"
     if "given" in names:
         return "frame-numbers"
     return "frame-across" if "lengths" in names else "frame-state" if "exacts" in names else "frame-ranges" if "told" in names else "frame"
@@ -429,15 +476,19 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], in
         names.add(name)
     frame = re.sub(r"\n{3,}", "\n\n", DATA.sub("", certificate)).strip()
     kind = kind_of(names)
-    ranges, numbers = kind == "frame-ranges", kind == "frame-numbers"
+    ranges, copies = kind == "frame-ranges", kind == "frame-copies"
+    numbers = copies or kind == "frame-numbers"  # Those where AnTT works the nodes out.
     if frame != without_comments(FRAMES[kind].split("\n\n", 1)[1]).strip():
         sys.exit(f"audit: what isn't data is not as in scripts/{kind}.antt")
     if kind in ("frame-state", "frame-across") and names & {"told", "apart", "rule", "long"}:
         sys.exit("audit: there is something in the certificate that its theorem doesn't use")
 
-    if not numbers and names & {"layout", "stages", "seen"}:
+    if not numbers and (names & {"layout", "stages", "seen", "table"} or any(re.fullmatch(r"c\d+", name) for name in names)):
         sys.exit("audit: there is something in the certificate that its theorem doesn't use")
-    if numbers and names != {"lines", "text", "given", "reach", "told", "apart", "layout", "stages", "seen", "part", "certificate"}:
+    needed = {"lines", "text", "given", "reach", "told", "apart", "layout", "stages", "seen", "part", "certificate"}
+    if copies:  # The names of parts of lists don't matter: without one that is used, AnTT refuses the certificate.
+        needed |= {"table", "begins"} | {name for name in names if re.fullmatch(r"[sc]\d+", name)}
+    if numbers and names != needed:
         sys.exit("audit: the certificate has other definitions than its theorem uses")
 
     # The certificate has the code in pieces, each with its address.
@@ -483,7 +534,7 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], in
         if instructions.keys() - followed:
             sys.exit("audit: the certificate lists an instruction that its proof doesn't go over")
     depth, span, size, start = (int(part[i]) for i in (1, 2, 3, 6))
-    # Whether what is public can't be written. The first kind and the last have to say so.
+    # Whether what is public can't be written. Two of the kinds have to say so.
     read_only = kind in ("frame", "frame-across")
     if part[4] != ("true" if read_only else "false"):
         sys.exit("audit: `frozen` is not as it has to be")
@@ -525,13 +576,15 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], in
         numbers=tuple((name, int(label[7:])) for name, label in zip(REGISTERS, part[7].split(", ")) if label.startswith("number ")),
         given=read_given(one(r"^given = (.*?)\n\n", certificate)) if numbers else (),
         bitwise=numbers,
+        table=read_table(one(r"^table = (.*?)\n\n", certificate), size) if copies else None,
+        begins=read_begins(one(r"^begins = (.*?)\n\n", certificate), depth) if copies else (),
     )
-    can_be_met(claim)
+    can_be_met(claim, size)
     return claim, covered, sum(used.values())
 
 
-def can_be_met(claim: Claim) -> None:
-    """Refuses a claim about ranges that contradict each other. The theorem would say nothing, or next to it."""
+def can_be_met(claim: Claim, size: int) -> None:
+    """Refuses a claim about ranges that contradict each other. The theorem would say nothing, or next to it. The program has this size."""
     told, apart = claim.told or (), claim.apart or ()
     # Programs lie below 2^47. Without a limit, ranges could leave no room in memory for the stack, or for themselves.
     if claim.below + claim.above > 2**47:
@@ -547,7 +600,7 @@ def can_be_met(claim: Claim) -> None:
             sys.exit("audit: a range goes further than the memory of a program")
     # What is public, what may not be, the stack and the program all lie apart from each other, so there has to be room for them all.
     # So do what is public, the stack, the program and what is written.
-    room = 2**47 - claim.below - claim.above - sum(r.end + r.unit - r.start for r in told)
+    room = 2**47 - size - claim.below - claim.above - sum(r.end + r.unit - r.start for r in told)
     if any(sum(r.end + r.unit - r.start for r in others) > room for others in (claim.writes, apart)):
         sys.exit("audit: the ranges don't all fit into the memory of a program")
     # Rattle keeps addresses in r14 and r15.
@@ -570,6 +623,9 @@ def can_be_met(claim: Claim) -> None:
         sys.exit("audit: a byte that the caller has to speak for is at an address that isn't the caller's to choose")
     if not all(any(r.register == register and r.start <= place < r.end for r in told) for register, place, _ in claim.given):
         sys.exit("audit: a byte that the caller has to speak for isn't said to be public")
+    # Below the return address nothing is the caller's, and above its own part of the stack the theorem looks at nothing.
+    if any(not 8 <= place < claim.above or value > 255 for place, value in claim.begins) or len(dict(claim.begins)) != len(claim.begins):
+        sys.exit("audit: no caller can meet this: what it has to leave on the stack isn't in a parameter, isn't a byte, or is two things at once")
     if not claim.rule:
         return
     # The number and its limit are public, and don't overlap. So 0 keeps to the rule, with `most`, the step or 8 for the limit. What
@@ -619,14 +675,24 @@ def describe(claim: Claim, covered: dict[int, int], used: int) -> str:
         lines.insert(4, f"  in memory, has to be public, and off its own part of the stack: {in_words(claim.told)}")
         lines.insert(5, f"  may not be public, as secrets are stored there: {in_words(claim.apart)}")
         if claim.told:
+            table = ", nor one where secrets are stored over the table" if claim.table else ""
             limits = ", and that can limit how long they may be" if any(r.unit for r in (*claim.told, *claim.apart)) else ""
-            lines.insert(6, f"    (so a call where these overlap isn't covered{limits})")
+            lines.insert(6, f"    (so a call where these overlap isn't covered{limits}{table})")
+        elif claim.table and claim.apart:
+            lines.insert(6, "    (so a call where these overlap the table isn't covered)")
     if claim.given:
         same = ", ".join(f"{value} at {register} + {place}" for register, place, value in claim.given)
         lines.insert(5, f"    (and of these bytes, the caller has to see to it that they are {same})")
     if claim.numbers:
         lines.insert(4, "    (each of these has to be a length, or another number that isn't an address, or no caller can meet this)")
         lines.insert(4, f"  when it is called, has to hold this number: {', '.join(f'{name} {number}' for name, number in claim.numbers)}")
+    if claim.begins:
+        left = ", ".join(f"{value} at rsp + {place}" for place, value in claim.begins)
+        lines.insert(4, f"  when it is called, has to be on the stack: {left}")
+    if claim.table:
+        start, length = claim.table
+        lines.insert(4, f"  has to be the same in both calls, as it is if nothing writes there: bytes {start} to {start + length - 1} of the program")
+        lines.append("  each address in memory holds a byte (Rattle's model of the processor has numbers there, and doesn't say so)")
     if claim.bitwise:
         lines.append("  andps, andnps and orps are taken to be steady as well, which aren't on Intel's list")
     if claim.read_only:

@@ -6,7 +6,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Bounds use
-    Bound, Bounded, Facts, Holds, Known-of, Tested, after_line, anything, bound, exactly, line-holds, parameter, past, set-holds, short, under, untested
+    Bound, Bounded, Facts, Holds, Known-of, Tested, after_line, anything, bound, exactly, less_than, line-holds, parameter, past, set-holds, short, under, untested
 from Timing.Known use Ahead, Known, Layout, Marks, Value, assign, follow, frame, locate, value_of
 from Timing.Relation use both, found_value
 from Timing.Untouched use Misses, untouched
@@ -168,9 +168,10 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   cut-holds (under e c) a is = let top = small e in omega
   cut-holds (past e c) a is = omega
   cut-holds (exactly n) a (is, fits) = (omega, fits)
+  cut-holds (less_than n) a (is, fits) = (omega, fits)
 
   -- Eight bytes hold as much of a number as is known.
-  stored-holds : (b : Bound) (m : ℕ → ℕ) (a x : ℕ) → Bounded first b x → Bounded first b (load_bytes (store_bytes m 8 a x) 8 a)
+  pub stored-holds : (b : Bound) (m : ℕ → ℕ) (a x : ℕ) → Bounded first b x → Bounded first b (load_bytes (store_bytes m 8 a x) 8 a)
   stored-holds anything _ _ _ _ = tt
   stored-holds (parameter e) m a x is =
       let top = small e in subst (Bounded first (parameter e)) (sym (load_bytes-store_bytes m 8 a x omega)) is
@@ -182,6 +183,8 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
       subst (Bounded first (past e c)) (sym (load_bytes-store_bytes m 8 a x omega)) is
   stored-holds (exactly n) m a x (is, fits) =
       subst (Bounded first (exactly n)) (sym (load_bytes-store_bytes m 8 a x omega)) (is, fits)
+  stored-holds (less_than n) m a x (is, fits) =
+      subst (Bounded first (less_than n)) (sym (load_bytes-store_bytes m 8 a x omega)) (is, fits)
 
   mod _ (layout : Layout) (low : ℕ) where
     abbrev pub Spilled : (ℕ → ℕ) → List Spill → Type 0

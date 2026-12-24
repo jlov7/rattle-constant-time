@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the two steps of ML-KEM-768 that agree on a key, and SHA3-256 of a whole message.**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the two steps of ML-KEM-768 that agree on a shared key, and SHA3-256 of a whole message.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -72,11 +72,13 @@ The key has to be in the form that the library keeps in memory. Six of its bytes
 
 This is the other side's step: making the locked box. The sender picks 32 random bytes, and both the shared key and the box are worked out from them and the receiver's public key. **Whoever learns those random bytes has the shared key**, so they must not show in the timing.
 
-The function is `encapsulate_ex` of the same library. It is internal too: the public `encapsulate_768` first reads the public key in from its bytes, and that step isn't covered. With all that it calls, it is 16 functions, 27,006 bytes of compiled code, most of them also part of decapsulation, which makes a box as well.
+The proof covers the sender's whole operation, from the public key as it arrives to the finished box. The function is `bob_encapsulate` of the same library. It reads the key in, turns it away if a number in it is too large, and otherwise makes the box. The library's public function, `encapsulate_768`, does nothing in its source but fill in the sizes and call this one. My build has no `encapsulate_768` of its own, so the proof is about `bob_encapsulate`. With all that it calls, that is 22 functions, 38,074 bytes of compiled code.
 
-> Call the function twice, from the same place and with the same pointers, but with **different random bytes**. The observer **sees exactly the same both times.**
+> Call the function twice, from the same place, with the same pointers and the same public key, but with **different random bytes**. The observer **sees exactly the same both times.**
 
-The key has to be in the form that the library keeps in memory, and five of its bytes have to say that it is for ML-KEM-768. Those five are public. The proof lets all else about the key differ as well, though a public key isn't secret. The other conditions are like those for decapsulation, here for both results, the shared key and the 1,088 bytes of the box, with about 14,300 bytes of room on the stack. It rests on the same extra assumption about `andps`, `andnps` and `orps`. How the random bytes are made isn't part of this function, and they have to be good ones.
+The key can be any 1,184 bytes, also ones that the function turns away. What the observer sees may depend on it, since a public key isn't secret. The sizes have to be those of ML-KEM-768. The other conditions are like those for decapsulation, here for both results, the shared key and the 1,088 bytes of the box, with about 42,300 bytes of room on the stack. The [proof guide](docs/PROOF.md#ml-kem-768-the-senders-whole-operation) has them all. It rests on the same extra assumption about `andps`, `andnps` and `orps`. How the random bytes are made isn't part of this function, and they have to be good ones.
+
+There is a second proof, about the step inside that makes the box, `encapsulate_ex` (16 functions, 27,006 bytes). It is for a program that has already read a key in and keeps it in the form that the library has in memory. Five bytes of the key have to say that it is for ML-KEM-768. All else about it may differ between the calls too.
 
 ### SHA3-256 of a whole message
 
@@ -135,7 +137,7 @@ You need Python 3.10 or later, and:
 - on Ubuntu 24.04, `sudo apt install git build-essential gawk rustup`
 - on macOS, [rustup](https://rustup.rs) and `brew install bash coreutils findutils gnu-sed grep gawk`
 
-Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Setup took 3 minutes here on 16 cores, and verifying 10. With fewer cores, verifying takes longer, as fewer checks run side by side: with 4, allow about an hour.
+Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Setup took 3 minutes here on 16 cores, and verifying 14. With fewer cores, verifying takes longer, as fewer checks run side by side: with 4, allow an hour and a half.
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
@@ -203,6 +205,12 @@ ok              MlKemEncaps8: with no axioms, no gaps and nothing assumed
 ok              MlKemEncaps24: with no axioms, no gaps and nothing assumed
 ok              MlKemEncaps40: with no axioms, no gaps and nothing assumed
 ok              MlKemEncaps56: with no axioms, no gaps and nothing assumed
+ok      proved: the sender's whole ML-KEM-768 operation is constant-time, for each way that the stack can lie
+ok              MlKemSendExample: with no axioms, no gaps and nothing assumed
+ok              MlKemSend8: with no axioms, no gaps and nothing assumed
+ok              MlKemSend24: with no axioms, no gaps and nothing assumed
+ok              MlKemSend40: with no axioms, no gaps and nothing assumed
+ok              MlKemSend56: with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
 ok      key agreement: refused if it writes 31 bytes, not 32
@@ -262,7 +270,16 @@ ok      ML-KEM encapsulation: refused if the key is for another size of ML-KEM
 ok      ML-KEM encapsulation: refused if it writes 1,087 bytes of ciphertext, not 1,088
 ok      ML-KEM encapsulation: refused if `andps`, `andnps` and `orps` don't count as steady
 ok      ML-KEM encapsulation: refused if the random bytes' address may differ too
-All as claimed, in 617 seconds.
+ok      ML-KEM, the sender: a copy of the certificate is accepted
+ok      ML-KEM, the sender: refused if the code has another first byte
+ok      ML-KEM, the sender: refused if the last byte of the key that was sent may be secret
+ok      ML-KEM, the sender: refused if it writes 1,087 bytes of ciphertext, not 1,088
+ok      ML-KEM, the sender: refused if there is room for 1,089 bytes of ciphertext
+ok      ML-KEM, the sender: refused if the last of Keccak's constants may be secret
+ok      ML-KEM, the sender: refused if an index is below 255, not 256
+ok      ML-KEM, the sender: refused if `andps`, `andnps` and `orps` don't count as steady
+ok      ML-KEM, the sender: refused if the random bytes' address may differ too
+All as claimed, in 825 seconds.
 ```
 
 </details>
@@ -271,21 +288,21 @@ All as claimed, in 617 seconds.
 
 ## Try your own code
 
-The tool that found the certificates for X25519 and ML-KEM is here too. It needs [Node.js](https://nodejs.org) 20.11 or later. Give it a program that Rattle compiled, and the name of a function:
+The tool that found the certificates for X25519, and for two of the three ML-KEM functions, is here too. It needs [Node.js](https://nodejs.org) 20.11 or later. Give it a program that Rattle compiled, and the name of a function:
 
 ```sh
 node search/find.mjs program my::function my.antt    # looks for a certificate
 scripts/verify.py program my.antt                    # checks it, and says what it claims
 ```
 
-It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. It finds the certificates for X25519 by itself, and those for ML-KEM if you [tell it the public sizes](search/README.md#if-you-know-the-sizes). With the sizes of ML-KEM-1024 it found certificates for that too, which the proof checker accepts. Those for SHA-3 and Ed448 came from a version that isn't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, and for `sha3_256` and `sign` where on the stack the state is. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
+It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. It finds the certificates for X25519 by itself, and those for `decapsulate` and `encapsulate_ex` if you [tell it the public sizes](search/README.md#if-you-know-the-sizes). With the sizes of ML-KEM-1024 it found certificates for that too, which the proof checker accepts. Those for SHA-3, for Ed448 and for the sender's whole ML-KEM operation came from versions that aren't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, and for `sha3_256` and `sign` where on the stack the state is. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. Apart from [three that ML-KEM uses](#ml-kem-768-decapsulation), all that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`, `vmovss`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these twelve functions are covered.** Of ML-KEM, making a key isn't, nor reading a key in from its bytes, which the public `decapsulate_768` and `encapsulate_768` do first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+- **Only these thirteen functions are covered.** Of ML-KEM, making a key isn't, nor reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own builds of the libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -308,7 +325,8 @@ A **certificate** lists, for every instruction, what two calls with different se
 | `Ed448Key8`, `24`, `40`, `56`, and `Ed448Sign8`, `24`, `40`, `56` | the same for Ed448, one for each way that the stack can lie (up to 101,000 lines each) |
 | [`Ed448KeyExample.antt`](proof/src/Ed448KeyExample.antt), [`Ed448SignExample.antt`](proof/src/Ed448SignExample.antt) | that one of the four fits wherever a caller that keeps to the rules has its stack, and calls that meet the conditions |
 | `MlKem8`, `24`, `40`, `56`, and [`MlKemExample.antt`](proof/src/MlKemExample.antt) | the same for ML-KEM-768 decapsulation, and one call followed from beginning to end |
-| `MlKemEncaps8`, `24`, `40`, `56`, and [`MlKemEncapsExample.antt`](proof/src/MlKemEncapsExample.antt) | the same for encapsulation |
+| `MlKemEncaps8`, `24`, `40`, `56`, and [`MlKemEncapsExample.antt`](proof/src/MlKemEncapsExample.antt) | the same for the step that makes the box |
+| `MlKemSend8`, `24`, `40`, `56`, and [`MlKemSendExample.antt`](proof/src/MlKemSendExample.antt) | the same for the sender's whole operation |
 | [`Hash.antt`](proof/src/Hash.antt) | the same for SHA3-256 of a whole message (23,800 lines) |
 | [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for the steps of SHA-3 |
 | [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |

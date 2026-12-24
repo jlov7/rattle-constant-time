@@ -2,12 +2,12 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Bounds use
-    Bound, Bounded, Facts, Holds, Test, Tested, against, anything, at_least, bound, compared, exactly, parameter, past, short, under, untested
+    Bound, Bounded, Facts, Holds, Test, Tested, against, anything, at_least, bound, compared, exactly, less_than, parameter, past, short, under, untested
 from Timing.Known use Layout
 from Timing.Relation use both
 from Timing.Spilled use Spill, Spilled, held-holds, held_at
 from Rattle.x64.specs.State use Core
-from native.Bool use eqb, leb
+from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -24,6 +24,8 @@ gives_bound _ (short e c) (short e' c') = eqb e e' && eqb c c'
 gives_bound _ (short e c) (under e' c') = eqb e e' && leb c' c
 gives_bound _ (under e c) (under e' c') = eqb e e' && leb c' c
 gives_bound _ (exactly n) (exactly m) = eqb n m
+gives_bound _ (exactly n) (less_than m) = ltb n m && leb m (2 ^ 64)
+gives_bound _ (less_than n) (less_than m) = leb n m && leb m (2 ^ 64)
 gives_bound _ (past e c) (past e' c') = eqb e e' && eqb c c'
 gives_bound least (exactly n) (under e c) = leb (n + c) (get_or least e 0)
 gives_bound _ _ _ = false
@@ -102,6 +104,20 @@ mod _ (first : ℕ → ℕ) where
   bound-gives _ (under _ _) (parameter _) _ _ never _ = grind_qf
   bound-gives _ (under _ _) (short _ _) _ _ never _ = grind_qf
   bound-gives _ (under _ _) (exactly _) _ _ never _ = grind_qf
+  bound-gives _ (exactly n) (less_than m) a _ is (so, fits) =
+      let (one, two) = both (ltb n m) _ is in let one : n < m = grind_qf in let two = is-leb m (2 ^ 64) two in (omega, two)
+  bound-gives _ (less_than n) (less_than m) a _ is (so, fits) =
+      let (one, two) = both (leb n m) _ is in let one = is-leb n m one in let two = is-leb m (2 ^ 64) two in (omega, two)
+  bound-gives _ anything (less_than _) _ _ never _ = grind_qf
+  bound-gives _ (parameter _) (less_than _) _ _ never _ = grind_qf
+  bound-gives _ (short _ _) (less_than _) _ _ never _ = grind_qf
+  bound-gives _ (under _ _) (less_than _) _ _ never _ = grind_qf
+  bound-gives _ (past _ _) (less_than _) _ _ never _ = grind_qf
+  bound-gives _ (less_than _) (parameter _) _ _ never _ = grind_qf
+  bound-gives _ (less_than _) (short _ _) _ _ never _ = grind_qf
+  bound-gives _ (less_than _) (under _ _) _ _ never _ = grind_qf
+  bound-gives _ (less_than _) (past _ _) _ _ never _ = grind_qf
+  bound-gives _ (less_than _) (exactly _) _ _ never _ = grind_qf
   bound-gives _ (exactly _) (parameter _) _ _ never _ = grind_qf
   bound-gives _ (exactly _) (short _ _) _ _ never _ = grind_qf
   bound-gives _ anything (past _ _) _ _ never _ = grind_qf

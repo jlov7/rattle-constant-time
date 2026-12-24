@@ -838,16 +838,20 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (line
 
   -- Of each line, what the certificate claims is so.
   mod _ (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) where
-    pub settled-by : (given : List Given) (at : Position) (s t : State) (meet : Meets steady lines it certified base Shared permissions pointing at s t) (line : Line)
-        → is_open_with steady it reach told apart given at.part meet.part meet.node (some line) ≡ true
+    -- However it is known what the loads give.
+    pub settled-open : (at : Position) (s t : State) (meet : Meets steady lines it certified base Shared permissions pointing at s t) (line : Line)
+        → only_loads meet.node.marks ≡ true
+        → ((not (is_some meet.node.marks.stray) || stores_through (reached_by reach at.part) meet.part.layout meet.node.known line.inst)
+            && ((eqb at.part 0 || stores_known (reached_by reach at.part) meet.part.layout meet.node.known line.inst)
+              && ((not meet.node.marks.constant || loads_open (reached_by told at.part) meet.part.layout meet.node.known line.inst)
+                && ((not meet.node.marks.guarded || stores_through (reached_by apart at.part) meet.part.layout meet.node.known line.inst)
+                  && calls_fine steady it reach told apart at.part meet.part meet.node line meet.node.calls)))) ≡ true
         → ((n : ℕ) → meet.node.marks.reads ≡ some n → LoadsGive n s.core t.core line.inst)
         → (meet.node.marks.never ≢ true)
           × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
           × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
     unfolding pointing
-    settled-by given at s t meet line is give =
-        let (marks, is) = both (only_loads meet.node.marks && number_fine given at.part meet.part.layout meet.node.known meet.node.marks.reads line.inst) _ is in
-        let (marks, _) = both (only_loads meet.node.marks) _ marks in
+    settled-open at s t meet line marks is give =
         let (through, is) =
           both (not (is_some meet.node.marks.stray) || stores_through (reached_by reach at.part) meet.part.layout meet.node.known line.inst) _ is in
         let (spares, is) = both (eqb at.part 0 || stores_known (reached_by reach at.part) meet.part.layout meet.node.known line.inst) _ is in
@@ -877,6 +881,17 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (line
             shows-fine base Shared at.low meet.part.layout meet.fits.room at.waiting meet.outer (reached_by reach at.part) (reached_by told at.part)
               (reached_by apart at.part)
               permissions meet.node.known s.core t.core clear meet.promised.2 meet.promised.3 meet.alike steady line.inst is
+
+    pub settled-by : (given : List Given) (at : Position) (s t : State) (meet : Meets steady lines it certified base Shared permissions pointing at s t) (line : Line)
+        → is_open_with steady it reach told apart given at.part meet.part meet.node (some line) ≡ true
+        → ((n : ℕ) → meet.node.marks.reads ≡ some n → LoadsGive n s.core t.core line.inst)
+        → (meet.node.marks.never ≢ true)
+          × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+          × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+    unfolding pointing
+    settled-by given at s t meet line is give =
+        let (marks, is) = both (only_loads meet.node.marks && number_fine given at.part meet.part.layout meet.node.known meet.node.marks.reads line.inst) _ is in
+        settled-open at s t meet line (both (only_loads meet.node.marks) _ marks).0 is give
 
 -- ## Two calls
 
