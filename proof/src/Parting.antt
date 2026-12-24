@@ -3,15 +3,22 @@
 -- A function may tell its caller something of a secret, such as that a result was refused, and branch on it before that. Then two
 -- runs look the same until one of them takes such a branch and the other doesn't. Which of the two it is can be worked out, so it
 -- is part of what is proved and nothing that a caller has to know.
+--
+-- A place can also be a line that reads memory, such as where a function first reads something that it made from its secrets and is
+-- about to publish. There two runs part if what they read differs.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
 from Timing.Returned use gets_to
 from Timing.Watched use Code, Line, line_at
 from Rattle.x64.specs.Exec use exec
 from Rattle.x64.specs.Flags use holds
-from Rattle.x64.specs.State use Core, State
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Src
+from Rattle.x64.specs.State use Core, State, address
 from Rattle.x64.types use Cond, Inst
 from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Instructions use mem
+from RattleLemmas.Memory use load_bytes
 from native.Bool use eqb
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -19,13 +26,16 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-abbrev pub is_branch : Inst → Bool
-is_branch (Inst.Jcc _ _) = true
-is_branch _ = false
+-- All that is read from memory is the same in both.
+abbrev pub Reads-alike : List Src → (c d : Core) → Type 0
+Reads-alike [] _ _ = Unit {0}
+Reads-alike (mem m size ∷ rest) c d = (load_bytes c.mem size (address c.gpr m) ≡ load_bytes d.mem size (address d.gpr m)) × Reads-alike rest c d
+Reads-alike (_ ∷ rest) c d = Reads-alike rest c d
 
--- Whether a branch is taken is the same in both.
+-- Whether a branch is taken is the same in both, or what a line reads from memory.
 abbrev pub Goes-alike : Inst → (c d : Core) → Type 0
 Goes-alike (Inst.Jcc cc _) c d = holds cc c.flags ≡ holds cc d.flags
+Goes-alike (Inst.Op _ op) c d = Reads-alike (meaning op).reads c d
 Goes-alike _ _ _ = Unit {0}
 
 -- Whether a run is at one of these places.
@@ -50,8 +60,8 @@ mod _ (lines : Code) (base : ℕ) (places : List ℕ) where
   Same-way (suc n) s t = s.pc ≡ t.pc → Same-line (Same-way n) (line_at lines base s.pc) s t
 
   -- After so many steps both are at the same one of those places, and from there they go different ways: one takes the branch and the
-  -- other doesn't. (`differ` would also be so if a flag had no value in one of them, where the run ends. `flags_settled` rules that out
-  -- for a certificate, but it isn't said again here.)
+  -- other doesn't, or they read different things from memory. (`differ` would also be so if a flag had no value in one of them, where
+  -- the run ends. `flags_settled` rules that out for a certificate, but it isn't said again here.)
   pub record Parted (steps : ℕ) (s t : State) : Type 0 where
     pub one : State
     pub other : State
@@ -79,16 +89,31 @@ mod _ (lines : Code) (base : ℕ) (places : List ℕ) where
   same-answer (some true) (some false) = inr λ never. grind_qf
   same-answer (some false) (some true) = inr λ never. grind_qf
 
-  alike-or-not : (i : Inst) (c d : Core) → Goes-alike i c d ⊎ ¬ Goes-alike i c d
-  alike-or-not (Inst.Jcc cc _) c d = same-answer (holds cc c.flags) (holds cc d.flags)
-  alike-or-not _ _ _ = inl tt
-
   same-number : (a b : ℕ) → (a ≡ b) ⊎ ¬ (a ≡ b)
   same-number a b = by_test (eqb a b) refl
     where
       by_test : (test : Bool) → eqb a b ≡ test → (a ≡ b) ⊎ ¬ (a ≡ b)
       by_test true is = inl grind_qf
       by_test false is = inr λ never. grind_qf
+
+  reads-or-not : (l : List Src) (c d : Core) → Reads-alike l c d ⊎ ¬ Reads-alike l c d
+  reads-or-not [] _ _ = inl tt
+  reads-or-not (mem m size ∷ rest) c d = by_first (same-number (load_bytes c.mem size (address c.gpr m)) (load_bytes d.mem size (address d.gpr m))) (reads-or-not rest c d)
+    where
+      Both : Type 0
+      Both = Reads-alike (mem m size ∷ rest) c d
+      by_first : (load_bytes c.mem size (address c.gpr m) ≡ load_bytes d.mem size (address d.gpr m))
+          ⊎ ¬ (load_bytes c.mem size (address c.gpr m) ≡ load_bytes d.mem size (address d.gpr m))
+          → Reads-alike rest c d ⊎ ¬ Reads-alike rest c d → Both ⊎ ¬ Both
+      by_first (inr differ) _ = inr λ both. differ both.0
+      by_first (inl same) (inl more) = inl (same, more)
+      by_first (inl _) (inr differ) = inr λ both. differ both.1
+  reads-or-not (_ ∷ rest) c d = reads-or-not rest c d
+
+  alike-or-not : (i : Inst) (c d : Core) → Goes-alike i c d ⊎ ¬ Goes-alike i c d
+  alike-or-not (Inst.Jcc cc _) c d = same-answer (holds cc c.flags) (holds cc d.flags)
+  alike-or-not (Inst.Op _ op) c d = reads-or-not (meaning op).reads c d
+  alike-or-not _ _ _ = inl tt
 
   one-more : (k : ℕ) (s next last : State) (line : Line) → line_at lines base s.pc ≡ some line
       → exec line.inst (base + line.next) s.core ≡ some next → gets_to lines base k next ≡ some last → gets_to lines base (suc k) s ≡ some last

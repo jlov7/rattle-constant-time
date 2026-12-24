@@ -23,6 +23,11 @@ pub mod Client40
 pub mod Client56
 pub mod Client8
 pub mod ClientExample
+pub mod ClientKeys24
+pub mod ClientKeys40
+pub mod ClientKeys56
+pub mod ClientKeys8
+pub mod ClientKeysExample
 pub mod Copied
 pub mod Counted
 pub mod Discharge
@@ -100,6 +105,7 @@ pub mod Spilled
 pub mod Statement
 pub mod Steady
 pub mod Steps
+pub mod Swapped
 pub mod Text
 pub mod There
 pub mod Together

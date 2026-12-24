@@ -393,6 +393,55 @@ PARTING_OTHER = [
     ("another branch", r"(\npartings = \[ (?:\d+, )*)(77801|79526)", lambda m: m[1] + {"77801": "77815", "79526": "79532"}[m[2]]),
 ]
 
+# And these for one where they may part at one load, and that no call comes to twice. Nothing that its caller passes is public in memory.
+ONCE_NOT_THERE = {
+    "ask that its own stack is public",
+    "ask that the same bytes are public and not",
+    "ask that the address of what is public is a number",
+    "leave out where two calls may part",
+    "say twice where two calls may part",
+    "compute where two calls may part",
+    "part where no instruction starts",
+    "part at an instruction that isn't a branch",
+    "part outside the program",
+    "name no branch",
+    "name a branch twice",
+    "compute the single bytes that are the same",
+    "hide that two calls may part from the certificate's test",
+    "hide that two calls may part from the statement",
+    "let them part anywhere in the statement",
+    "mark no branch",
+    "leave out that the other call's memory holds bytes, too",
+}
+ONCE_REFUSED = [
+    *(change for change in PARTING_REFUSED if change[0] not in ONCE_NOT_THERE),
+    ("leave out where two calls may part", r"abbrev pub parting : .*\nparting = .*\n", r""),
+    ("say twice where two calls may part", r"(\nabbrev pub parting : .*\nparting = .*\n)", r"\1\1"),
+    ("compute where two calls may part", r"\nparting = (.*)\n", r"\nparting = (λ x. x) \1\n"),
+    ("part where no instruction starts", r"(\nparting = )\d+", r"\g<1>26490"),
+    ("part at an instruction that isn't such a load", r"(\nparting = )\d+", r"\g<1>26498"),
+    ("part outside the program", r"(\nparting = )\d+", r"\g<1>99999999"),
+    ("part at a second place", r"(\nthe_place = parting ∷ )\[\]", r"\g<1>there ∷ []"),
+    ("say that it may part at a branch, too", r"\nabbrev pub parting : ", r"\nabbrev pub partings : List ℕ\npartings = [ 26489 ]\n\nabbrev pub parting : "),
+    ("hide that two calls may part from the certificate's test", r"\nextra = parting_at the_place\n", r"\nextra = parting_at []\n"),
+    ("hide that two calls may part from the statement", r"\n      ⊎ \(\(p : Part-ways lines base the_place steps s t\).*\n", r"\n"),
+    ("say that they look the same after they part", r"(p\.at_step s ≡ watched bitwise lines base )p\.at_step t", r"\1steps t"),
+    ("mark no load", r"\nrun = may_part_at the_place grown\.nodes\n", r"\nrun = grown.nodes\n"),
+    ("ask that the second call is the first", r"(\(\(u : State\) → Same-but at_parting low certificate\.main\.layout Shared )other u", r"\1one u"),
+    ("ask that the same bytes are public and not", r"\ntold = leaf\n", r"\ntold = (fork 0 [ record { register = 2; from = 0; to = 8 } ] leaf leaf)\n"),
+    ("ask that its own stack is public", r"\ntold = leaf\n", r"\ntold = (fork 0 [ record { register = 4; from = 0; to = 8 } ] leaf leaf)\n"),
+    ("ask that the address of a result is a number", r"(parameters = \[ \w+, )public", r"\1number 5"),
+    ("leave out that no call comes to the load twice", r"(?s)\npub once : .*?\nonce = refl\n", r"\n"),
+    ("say of another node what is the same", r"look_up run there", r"look_up run entry"),
+    ("say something else of what is the same", r"≡ some at_parting", r"≡ look_up run there"),
+    ("keep the secrets the same as well", r"(\n    → one\.pc ≡ base \+ parting\n)", r"\1    → s ≡ t\n"),
+    ("read what isn't in its own part of the stack", r"(\nat_parting = known\n    \[ (?:[\w ]+, ){4}frame )\d+", r"\g<1>40000"),
+    ("say nothing of the stack pointer at the load", r"(\nat_parting = known\n    \[ (?:[\w ]+, ){4})frame \d+", r"\1secret"),
+    ("give what is the same another type", r"at_parting : Known", r"at_parting : Known → Known"),
+]
+ONCE_NO_OTHER = {"less has to be public", "another branch"}
+ONCE_OTHER = [change for change in PARTING_OTHER if change[0] not in ONCE_NO_OTHER]
+
 # And these for one of them each.
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
@@ -446,6 +495,8 @@ def main() -> None:
             others = [change for change in OTHER_CLAIMS if change[0] not in COPIES_NO_OTHER]
         if expected.partings:
             everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], PARTING_REFUSED, PARTING_OTHER
+        if expected.reads:
+            refused, other = ONCE_REFUSED, ONCE_OTHER
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]

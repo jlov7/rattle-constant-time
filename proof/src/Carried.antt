@@ -20,9 +20,9 @@ from Timing.Opened use
     All, AllGive, Beside, CallsFine, LoadsGive, Open, all-open, calls_fine, loads_open, no_clash, off-clear, only_loads, settled-open
 unfoldable from Timing.Opened use pointing
 from Timing.Outward use goes-out, goes_out
-from Timing.Bytewise use followed-gives, followed-marked, gives_followed, loads_followed, nothing-same, nothing_followed, then-same, then_followed
+from Timing.Bytewise use alike-marked, followed-gives, followed-marked, gives_followed, is_released, loads_followed, nothing-same, nothing_followed, then-same, then_followed
 from Timing.SameBytes use Followed, Same
-from Timing.Parting use Both-on, Goes-alike, Part-ways, Same-line, Same-way, is_branch, is_here, same-or-part
+from Timing.Parting use Both-on, Goes-alike, Part-ways, Same-line, Same-way, is_here, same-or-part
 from Timing.Pointed use Clear, Extent, Free, OffStack, Reach, reached_by, stores_known, stores_through
 from Timing.Reading use loaded-agrees
 from Timing.Relation use Agrees, Alike, Entered, SlotsAgree, both, locate-agrees, same_of
@@ -259,9 +259,15 @@ one-followed low l have s t (name ∷ _) _ is_first is same =
 one-followed low l have s t (other ∷ names) name (is_later there) is same =
     one-followed low l have s t names name there (both (nothing_followed (follow_in l other) || gives_followed have (follow_in l other)) _ is).1 same
 
-first-follow : (low : ℕ) (l : Tree Followed) (entry : ℕ) (s t : State) → nothing_followed (follow_in l entry) ≡ true → Also-small l t → Both-follow low l entry s t
+pub first-follow : (low : ℕ) (l : Tree Followed) (entry : ℕ) (s t : State) → nothing_followed (follow_in l entry) ≡ true → Also-small l t → Both-follow low l entry s t
 first-follow _ leaf _ _ _ _ _ = tt
 first-follow low (fork _ _ _ _) _ s t free small_other = (small_other, nothing-same low _ s.core t.core free)
+
+-- By what two runs may part at a line: whether a branch is taken, or what is read. Of that line nothing else may be claimed.
+abbrev pub may_part_by : Marks → Inst → Bool
+may_part_by _ (Inst.Jcc _ _) = true
+may_part_by marks (Inst.Op _ _) = is_released marks
+may_part_by _ _ = false
 
 abbrev pub nothing_more : Extra
 nothing_more = record { places = []; follows = leaf }
@@ -318,9 +324,9 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
           && (not node.marks.guarded || stores_through (reached_by apart 0) it.main.layout node.known inst)))
       || is_within it.main.layout table node.marks node.known have.facts (its_out node have) inst
 
-  -- At a branch of this list the two runs may part. Nothing else is asked of what it is decided by.
+  -- At a line of this list the two runs may part, by a branch or by what they read. Nothing else is asked of what decides that.
   abbrev pub parts_here : List ℕ → Node → Inst → Bool
-  parts_here places node inst = is_here 0 places node.at && (not node.marks.never && is_branch inst)
+  parts_here places node inst = is_here 0 places node.at && (not node.marks.never && may_part_by node.marks inst)
 
   -- What is followed after a line, where the next ones are.
   abbrev pub goes_on_following : ℕ → Node → Inst → Bool
@@ -586,13 +592,13 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
     (base low : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (entry : ℕ → ℕ) (small : (r : ℕ) → entry r < 2 ^ 64)
     (given_public : Are-public entry Shared given) (told_public : Open Shared entry (reached_by told 0)) (code_room : base + it.main.layout.size < 2 ^ 47)
     (table_fits : table.place + table.length ≤ it.main.layout.size) (tabled : Tabled base Shared table) where
-  fine : CallsFine steady it reach told apart lines
+  pub fine : CallsFine steady it reach told apart lines
   fine = calls-fine steady it reach told apart given copies rest table ranges parts lines lone nodes
 
-  unfoldable care : Care steady lines it base Shared permissions
+  unfoldable pub care : Care steady lines it base Shared permissions
   care = pointing steady it reach told apart lines fine base Shared permissions entry
 
-  abbrev Meet : Position → (s t : State) → Type 1
+  abbrev pub Meet : Position → (s t : State) → Type 1
   Meet = Meets steady lines it certified base Shared permissions care
 
   abbrev its : ℕ → Copy
@@ -605,18 +611,18 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
   through = its_through steady it reach told apart given copies rest table ranges parts
 
   -- What is known at each node is so, in the one function that there is, and the caller's bytes are still what they were.
-  abbrev Kept : Position → State → Type 0
+  abbrev pub Kept : Position → State → Type 0
   Kept at s =
       (at.part ≡ 0) × ((at.low ≡ low) × (Are-given entry given s.core.mem
         × (Small s.core.mem × (So-of low (its at.name).base s.core × (Lanes-of (its at.name).lanes s.core × RangeIs base low Shared it.main.layout table through (its-range at.name) s.core)))))
 
-  abbrev Goes-on : List ℕ → (left : ℕ) → (s t : State) → Type 0
+  abbrev pub Goes-on : List ℕ → (left : ℕ) → (s t : State) → Type 0
   Goes-on o = Goes-along o lines base
 
-  abbrev Keeps : (left : ℕ) → Position → (s t : State) → Type 0
+  abbrev pub Keeps : (left : ℕ) → Position → (s t : State) → Type 0
   Keeps n at s t = Kept at s × (Goes-on parts.places n s t × Both-follow low parts.follows at.name s t)
 
-  its-part : (nth : ℕ) (part : Part) → nth ≡ 0 → part_at it nth ≡ some part → it.main ≡ part
+  pub its-part : (nth : ℕ) (part : Part) → nth ≡ 0 → part_at it nth ≡ some part → it.main ≡ part
   its-part _ part zero_is is = some-injective _ _ (subst (λ n. part_at it n ≡ some part) zero_is is)
 
   said-of : (at : Position) (s t : State) (meet : Meet at s t) (line : Line) → look_up lines meet.node.at ≡ some line → at.part ≡ 0
@@ -761,7 +767,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
   line-there : (at : Position) (s t : State) (meet : Meet at s t) (line : Line) → look_up lines meet.node.at ≡ some line → line_at lines base s.pc ≡ some line
   line-there at s t meet line is_line = here_is steady lines it certified base Shared permissions care meet.node.at s.pc meet.places.0 ∙ is_line
 
-  settled : (n : ℕ) (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+  pub settled : (n : ℕ) (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
       → look_up lines meet.node.at ≡ some line
       → Keeps (suc n) at s t
       → (meet.node.marks.never ≢ true)
@@ -792,9 +798,10 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
           does-go : (b : Bool) → not b ≡ true → b ≢ true
           does-go true never = grind_qf
           does-go false _ = λ never. grind_qf
-          as-told : (i : Inst) → is_branch i ≡ true → Goes-alike i s.core t.core → AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core i
+          as-told : (i : Inst) → may_part_by meet.node.marks i ≡ true → Goes-alike i s.core t.core → AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core i
           as-told (Inst.Jcc _ _) _ alike = λ _. alike
-          as-told (Inst.Op _ _) never _ = grind_qf
+          as-told (Inst.Op _ op) is alike =
+              alike-marked base at.low meet.part.layout Shared s.core t.core meet.node.marks op is alike
           as-told (Inst.Sync _ _ _ _) never _ = grind_qf
           as-told (Inst.JmpTo _) never _ = grind_qf
           as-told _ never _ = grind_qf
@@ -816,7 +823,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
       by_marks true only _ = settled-plainly at s t meet line is_line only held
       by_marks false other is = by_two (parts_here steady it reach told apart given copies rest table ranges parts parts.places meet.node line.inst) refl (subst (λ b. (b || (parts_here steady it reach told apart given copies rest table ranges parts parts.places meet.node line.inst || follows_here steady it reach told apart given copies rest table ranges parts at.name meet.node line.inst)) ≡ true) other is)
 
-  keeps : (n : ℕ) (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+  pub keeps : (n : ℕ) (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
       → look_up lines meet.node.at ≡ some line
       → (to : Position) (s' t' : State)
       → exec line.inst (base + line.next) s.core ≡ some s'

@@ -9,7 +9,8 @@ from and what the theorems say, has to be as in scripts/frame.antt, in scripts/f
 says what in memory is public, in scripts/frame-state.antt for a function that keeps a state on its own stack, in
 scripts/frame-across.antt for one that also calls functions with parts of their own, in scripts/frame-numbers.antt for one where
 the caller says what a few public bytes are, in scripts/frame-copies.antt for one that also copies such numbers and goes by indexes
-that are only known to be below a limit, or in scripts/frame-parting.antt for one that also has a few branches where two calls may part.
+that are only known to be below a limit, in scripts/frame-parting.antt for one that also has a few branches where two calls may part, or
+in scripts/frame-once.antt for one where they may part at one load, which no call comes to twice.
 What it can't read in full, it refuses.
 
 usage: scripts/audit.py                           the certificates here, which have to claim what docs/PROOF.md says
@@ -25,8 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # What a certificate has apart from its data. The second kind also speaks of ranges of memory. The third is for a function that
 # keeps a state in its own part of the stack, and the fourth for one that also calls functions with parts of their own. The fifth is
 # for one whose loops hang on a few public bytes, which the caller says, and the sixth for one that also copies such numbers and stores
-# at an index that is only known to be below a limit. The seventh is for one that also has a few branches where two calls may part.
-FRAMES = {name: (ROOT / f"scripts/{name}.antt").read_text() for name in ("frame", "frame-ranges", "frame-state", "frame-across", "frame-numbers", "frame-copies", "frame-parting")}
+# at an index that is only known to be below a limit. The seventh is for one that also has a few branches where two calls may part,
+# and the last for one where they may part at one load only, on what it reads.
+FRAMES = {name: (ROOT / f"scripts/{name}.antt").read_text() for name in ("frame", "frame-ranges", "frame-state", "frame-across", "frame-numbers", "frame-copies", "frame-parting", "frame-once")}
 REGISTERS = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 
 Library = dict[int, tuple[str, bytes]]
@@ -86,6 +88,7 @@ class Claim(NamedTuple):
     begins: tuple[tuple[int, int], ...] = ()
     # The branches where two calls may go different ways, by their places in the program. After the first time, nothing is said.
     partings: tuple[int, ...] = ()
+    reads: tuple[int, int] | None = None  # What the one load where two calls may part reads: how far above the stack pointer, how much.
 
 
 RESULT = (Range("rdi", 0, 32),)
@@ -96,6 +99,7 @@ KEY_DEPTHS = {8: 4680, 24: 4696, 40: 4648, 56: 4664}
 SIGN_DEPTHS = {8: 6088, 24: 6104, 40: 6056, 56: 6072}
 SEND_DEPTHS = {8: 42248, 24: 42264, 40: 42216, 56: 42232}
 SERVER_DEPTHS = {8: 44616, 24: 44632, 40: 44648, 56: 44600}
+KEYS_DEPTHS = {8: 46024, 24: 46040, 40: 46056, 56: 46008}
 CLIENT_DEPTHS = {8: 52232, 24: 52248, 40: 52200, 56: 52216}
 KEM_DEPTHS = {8: 20552, 24: 20504, 40: 20520, 56: 20536}
 ENCAPS_DEPTHS = {8: 14216, 24: 14232, 40: 14248, 56: 14264}
@@ -290,6 +294,26 @@ CLAIMS = {
         )
         for tilt, depth in CLIENT_DEPTHS.items()
     },
+    **{
+        f"ClientKeys{tilt}": Claim(
+            "x25519mlkem768::client_share",
+            ("rcx", "rdx", "rsi", "rdi", "r14", "r15"),
+            depth,
+            8,
+            (Range("rcx", 0, 2432), Range("rdx", 0, 1216)),
+            ("_overflow",),
+            tilt=tilt,
+            told=(),
+            apart=(Range("rcx", 0, 2432), Range("rdx", 0, 1216)),
+            read_only=False,
+            bitwise=True,
+            table=(8448, 192),
+            # Where the public seed is first read, which is sent.
+            partings=(26489,),
+            reads=(13200, 32),
+        )
+        for tilt, depth in KEYS_DEPTHS.items()
+    },
 }
 # The compiled program that each is about.
 PROGRAMS = {
@@ -303,7 +327,7 @@ PROGRAMS = {
     "Hash": "sha3/library.elf",
     **{f"Ed448{what}{tilt}": "ed448/library.elf" for what in ("Key", "Sign") for tilt in KEY_DEPTHS},
     **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps", "Send") for tilt in KEM_DEPTHS},
-    **{f"{who}{tilt}": "mlkem/library.elf" for who in ("Server", "Client") for tilt in SERVER_DEPTHS},
+    **{f"{who}{tilt}": "mlkem/library.elf" for who in ("Server", "Client", "ClientKeys") for tilt in SERVER_DEPTHS},
 }
 # The part that the theorem is about, in full.
 PART = re.compile(
@@ -321,6 +345,7 @@ DATA = re.compile(
     r"|place_of_state : Home|into_state : Marks|signature : List Span|lengths : Tree ℕ"
     r"|fact\d+ : Facts|spilt\d+ : List Spill|count\d+ : Count|rest\d+ : Standing|exact\d+ : Exact"
     r"|(?:told|apart) : Reach|layout : Layout|given : List Given|stages : List Stage|seen : Tree Seen|table : Table|begins : List Byte|(?:partings|loads) : List ℕ|singles : List From"
+    r"|(?:parting|there) : ℕ|later : List \(ℕ × ℕ\)|at_parting : Known"
     r"|nodes\d* : Tree Node|s\d+ : List (?:Value|Slot|Bool|Byte|Bound|Spill)|c\d+ : (?:Copy|Range))\n(\w+) = .*\n(?:[ }].*\n)*",
     re.M,
 )
@@ -339,7 +364,7 @@ WORDS = re.compile(
 # What is claimed of the whole: which part is the first, and where the watch may end.
 WHOLE = re.compile(r"  main = part;\n  others = ([^;]*);\n  exits = ([^;]*);\n")
 NOTES = {"_overflow": " (where Rattle reports that the stack is used up)"}
-# The first of the two theorems in each frame, and the section of docs/PROOF.md that has both.
+# The first of the theorems in each frame, and the section of docs/PROOF.md that has them.
 STATEMENTS = {
     "frame": ("same_for_all", "## The theorem"),
     "frame-ranges": ("same_for_all", "### A rule about a number in memory: taking a message in"),
@@ -348,6 +373,7 @@ STATEMENTS = {
     "frame-numbers": ("same_for_all", "### ML-KEM-768 decapsulation"),
     "frame-copies": ("same_for_all", "### ML-KEM-768, the sender's whole operation"),
     "frame-parting": ("same_or_parted", "### X25519MLKEM768, where two calls may part"),
+    "frame-once": ("same_or_parted", "#### The client's key pair"),
 }
 
 
@@ -526,6 +552,18 @@ def read_partings(text: str, instructions: dict[int, int], covered: dict[int, in
     return places
 
 
+def read_parting(text: str, lines: str) -> tuple[tuple[int], tuple[int, int]]:
+    """The one load where two calls may part, and what it reads: how far above the stack pointer, and how many bytes. AnTT checks
+    that this instruction is the one that the program has there."""
+    if not re.fullmatch(r"\d+", text):
+        sys.exit("audit: the place where two calls may part can't be read")
+    load = r"Inst\.Op Coding\.Vex \(Op\.Long \(Long\.Load \(x \d+\) \(Mem\.Base \(r 4\) \(pos (\d+)\)\)\)\)"
+    found = re.findall(rf"\(fork {int(text)} \(line \({load}\) \d+\)", lines)
+    if len(found) != 1:
+        sys.exit("audit: the place where two calls may part isn't a load of 32 bytes from the stack")
+    return (int(text),), (int(found[0]), 32)
+
+
 def function_at(place: int, covered: dict[int, int]) -> int:
     """Where the function in the certificate that has this instruction starts."""
     return max(address for address in covered if address <= place)
@@ -533,6 +571,8 @@ def function_at(place: int, covered: dict[int, int]) -> int:
 
 def kind_of(names: set[str]) -> str:
     """Which frame a certificate has to have, by the data in it."""
+    if "parting" in names:
+        return "frame-once"
     if "partings" in names:
         return "frame-parting"
     if "begins" in names:
@@ -557,7 +597,7 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], in
         names.add(name)
     frame = re.sub(r"\n{3,}", "\n\n", DATA.sub("", certificate)).strip()
     kind = kind_of(names)
-    ranges, copies = kind == "frame-ranges", kind in ("frame-copies", "frame-parting")
+    ranges, copies = kind == "frame-ranges", kind in ("frame-copies", "frame-parting", "frame-once")
     numbers = copies or kind == "frame-numbers"  # Those where AnTT works the nodes out.
     if frame != without_comments(FRAMES[kind].split("\n\n", 1)[1]).strip():
         sys.exit(f"audit: what isn't data is not as in scripts/{kind}.antt")
@@ -571,6 +611,8 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], in
         needed |= {"table", "begins"} | {name for name in names if re.fullmatch(r"[sc]\d+", name)}
     if kind == "frame-parting":
         needed |= {"partings", "singles", "loads"}
+    if kind == "frame-once":
+        needed |= {"parting", "there", "later", "at_parting"}
     if numbers and names != needed:
         sys.exit("audit: the certificate has other definitions than its theorem uses")
 
@@ -644,6 +686,13 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], in
         told, apart = (), read_ranges(one(r"^signature = (.*?)\n\n", certificate))
         writes = tuple(dict.fromkeys((*writes, *apart)))
     partings = read_partings(one(r"^partings = (.*?)\n\n", certificate), instructions, covered, library) if kind == "frame-parting" else ()
+    reads = None
+    if kind == "frame-once":
+        partings, reads = read_parting(one(r"^parting = (.*?)\n\n", certificate), one(r"^lines = (.*?)\n\n", certificate))
+        # Where the stack pointer is there, from the lowest byte of the function's own part. AnTT checks that this is so.
+        known = re.match(r"known\n    \[ (?:[\w ]+, ){4}frame (\d+), ", one(r"^at_parting = (.*?)\n\n", certificate))
+        if not known or int(known[1]) + sum(reads) > depth:
+            sys.exit("audit: what the load reads isn't in the function's own part of the stack, below the return address")
     claim = Claim(
         entry=library[start][0],
         public=tuple(name for name, label in zip(REGISTERS, part[7].split(", ")) if label == "public"),
@@ -663,6 +712,7 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], in
         table=read_table(one(r"^table = (.*?)\n\n", certificate), size) if copies else None,
         begins=read_begins(one(r"^begins = (.*?)\n\n", certificate), depth) if copies else (),
         partings=partings,
+        reads=reads,
     )
     can_be_met(claim, size)
     return claim, covered, sum(used.values())
@@ -754,7 +804,7 @@ def describe(claim: Claim, covered: dict[int, int], used: int, library: Library)
         "  may be secret: everything else",
         f"  its own part of the stack: from {claim.below} bytes below the stack pointer on entry to {claim.above} above",
         f"  has to be off that part: {in_words(claim.writes)}",
-        f"  the watch ends: on return{exits}{', or where the two part' if claim.partings else ''}",
+        f"  the watch ends: on return{exits}{(', or, in the first two theorems, where the two part' if claim.reads else ', or where the two part') if claim.partings else ''}",
     ]
     if claim.told is not None and claim.apart is not None:
         lines.insert(4, f"  in memory, has to be public, and off its own part of the stack: {in_words(claim.told)}")
@@ -802,8 +852,15 @@ def describe(claim: Claim, covered: dict[int, int], used: int, library: Library)
         lines.insert(2, f"    (as the proof shows, neither call comes to {whole - used} of these bytes before the watch ends)")
     for place in claim.partings:
         start = function_at(place, covered)
-        lines.append(f"  THE TWO MAY PART at the branch at {place}, {place - start} bytes into {library[start][0]}:")
-    if claim.partings:
+        what = "load" if claim.reads else "branch"
+        lines.append(f"  THE TWO MAY PART at the {what} at {place}, {place - start} bytes into {library[start][0]}:")
+    if claim.reads:
+        above, size = claim.reads
+        lines.append(f"    it reads the {size} bytes that begin {above} above where the stack pointer is at that instruction, in the function's own part of")
+        lines.append("    the stack, and no call comes to it twice. What these bytes are may show from then on, and of all else that may be secret")
+        lines.append("    nothing does: once these are the same in both, the two look the same to the end. That is proved of Rattle's simpler model of the")
+        lines.append("    processor only. Of the detailed one, nothing is said after the two part. Whether these bytes may show is for you to judge")
+    elif claim.partings:
         it = "one of them" if len(claim.partings) > 1 else "it"
         lines.append(f"    they look the same up to the first time that {it} goes different ways, and after that nothing is said, whatever is above. If it is")
         lines.append("    in a loop, it is asked many times. Whether it may show what it goes by is for you to judge")
@@ -817,7 +874,7 @@ def main() -> None:
     page = (ROOT / "docs/PROOF.md").read_text()
     for name, (theorem, heading) in STATEMENTS.items():
         section = one(rf"^{heading}\n(.*?)(?=^##|\Z)", page)
-        for statement in (theorem, "on_the_processor"):
+        for statement in (theorem, "on_the_processor", *(["only_the_exception"] if name == "frame-once" else [])):
             if f"```\n{one(rf'^(pub {statement} : .*?)\n{statement}\b', FRAMES[name])}\n```\n" not in section:
                 sys.exit(f"audit: `{statement}` of scripts/{name}.antt doesn't read as it does in docs/PROOF.md")
 

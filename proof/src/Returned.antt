@@ -398,7 +398,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (rule : Rule) (re
 -- ## Two calls
 
 -- A run that a watcher sees go on for so many steps is one that gets somewhere, and the other way round.
-goes-somewhere : (steady : Op → Bool) (code : Code) (base n : ℕ) (s s' : State) → gets_to code base n s ≡ some s'
+pub goes-somewhere : (steady : Op → Bool) (code : Code) (base n : ℕ) (s s' : State) → gets_to code base n s ≡ some s'
     → (watched steady code base n s).end ≡ going
 goes-somewhere _ _ _ zero _ _ _ = refl
 goes-somewhere steady code base (suc n) s s' is =
@@ -408,7 +408,7 @@ goes-somewhere steady code base (suc n) s s' is =
         ∙ ap (λ o. (goes_to steady code base (watched steady code base n) o).end) ran
         ∙ goes-somewhere steady code base n next s' is
 
-gets-somewhere : (steady : Op → Bool) (code : Code) (base n : ℕ) (s : State) → (watched steady code base n s).end ≡ going
+pub gets-somewhere : (steady : Op → Bool) (code : Code) (base n : ℕ) (s : State) → (watched steady code base n s).end ≡ going
     → (s' : State) × (gets_to code base n s ≡ some s')
 gets-somewhere _ _ _ zero s _ = (s, refl)
 gets-somewhere steady code base (suc n) s is = by_line (gets-somewhere steady code base n) (line_at code base s.pc) refl is

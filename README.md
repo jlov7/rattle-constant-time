@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the two steps of ML-KEM-768 that agree on a shared key, and SHA3-256 of a whole message. They also cover the steps of X25519MLKEM768 in which the server and the client each work out the shared key, [up to one check](#x25519mlkem768-the-servers-half) for the server and [two](#x25519mlkem768-the-clients-last-step) for the client.**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the two steps of ML-KEM-768 that agree on a shared key, and SHA3-256 of a whole message. They also cover the steps of X25519MLKEM768 in which the server and the client each work out the shared key, [up to one check](#x25519mlkem768-the-servers-half) for the server and [two](#x25519mlkem768-the-clients-last-step) for the client, and the first step, in which the client makes its keys, [but for one thing that it sends anyway](#x25519mlkem768-the-clients-key-pair).**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -115,6 +115,20 @@ Unlike for the server, two calls can really part here, and the proof checker has
 
 The theorem names two places in the compiled code. That they are these two checks is my reading of the code. The other conditions are like those for the server, here for the 64 bytes of the result, with about 52,300 bytes of room on the stack. The [proof guide](docs/PROOF.md#x25519mlkem768-where-two-calls-may-part) has them all. It rests on the same extra assumption about `andps`, `andnps` and `orps`.
 
+### X25519MLKEM768, the client's key pair
+
+This is how the exchange begins. The function `client_share` takes 96 random secret bytes and makes two things from them: a private key, which the client keeps, and a public one, which it sends. With all that it calls, that is 30 functions, 40,645 bytes of compiled code. With it, all three functions of this key exchange are covered here.
+
+**This claim has one exception, and it is about something that isn't secret.** ML-KEM first stretches some of its random bytes into two halves. One half is called the public seed. The client sends it as a part of its public key, so anyone may know it. The other half has to stay secret. How long the next step takes depends on the public seed, and that is how ML-KEM is meant to work.
+
+So the theorem has to say that the public seed may show and that nothing else does. It does so like this:
+
+> Call the function twice, from the same place and with the same pointers, with **different secrets**. Up to where the public seed is first read, the observer **sees exactly the same both times**. Now swap the second call's public seed for the first one's, and leave everything else that it has made of its own secrets, or change that too. From there on, the observer **sees exactly the same again**, however long the calls go on.
+
+It would have been easier to prove that two calls with the same public seed look the same. But both halves are stretched from the same random bytes, so two calls with the same public half would in practice have the same secret half too. That would say little about whether the secret half shows.
+
+That those bytes are the public seed is my reading of the code. The proof checker knows them as the 32 bytes that one instruction reads. In an example that it has followed to the end, they are in what the client sends. This claim is about Rattle's simpler model of the processor. For the detailed one, it is only proved that two calls look the same up to where the public seed is read, and nothing useful about what comes after. The other conditions are like those for the server, here for the two results of 1,216 and 2,432 bytes, with about 46,100 bytes of room on the stack. The [proof guide](docs/PROOF.md#the-clients-key-pair) has them all. It rests on the same extra assumption about `andps`, `andnps` and `orps`.
+
 ### SHA3-256 of a whole message
 
 SHA-3 is a hash function: it turns a message of any length into a short fingerprint. It works the message into 200 bytes of memory, called the state, scrambling it whenever enough has gone in, and then copies the fingerprint out of there. If the message is secret, so is the state.
@@ -172,7 +186,7 @@ You need Python 3.10 or later, and:
 - on Ubuntu 24.04, `sudo apt install git build-essential gawk rustup`
 - on macOS, [rustup](https://rustup.rs) and `brew install bash coreutils findutils gnu-sed grep gawk`
 
-Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Verifying takes up to 12 GB for one of the largest checks, or 8 GB where there is less, and runs more of them side by side if there is room. Setup took 3 minutes here on 16 cores with 48 GB, and verifying 33. With 4 cores, allow three hours for verifying.
+Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Verifying takes up to 12 GB for one of the largest checks, or 8 GB where there is less, and runs more of them side by side if there is room. Setup took 3 minutes here on 16 cores with 48 GB. Verifying took about 1 hour 40 minutes with one check at a time, and takes less where several fit side by side. With 4 cores, allow three and a half hours for it.
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
@@ -258,6 +272,12 @@ ok              Client8: with no axioms, no gaps and nothing assumed
 ok              Client24: with no axioms, no gaps and nothing assumed
 ok              Client40: with no axioms, no gaps and nothing assumed
 ok              Client56: with no axioms, no gaps and nothing assumed
+ok      proved: nothing shows of the secrets that the client's key pair is made from, but for the public seed
+ok              ClientKeysExample: with no axioms, no gaps and nothing assumed
+ok              ClientKeys8: with no axioms, no gaps and nothing assumed
+ok              ClientKeys24: with no axioms, no gaps and nothing assumed
+ok              ClientKeys40: with no axioms, no gaps and nothing assumed
+ok              ClientKeys56: with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
 ok      key agreement: refused if it writes 31 bytes, not 32
@@ -347,7 +367,18 @@ ok      X25519MLKEM768, the client: refused if nothing is said of single bytes t
 ok      X25519MLKEM768, the client: refused if a load of such bytes isn't marked
 ok      X25519MLKEM768, the client: refused if `andps`, `andnps` and `orps` don't count as steady
 ok      X25519MLKEM768, the client: refused if the private key's address may differ too
-All as claimed, in 1980 seconds.
+ok      X25519MLKEM768, the client's key pair: a copy of the certificate is accepted
+ok      X25519MLKEM768, the client's key pair: refused if the code has another first byte
+ok      X25519MLKEM768, the client's key pair: refused if two calls look the same whatever the public seed is
+ok      X25519MLKEM768, the client's key pair: refused if nothing marks the load where two calls may part
+ok      X25519MLKEM768, the client's key pair: refused if two calls may part one instruction later
+ok      X25519MLKEM768, the client's key pair: refused if one more number is said to be public at that load
+ok      X25519MLKEM768, the client's key pair: refused if a run may come to that load again, from a node that isn't looked at
+ok      X25519MLKEM768, the client's key pair: refused if it writes 2,431 bytes of private key, not 2,432
+ok      X25519MLKEM768, the client's key pair: refused if it writes 1,215 bytes to send, not 1,216
+ok      X25519MLKEM768, the client's key pair: refused if `andps`, `andnps` and `orps` don't count as steady
+ok      X25519MLKEM768, the client's key pair: refused if the X25519 secret's address may differ too
+All as claimed, in ... seconds.
 ```
 
 </details>
@@ -363,14 +394,14 @@ node search/find.mjs program my::function my.antt    # looks for a certificate
 scripts/verify.py program my.antt                    # checks it, and says what it claims
 ```
 
-It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. It finds the certificates for X25519 by itself, and those for `decapsulate` and `encapsulate_ex` if you [tell it the public sizes](search/README.md#if-you-know-the-sizes). With the sizes of ML-KEM-1024 it found certificates for that too, which the proof checker accepts. Those for SHA-3, for Ed448, for the sender's whole ML-KEM operation and for X25519MLKEM768 came from versions that aren't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, for `sha3_256` and `sign` where on the stack the state is, and for X25519MLKEM768 at which branch two calls may part. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
+It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. It finds the certificates for X25519 by itself, and those for `decapsulate` and `encapsulate_ex` if you [tell it the public sizes](search/README.md#if-you-know-the-sizes). With the sizes of ML-KEM-1024 it found certificates for that too, which the proof checker accepts. Those for SHA-3, for Ed448, for the sender's whole ML-KEM operation and for X25519MLKEM768 came from versions that aren't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, for `sha3_256` and `sign` where on the stack the state is, and for X25519MLKEM768 at which places two calls may part. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. Apart from [three that ML-KEM uses](#ml-kem-768-decapsulation), all that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`, `vmovss`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault (for X25519MLKEM768, before the two part), or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these fifteen functions are covered.** Of ML-KEM, making a key isn't, nor reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of X25519MLKEM768, the client's first step isn't: making its keys and what it sends. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+- **Only these sixteen functions are covered.** Of ML-KEM, making a key is covered only as a part of `client_share`, and not covered is reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own builds of the libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -397,6 +428,7 @@ A **certificate** lists, for every instruction, what two calls with different se
 | `MlKemSend8`, `24`, `40`, `56`, and [`MlKemSendExample.antt`](proof/src/MlKemSendExample.antt) | the same for the sender's whole operation |
 | `Server8`, `24`, `40`, `56`, and [`ServerExample.antt`](proof/src/ServerExample.antt) | the same for the server's half of X25519MLKEM768, up to one check |
 | `Client8`, `24`, `40`, `56`, and [`ClientExample.antt`](proof/src/ClientExample.antt) | the same for the client's last step, up to two checks, and calls that part at each |
+| `ClientKeys8`, `24`, `40`, `56`, and [`ClientKeysExample.antt`](proof/src/ClientKeysExample.antt) | the same for the client's key pair, that nothing but the public seed shows, and a call that is followed to its end |
 | [`Hash.antt`](proof/src/Hash.antt) | the same for SHA3-256 of a whole message (23,800 lines) |
 | [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for the steps of SHA-3 |
 | [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |
