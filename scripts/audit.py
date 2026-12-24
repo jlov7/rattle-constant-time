@@ -399,6 +399,8 @@ def read_rule(text: str) -> Rule | None:
 
 def read_given(text: str) -> tuple[tuple[str, int, int], ...]:
     """The bytes that the caller says: which register points to them, how far on they are, and what they are."""
+    if text == "[]":
+        return ()
     found = [tuple(map(int, numbers)) for numbers in read_list(text, r"record \{ through = (\d+); place = (\d+); is = (\d+) \}")]
     if any(register >= len(REGISTERS) for register, _, _ in found):
         sys.exit("audit: the bytes that the caller says can't be read")

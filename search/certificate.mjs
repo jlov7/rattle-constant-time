@@ -7,7 +7,7 @@ const FRAME = readFileSync(join(import.meta.dirname, '../scripts/frame.antt'), '
 
 const list = items => (items.length ? `[ ${items.join(', ')} ]` : '[]');
 // A balanced tree of [number, text], in order of the numbers.
-function tree(items, pad = '  ') {
+export function tree(items, pad = '  ') {
   if (!items.length) return 'leaf';
   const middle = items.length >> 1,
     [key, value] = items[middle];
@@ -44,8 +44,7 @@ class Tails {
   }
   #spell(tail, isDefinition = false) {
     const heads = [];
-    for (let first = isDefinition; tail.id && (first || tail.uses === 1); tail = tail.rest, first = false)
-      heads.push(tail.head);
+    for (let first = isDefinition; tail.id && (first || tail.uses === 1); tail = tail.rest, first = false) heads.push(tail.head);
     const end = tail.id ? 's' + tail.id : '[]';
     if (!heads.length) return end;
     const spelled = `${heads.join(' ∷ ')} ∷ ${end}`;
@@ -66,7 +65,9 @@ class Tails {
 // came. This follows `after_inst` in proof/src/Settled.antt.
 const [C, P, Z, S, O] = [1, 2, 4, 8, 16],
   ALL = 31;
-function definedAfter(text, before) {
+export const EVERY_FLAG = ALL,
+  bitsOf = flags => `(b ${[C, P, Z, S, O].map(f => !!(flags & f)).join(' ')})`;
+export function definedAfter(text, before) {
   if (/^Inst\.Sync SyncOp\.(Add|CompareSwap)/.test(text)) return ALL;
   const [, name, kind] = text.match(/^Inst\.Op Coding\.\w+ \(Op\.(\w+)(?: \w+\.(\w+))?/) ?? [];
   if (/^(Alu|AluTo|AluImm|Test|TestImm|Ucomis)$/.test(name)) return ALL;
@@ -98,11 +99,10 @@ function definedFlags(run, numbers) {
       todo.push(byKey.get(key));
     }
   }
-  const bits = flags => `(b ${[C, P, Z, S, O].map(f => !!(flags & f)).join(' ')})`;
   return tree(
     [...known]
       .filter(([, flags]) => flags)
-      .map(([key, flags]) => [numbers.get(key), bits(flags)])
+      .map(([key, flags]) => [numbers.get(key), bitsOf(flags)])
       .sort(byNumber),
   );
 }
@@ -178,6 +178,20 @@ part${suffix} = record {
   return { text, flags: definedFlags(run, numbers) };
 }
 
+// The bytes are in short pieces, each starting with an instruction, so that finding one doesn't take long.
+// A function can have more than one name, and its bytes go in once.
+export function piecesOf(functions, lines) {
+  const bodies = [...new Map(functions.map(f => [f.address, f])).values()];
+  const pieces = bodies.flatMap(f => {
+    const starts = [...lines.keys()].filter(a => a >= f.address && a < f.address + f.size).sort((a, b) => a - b);
+    if (!starts.length) return [];
+    const cuts = [f.address];
+    for (const a of starts) if (a - cuts.at(-1) >= 48) cuts.push(a);
+    return cuts.map((a, i) => [a, list([...f.bytes.subarray(a - f.address, (cuts[i + 1] ?? f.address + f.size) - f.address)])]);
+  });
+  return pieces.sort(byNumber);
+}
+
 // ## The file
 export function certificate(functions, { parts, extents }) {
   const size = Math.max(...functions.map(f => f.address + f.size)),
@@ -189,16 +203,7 @@ export function certificate(functions, { parts, extents }) {
     else lines.set(n.pc, `(line (${n.x.text}) ${n.pc + n.x.len})`);
 
   const written = parts.map((part, number) => writePart(part, number, parts, size, tails));
-  // The bytes are in short pieces, each starting with an instruction, so that finding one doesn't take long.
-  // A function can have more than one name, and its bytes go in once.
-  const bodies = [...new Map(functions.map(f => [f.address, f])).values()];
-  const pieces = bodies.flatMap(f => {
-    const starts = [...lines.keys()].filter(a => a >= f.address && a < f.address + f.size).sort((a, b) => a - b);
-    if (!starts.length) return [];
-    const cuts = [f.address];
-    for (const a of starts) if (a - cuts.at(-1) >= 48) cuts.push(a);
-    return cuts.map((a, i) => [a, list([...f.bytes.subarray(a - f.address, (cuts[i + 1] ?? f.address + f.size) - f.address)])]);
-  });
+  const pieces = piecesOf(functions, lines);
   const extent = e => `record { register = ${e.register}; from = ${e.from}; to = ${e.to} }`;
 
   const code = `abbrev pub lines : Code
@@ -218,7 +223,7 @@ certificate = record {
 
 -- The bytes of each function that runs, as the compiled file has them, in pieces.
 abbrev pub text : Text
-text = ${tree(pieces.sort(byNumber))}
+text = ${tree(pieces)}
 `;
   const labels = `-- The flags that are defined at each node, by part.
 abbrev labels : Labels

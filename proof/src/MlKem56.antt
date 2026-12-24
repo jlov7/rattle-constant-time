@@ -1,4 +1,4 @@
--- mlkem::decapsulate for a key of ML-KEM-768, for calls where the stack pointer leaves 56 when divided by 64
+-- mlkem::decapsulate, for calls where the stack pointer leaves 56 when divided by 64
 
 from Prim.Native.Nat use ℕ, ◌-◌
 from Timing.Bitwise use bitwise, bitwise-is-careful
@@ -11702,7 +11702,6 @@ seen = (fork 46934 (b true true true true false)
             (fork 62948 (b true true true true true)
              (fork 62945 (b true true true true true) leaf leaf)
              (fork 81584 (b true true true true true) leaf leaf))))))))))))
-
 
 -- The steps of the run, worked out from `stages`. AnTT checks what comes out as if it had been written here.
 abbrev run : Tree Node
