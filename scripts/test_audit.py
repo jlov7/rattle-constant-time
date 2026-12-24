@@ -247,7 +247,7 @@ NUMBERS_REFUSED = [
     ("ask for a byte at an address that Rattle keeps", r"(?s)(\ngiven = \[ )(.*?)(\ntold = \(fork 0 \[ )", r"\1record { through = 15; place = 0; is = 7 }, \2\3record { register = 15; from = 0; to = 1 }, "),
     (
         "give ranges that don't fit into memory together",
-        r"(?s)(\ntold = \(fork 0 \[ )(.*?\napart = \(fork 0 \[ record \{ register = 1; from = 0; to = )32",
+        r"(?s)(\ntold = \(fork 0 \[ )(.*?\napart = \(fork 0 \[ record \{ register = \d+; from = 0; to = )32",
         r"\1record { register = 7; from = 0; to = 140737488355328 }, \g<2>140737488355328",
     ),
     ("leave out that the proof goes over it all", r"pub followed : .*\n.*\nfollowed = refl\n\n", r""),
@@ -262,14 +262,13 @@ NUMBERS_REFUSED = [
     ("ask that its own stack is public", r"(\ntold = \(fork 0 \[ )", r"\1record { register = 4; from = 0; to = 8 }, "),
     ("hide what is public behind another tree", r"(\ntold = )(.*)\n", r"\1(fork 1 [ record { register = 7; from = 0; to = 1 } ] \2 leaf)\n"),
     ("ask for a number that no register holds", r"(parameters = .*?number )1088", rf"\g<1>{2**64}"),
-    ("ask that an address is a number", r"(parameters = \[ \w+, )public", r"\1number 5"),
+    ("ask that an address is a number", r"(parameters = \[ .*?)public", r"\1number 5"),
     ("use the theorem without the bytes", r"same-with-numbers bitwise", r"same-with-pointers bitwise"),
     ("say what else is asked", r"(\nabbrev pub given : )", r"\nabbrev pub rule : Option Rule\nrule = none\n\1"),
 ]
 NUMBERS_OTHER = [
     *TREE_OTHER,
     ("a key of another size", r"(\ngiven = \[ record \{ through = 7; place = 1; is = )3", r"\g<1>4"),
-    ("nothing about the private part", r", record \{ through = 7; place = 13959; is = 1 \}", r""),
     ("another length of the ciphertext", r"(parameters = .*?number )1088", r"\g<1>1568"),
     ("any length of the ciphertext", r"(parameters = .*?)number 1088", r"\1public"),
     ("more has to be public", r"(\ntold = .*?to = )6", r"\g<1>7"),
@@ -280,6 +279,7 @@ NUMBERS_OTHER = [
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
     "AppendBytes": [("nothing about room", RULE + r"asked = )some 2", r"\g<1>none")],
+    "MlKem8": [("nothing about the private part", r", record \{ through = 7; place = 13959; is = 1 \}", r"")],
 }
 
 
@@ -306,7 +306,7 @@ def main() -> None:
             refused, other = ACROSS_REFUSED, ACROSS_OTHER
         everywhere = REFUSED
         if expected.given:
-            everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], NUMBERS_REFUSED, NUMBERS_OTHER
+            everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], NUMBERS_REFUSED, NUMBERS_OTHER + ASKED_OTHER.get(name, [])
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]

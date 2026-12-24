@@ -54,6 +54,7 @@ MODULES = {
     "Ed448KeyExample": ("every_side", "making an Ed448 public key is constant-time, for each way that the stack can lie"),
     "Ed448SignExample": ("every_side", "signing with Ed448 is constant-time, for each way that the stack can lie"),
     "MlKemExample": ("every_side", "ML-KEM-768 decapsulation is constant-time, for each way that the stack can lie"),
+    "MlKemEncapsExample": ("every_side", "ML-KEM-768 encapsulation is constant-time, for each way that the stack can lie"),
 }
 # What is false, where, the change, and the declaration that AnTT then has to refuse.
 FalseClaim = tuple[str, str, str | Callable[[re.Match[str]], str], str]
@@ -105,19 +106,27 @@ SIGN = [
     ("the hash's state is 8 bytes further up", r"(^place_of_state = record \{ at = )(\d+)", lambda m: f"{m[1]}{int(m[2]) + 8}", "across"),
     ("the message's length may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){2})public", r"\1secret", "accepted"),
 ]
+STEADY = (
+    "`andps`, `andnps` and `orps` don't count as steady",
+    r"^from Timing\.Bitwise use bitwise, bitwise-is-careful$",
+    "from Timing.Steady use listed as bitwise\nfrom Timing.Together use listed-is-careful as bitwise-is-careful",
+    "accepted",
+)
 KEM = [
     FIRST_BYTE,
     ("the key is for another size of ML-KEM", r"(^given = .*?place = 1; is = )3", r"\g<1>4", "accepted"),
     ("nothing is said of whether the key has a private part", r"(^given = .*), record \{ through = 7; place = 13959; is = 1 \}", r"\1", "accepted"),
     ("it writes 31 bytes, not 32", r"(^reach = .*?to = )32", r"\g<1>31", "numbered"),
-    (
-        "`andps`, `andnps` and `orps` don't count as steady",
-        r"^from Timing\.Bitwise use bitwise, bitwise-is-careful$",
-        "from Timing.Steady use listed as bitwise\nfrom Timing.Together use listed-is-careful as bitwise-is-careful",
-        "accepted",
-    ),
+    STEADY,
     ("it lists an instruction that the proof doesn't go over", r"(?s)(^lines = .*?)leaf", r"\1(fork 1 (line (Inst.Ret) 2) leaf leaf)", "followed"),
     ("the ciphertext's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
+]
+ENCAPS = [
+    FIRST_BYTE,
+    KEM[1],
+    ("it writes 1,087 bytes of ciphertext, not 1,088", r"(^reach = .*?to = )1088", r"\g<1>1087", "numbered"),
+    STEADY,
+    ("the random bytes' address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
 ]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
@@ -132,6 +141,7 @@ CERTIFICATES = {
     "Ed448Key8": (12320, "Ed448 public key", KEY),
     "Ed448Sign8": (12320, "Ed448 signature", SIGN),
     "MlKem8": (17040, "ML-KEM decapsulation", KEM),
+    "MlKemEncaps8": (45008, "ML-KEM encapsulation", ENCAPS),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 
@@ -150,7 +160,7 @@ def expect(ok: bool, what: str, detail: str = "") -> None:
 def check(project: Path, module: str) -> tuple[bool, str]:
     """Whether AnTT accepts all of a module. An empty or unfinished check doesn't count."""
     # Without --no-cache, AnTT takes what an earlier run checked on trust.
-    ok, said = antt(project, "check", "--no-cache", *(SIDE_BY_SIDE if module == "MlKemExample" else ()), *STEPS, f"src/{module}.antt")
+    ok, said = antt(project, "check", "--no-cache", *(SIDE_BY_SIDE if module in ("MlKemExample", "MlKemEncapsExample") else ()), *STEPS, f"src/{module}.antt")
     source = (project / f"src/{module}.antt").read_text()
     counts = re.search(rf"{module}\.antt: (\d+) declaration\(s\) admitted, 0 rejected, 0 with holes", said)
     declared = len(re.findall(r"^(?:abbrev )?(?:pub )?(?:data )?[\w'-]+ : ", source, re.M))

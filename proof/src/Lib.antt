@@ -48,6 +48,11 @@ pub mod MlKem24
 pub mod MlKem40
 pub mod MlKem56
 pub mod MlKem8
+pub mod MlKemEncaps24
+pub mod MlKemEncaps40
+pub mod MlKemEncaps56
+pub mod MlKemEncaps8
+pub mod MlKemEncapsExample
 pub mod MlKemExample
 pub mod Moves
 pub mod Numbered
