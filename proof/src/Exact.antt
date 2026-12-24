@@ -395,7 +395,7 @@ mod _ (low : ℕ) where
             (subst (Are [ some 0 ]) (sym (run_is (λ (o : List ℕ × Flags). o.0 ≡ [ 0 ]) (gives-zero op c0 xs c0.flags clear (nought-is _ nought) reads))) (refl, tt), tt)
         by_clears false _ = by_known (reads_known layout known off e (meaning op).reads) refl
 
-    left-so : (v : Value) (m : Mem) (size a x : ℕ) (cells : ℕ → ℕ) (l : List Byte)
+    pub left-so : (v : Value) (m : Mem) (size a x : ℕ) (cells : ℕ → ℕ) (l : List Byte)
         → ((place : ℕ) → misses_byte layout known off v m size place ≡ true → (low + place < a) ⊎ (a + size ≤ low + place))
         → Bytes-are l cells → Bytes-are (bytes_left layout known off v m size l) (store_bytes cells size a x)
     left-so _ _ _ _ _ _ [] _ _ = tt
@@ -414,7 +414,7 @@ mod _ (low : ℕ) where
         by_side true behind _ = let behind = is-leb _ _ behind in let e = e in inr omega
         by_side false _ before = let before = is-ltb _ _ before in let e = e in inl omega
 
-    byte-apart : (m : Mem) (size place : ℕ) → misses_byte layout known off (locate layout known m) m size place ≡ true
+    pub byte-apart : (m : Mem) (size place : ℕ) → misses_byte layout known off (locate layout known m) m size place ≡ true
         → (low + place < address c0.gpr m) ⊎ (address c0.gpr m + size ≤ low + place)
     byte-apart m size place is = by_value (locate layout known m) refl is
       where
@@ -490,7 +490,7 @@ mod _ (low : ℕ) where
 
     mod _ (room : low + layout.span ≤ 2 ^ 64)
         (top : (k : ℕ) → value_of layout known rsp ≡ frame k → (c0.gpr rsp ≡ low + k) × (k ≤ layout.span)) where
-      under-so : (l : List Byte) (x : ℕ) → Bytes-are l c0.mem
+      pub under-so : (l : List Byte) (x : ℕ) → Bytes-are l c0.mem
           → Bytes-are (under_top layout known off (value_of layout known rsp) l) (store_bytes c0.mem 8 ((c0.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) x)
       under-so l x are = by_value (value_of layout known rsp) refl
         where

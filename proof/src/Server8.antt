@@ -6,10 +6,11 @@ from Timing.Checker use Certificate, Node, Part, check
 from Timing.Followed use all_followed
 from Timing.GivenBytes use Given
 from Timing.Bounds use Bound, Test, against, anything, exactly, less_than, parameter, untested
-from Timing.Carried use all_carried_along, same-or-parted
-from Timing.Carrying use Grown, Stage, carried_on, may_part, no_copy
+from Timing.Carried use Extra, all_carried_along, also-small, same-or-parted
+from Timing.Carrying use Grown, Stage, carried_on, may_part_at, no_copy
 from Timing.Copied use Copy, Lane as Known-lane, Small
 from Timing.Exact use Byte, Bytes-are
+from Timing.Following use From, followed_from, may_load_at
 from Timing.Spilled use Spill
 from Timing.Within use Range, Table, Tabled, Twin, no_range
 from Timing.Known use Known, Layout, Slot, Value, beyond, code, frame, home, kept, number, public, saved, secret
@@ -90,6 +91,10 @@ range regs test spills twin = record { facts = record { regs = regs; least = [];
 -- So many nodes, one for each step, from this place on. The last leads to the nodes that are named.
 abbrev stage : ℕ → ℕ → List ℕ → Known → Copy → Range → Stage
 stage count at ahead known copy range = record { count = count; at = at; ahead = ahead; known = known; copy = copy; range = range }
+-- From the node of this name on, these single bytes are the same in both calls. What they are isn't known, so the last number of each
+-- `byte` and `lane` in them means nothing.
+abbrev from : ℕ → List Byte → List Known-lane → From
+from name bytes lanes = record { name = name; follow = record { bytes = bytes; lanes = lanes } }
 
 abbrev pub lines : Code
 lines = (fork 52259 (line (Inst.Op Coding.Vex (Op.Long (Long.Extract (x 2) (x 0)))) 52265)
@@ -9331,8 +9336,14 @@ table = record { place = 8448; length = 192 }
 abbrev pub begins : List Byte
 begins = []
 
-abbrev pub parting : ℕ
-parting = 77801
+abbrev pub partings : List ℕ
+partings = [ 77801 ]
+
+abbrev pub singles : List From
+singles = []
+
+abbrev pub loads : List ℕ
+loads = []
 
 abbrev pub layout : Layout
 layout = record { depth = 44616; span = 44624; size = 117940; frozen = false; aligned = true }
@@ -27427,7 +27438,14 @@ abbrev grown : Grown
 grown = carried_on bitwise lines layout given (reached_by reach 0) (reached_by told 0) table 19 (known [] [] [] false false none []) stages
 
 abbrev run : Tree Node
-run = may_part parting grown.nodes
+run = may_load_at loads (may_part_at partings grown.nodes)
+
+-- Where two calls may part, and at each node which single bytes are the same. AnTT works that out from `singles`, and checks it.
+abbrev extra : Extra
+extra = record {
+  places = partings;
+  follows = followed_from lines layout (reached_by reach 0) (reached_by told 0) table grown.ranges run singles;
+}
 
 abbrev part : Part
 part = record {
@@ -27469,14 +27487,14 @@ real_lines = refl
 pub inside : are_inside certificate.main.layout lines ≡ true
 inside = refl
 
-pub carried : all_carried_along bitwise certificate reach told apart given grown.copies no_copy table grown.ranges (some parting) begins lines ≡ true
+pub carried : all_carried_along bitwise certificate reach told apart given grown.copies no_copy table grown.ranges extra begins lines ≡ true
 unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Wide.low_half X86.Base.Bits.slice X86.Base.Bits.zext X86.Arith.Scalar.Sign-product X86.Std.BitVec.mul X86.Arith.Scalar.Sign-extend X86.Base.Bits.sext X86.Std.BitVec.signExtend X86.Std.BitVec.ofInt X86.Std.BitVec.toInt Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Wide.spills X86.Arith.Scalar.Sign-overflows
 carried = refl
 
 -- Whatever the secrets are, two calls that can be compared look the same, for any number of steps, or they look the same up to a step at
--- which both are at the branch at `parting` and go different ways. That is if the bytes in `reach` are
--- off the function's own part of the stack, those in `told` and in the table are public, those in `apart` aren't, those in `given` and
--- `begins` are what it says, and every cell of memory holds a byte.
+-- which both are at the same branch of those at `partings` and go different ways. That is if the bytes in `reach` are off the function's
+-- own part of the stack, those in `told` and in the table are public, those in `apart` aren't, those in `given` and `begins` are what it
+-- says, and every cell of memory holds a byte.
 pub same_or_parted : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
     → base + certificate.main.layout.size < 2 ^ 47
     → Placed base low Shared certificate.main.layout s
@@ -27488,13 +27506,16 @@ pub same_or_parted : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
     → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
     → Are-given s.core.gpr given s.core.mem
     → Small s.core.mem
+    → Small t.core.mem
     → Bytes-are low begins s.core.mem
     → Tabled base Shared table
     → (steps : ℕ)
     → (watched bitwise lines base steps s ≡ watched bitwise lines base steps t)
-      ⊎ ((p : Part-ways lines base parting steps s t) × (watched bitwise lines base p.at_step s ≡ watched bitwise lines base p.at_step t))
-same_or_parted = same-or-parted bitwise lines certificate settled reach told apart given grown.copies no_copy table grown.ranges parting begins
-      bitwise-is-careful accepted no_open_flag inside carried
+      ⊎ ((p : Part-ways lines base partings steps s t) × (watched bitwise lines base p.at_step s ≡ watched bitwise lines base p.at_step t))
+same_or_parted base low Shared s t room placed same off public_there beside small are bytes bytes_other =
+    same-or-parted bitwise lines certificate settled reach told apart given grown.copies no_copy table grown.ranges extra begins
+      bitwise-is-careful accepted no_open_flag inside carried base low Shared s t room placed same off public_there beside small are bytes
+      (also-small extra.follows t bytes_other)
 
 -- On a processor with the features that Rattle asks for, and a program that has these bytes, with any fixed rights to memory:
 -- two calls go through the same instructions, whatever the secrets are, for as long as `exec` has a result, or up to where they part.
@@ -27517,6 +27538,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
     → ((r : ℕ) → (state_of machine image readable writable one).core.gpr r < 2 ^ 64)
     → Are-given (state_of machine image readable writable one).core.gpr given (state_of machine image readable writable one).core.mem
     → Small (state_of machine image readable writable one).core.mem
+    → Small (state_of machine image readable writable other).core.mem
     → Bytes-are low begins (state_of machine image readable writable one).core.mem
     → Tabled base Shared table
     → (count : ℕ) {end_one end_other : Cpu Registers}
@@ -27525,12 +27547,13 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
       ((seen count ≡ watched bitwise lines base count (state_of machine image readable writable other))
         × Begins (addresses (seen count).events) (went machine image readable writable goes_one)
         × Begins (addresses (seen count).events) (went machine image readable writable goes_other))
-      ⊎ ((p : Part-ways lines base parting count (state_of machine image readable writable one) (state_of machine image readable writable other))
+      ⊎ ((p : Part-ways lines base partings count (state_of machine image readable writable one) (state_of machine image readable writable other))
         × (seen p.at_step ≡ watched bitwise lines base p.at_step (state_of machine image readable writable other))
         × Begins (addresses (seen p.at_step).events) (went machine image readable writable goes_one)
         × Begins (addresses (seen p.at_step).events) (went machine image readable writable goes_other))
 on_the_processor machine image readable writable version base low Shared loaded room fits aligned shared one other same off public_there beside small are
-      bytes begin tabled count goes_one goes_other =
-    real-calls-that-may-part machine image readable writable bitwise lines certificate settled text reach told apart given grown.copies no_copy table grown.ranges parting begins
+      bytes bytes_other begin tabled count goes_one goes_other =
+    real-calls-that-may-part machine image readable writable bitwise lines certificate settled text reach told apart given grown.copies no_copy table grown.ranges extra begins
       bitwise-is-careful accepted no_open_flag inside real_lines as_compiled carried version base low Shared loaded room fits aligned shared one other same
-      off public_there beside small are bytes begin tabled count goes_one goes_other
+      off public_there beside small are bytes
+      (also-small extra.follows (state_of machine image readable writable other) bytes_other) begin tabled count goes_one goes_other

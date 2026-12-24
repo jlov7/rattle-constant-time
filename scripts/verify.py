@@ -25,11 +25,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PROOF = ROOT / "proof"
 ANTT = Path(os.environ.get("ANTT", ROOT / "deps/rattle/antt/target/release/antt"))
 STEPS = ("--step-limit", "1000000000")
-# How many checks run side by side. Each uses two or three cores, and the largest about 6 GB of memory.
+# How many checks run side by side. The largest take up to 12 GB of memory each.
 MEMORY = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-AT_ONCE = max(1, min((os.cpu_count() or 1) // 4, MEMORY // (6 * 2**30)))
-# How many files AnTT checks side by side for ML-KEM, where each of the four certificates takes up to 5 GB.
-SIDE_BY_SIDE = ("-j", str(max(1, min(4, MEMORY // (7 * 2**30)))))
+AT_ONCE = max(1, min((os.cpu_count() or 1) // 4, MEMORY // (14 * 2**30)))
 # Whether it went as it should, what to say, and what to show if it didn't.
 Result = tuple[bool, str, str]
 
@@ -57,6 +55,7 @@ MODULES = {
     "MlKemEncapsExample": ("every_side", "ML-KEM-768 encapsulation is constant-time, for each way that the stack can lie"),
     "MlKemSendExample": ("every_side", "the sender's whole ML-KEM-768 operation is constant-time, for each way that the stack can lie"),
     "ServerExample": ("every_side", "the server's half of X25519MLKEM768 is constant-time up to one branch, for each way that the stack can lie"),
+    "ClientExample": ("every_side", "the client's last step of X25519MLKEM768 is constant-time up to two branches, for each way that the stack can lie"),
 }
 # What is false, where, the change, and the declaration that AnTT then has to refuse.
 FalseClaim = tuple[str, str, str | Callable[[re.Match[str]], str], str]
@@ -142,14 +141,26 @@ SEND = [
 ]
 SERVER = [
     FIRST_BYTE,
-    ("two calls look the same whatever X25519 gives", r"grown\.ranges \(some parting\) begins lines", "grown.ranges none begins lines", "carried"),
-    ("nothing marks the branch where two calls may part", r"^run = may_part parting grown\.nodes$", "run = grown.nodes", "accepted"),
-    ("two calls may part at the next branch", r"grown\.ranges \(some parting\) begins lines", "grown.ranges (some 77815) begins lines", "carried"),
+    ("two calls look the same whatever X25519 gives", r"^  places = partings;$", "  places = [];", "carried"),
+    ("nothing marks the branch where two calls may part", r"\(may_part_at partings grown\.nodes\)", "grown.nodes", "accepted"),
+    ("two calls may part at the next branch", r"^  places = partings;$", "  places = [ 77815 ];", "carried"),
     ("the last byte that the client sent may be secret", r"(^told = .*?to = )1216", r"\g<1>1215", "accepted"),
     ("it writes 63 bytes of shared secret, not 64", r"(^reach = .*?register = 8; from = 0; to = )64", r"\g<1>63", "carried"),
     ("an index is below 991, not 992", r"(^s\d+ = \[ anything, \(less_than )992", r"\g<1>991", "carried"),
     STEADY,
     ("the X25519 secret's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){2})public", r"\1secret", "accepted"),
+]
+CLIENT = [
+    FIRST_BYTE,
+    ("two calls look the same though a number in one key is too large", r"^  places = partings;$", "  places = [ 79526 ];", "carried"),
+    ("two calls look the same whatever X25519 gives", r"^  places = partings;$", "  places = [ 43308 ];", "carried"),
+    ("nothing marks the two branches where two calls may part", r"\(may_part_at partings grown\.nodes\)", "grown.nodes", "accepted"),
+    ("the last byte of the public key's hash may be secret", r"(^told = .*?to = )2368", r"\g<1>2367", "accepted"),
+    ("it writes 63 bytes of shared secret, not 64", r"(^reach = .*?to = )64", r"\g<1>63", "carried"),
+    ("nothing is said of single bytes that are the same", r"(?s)^singles = .*?\n\n", "singles = []\n\n", "carried"),
+    ("a load of such bytes isn't marked", r"^loads = .*$", "loads = []", "accepted"),
+    STEADY,
+    ("the private key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){7})public", r"\1secret", "accepted"),
 ]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
@@ -167,6 +178,7 @@ CERTIFICATES = {
     "MlKemEncaps8": (45008, "ML-KEM encapsulation", ENCAPS),
     "MlKemSend8": (44672, "ML-KEM, the sender", SEND),
     "Server8": (76656, "X25519MLKEM768, the server", SERVER),
+    "Client8": (78832, "X25519MLKEM768, the client", CLIENT),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 
@@ -176,16 +188,23 @@ def antt(project: Path, *arguments: str) -> tuple[bool, str]:
     return done.returncode == 0, done.stdout + done.stderr
 
 
+def threads(module: str) -> tuple[str, str]:
+    """How many threads AnTT may use for a module. For the large certificates, each one more takes up to 5 GB more."""
+    if not module.startswith(("MlKem", "Server", "Client")):
+        return "-j", "4"
+    return "-j", "1" if module == "ClientExample" or MEMORY < 14 * 2**30 else "2"
+
+
 def expect(ok: bool, what: str, detail: str = "") -> None:
     print(("ok      " if ok else "FAILED  ") + what, flush=True)
     if not ok:
         sys.exit(detail)
 
 
-def check(project: Path, module: str) -> tuple[bool, str]:
-    """Whether AnTT accepts all of a module. An empty or unfinished check doesn't count."""
+def check(project: Path, module: str, of: str = "") -> tuple[bool, str]:
+    """Whether AnTT accepts all of a module, which may be a changed copy `of` another. An empty or unfinished check doesn't count."""
     # Without --no-cache, AnTT takes what an earlier run checked on trust.
-    ok, said = antt(project, "check", "--no-cache", *(SIDE_BY_SIDE if module.startswith(("MlKem", "Server")) and module.endswith("Example") else ()), *STEPS, f"src/{module}.antt")
+    ok, said = antt(project, "check", "--no-cache", *threads(of or module), *STEPS, f"src/{module}.antt")
     source = (project / f"src/{module}.antt").read_text()
     counts = re.search(rf"{module}\.antt: (\d+) declaration\(s\) admitted, 0 rejected, 0 with holes", said)
     declared = len(re.findall(r"^(?:abbrev )?(?:pub )?(?:data )?[\w'-]+ : ", source, re.M))
@@ -251,7 +270,7 @@ def proved(module: str, theorem: str, what: str) -> list[Result]:
     accepted, said = check(PROOF, module)
     results = [(accepted and f"\npub {theorem} : " in source, f"proved: {what}", said)]
     # A check goes over everything in the files that a proof uses, but a report only over what the proof itself uses.
-    used = [f"{module.removesuffix('Example')}{tilt}" for tilt in (8, 24, 40, 56)] if module.startswith(("Ed448", "MlKem", "Server")) else []
+    used = [f"{module.removesuffix('Example')}{tilt}" for tilt in (8, 24, 40, 56)] if module.startswith(("Ed448", "MlKem", "Server", "Client")) else []
     for part in [module, *used] if accepted else []:
         clean, report = assumes_nothing(PROOF, part)
         results.append((clean, f"        {part}: {NOTHING.strip()}" if used else NOTHING, report))
@@ -261,7 +280,7 @@ def proved(module: str, theorem: str, what: str) -> list[Result]:
 def copied(project: Path, module: str, name: str) -> list[Result]:
     """Without this, a refusal could be due to the place that a false claim is checked in."""
     (project / "src/Certificate.antt").write_text((PROOF / f"src/{module}.antt").read_text())
-    accepted, said = check(project, "Certificate")
+    accepted, said = check(project, "Certificate", module)
     return [(accepted, f"{name}: a copy of the certificate is accepted", said[:2000])]
 
 
@@ -273,7 +292,7 @@ def refuses(project: Path, module: str, first: int, name: str, claim: FalseClaim
     if count != 1 or text == certificate:
         return [(False, f"{name}: refused if {what}", "verify: couldn't make this false claim")]
     (project / "src/Certificate.antt").write_text(text)
-    accepted, said = check(project, "Certificate")
+    accepted, said = check(project, "Certificate", module)
     right = not accepted and re.search(rf"TypeMismatch: in `{refused}`", said) is not None
     return [(right, f"{name}: refused if {what}", said[:2000])]
 

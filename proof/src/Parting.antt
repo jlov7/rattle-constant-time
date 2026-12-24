@@ -1,7 +1,7 @@
--- Two runs that go the same way at one branch, or part there.
+-- Two runs that go the same way at a few branches, or part at one of them.
 --
 -- A function may tell its caller something of a secret, such as that a result was refused, and branch on it before that. Then two
--- runs look the same until one of them takes that branch and the other doesn't. Which of the two it is can be worked out, so it
+-- runs look the same until one of them takes such a branch and the other doesn't. Which of the two it is can be worked out, so it
 -- is part of what is proved and nothing that a caller has to know.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
@@ -13,7 +13,8 @@ from Rattle.x64.specs.State use Core, State
 from Rattle.x64.types use Cond, Inst
 from RattleLanguage.Options use ◌>>=◌
 from native.Bool use eqb
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -27,7 +28,12 @@ abbrev pub Goes-alike : Inst → (c d : Core) → Type 0
 Goes-alike (Inst.Jcc cc _) c d = holds cc c.flags ≡ holds cc d.flags
 Goes-alike _ _ _ = Unit {0}
 
-mod _ (lines : Code) (base place : ℕ) where
+-- Whether a run is at one of these places.
+abbrev pub is_here : (base : ℕ) → (places : List ℕ) → (pc : ℕ) → Bool
+is_here _ [] _ = false
+is_here base (place ∷ rest) pc = eqb (base + place) pc || is_here base rest pc
+
+mod _ (lines : Code) (base : ℕ) (places : List ℕ) where
   abbrev pub Both-on : (State → State → Type 0) → (one other : Option State) → Type 0
   Both-on Later (some s) (some t) = Later s t
   Both-on _ _ _ = Unit {0}
@@ -35,22 +41,24 @@ mod _ (lines : Code) (base place : ℕ) where
   abbrev pub Same-line : (State → State → Type 0) → Option Line → (s t : State) → Type 0
   Same-line _ none _ _ = Unit {0}
   Same-line Later (some line) s t =
-      (s.pc ≡ base + place → Goes-alike line.inst s.core t.core)
+      (is_here base places s.pc ≡ true → Goes-alike line.inst s.core t.core)
       × Both-on Later (exec line.inst (base + line.next) s.core) (exec line.inst (base + line.next) t.core)
 
-  -- For so many steps, or until they are at different places, they go the same way whenever they are at that one.
+  -- For so many steps, or until they are at different places, they go the same way whenever they are at one of those.
   abbrev pub Same-way : (steps : ℕ) → (s t : State) → Type 0
   Same-way zero _ _ = Unit {0}
   Same-way (suc n) s t = s.pc ≡ t.pc → Same-line (Same-way n) (line_at lines base s.pc) s t
 
-  -- After so many steps both are at that place, and from there they go different ways.
+  -- After so many steps both are at the same one of those places, and from there they go different ways: one takes the branch and the
+  -- other doesn't. (`differ` would also be so if a flag had no value in one of them, where the run ends. `flags_settled` rules that out
+  -- for a certificate, but it isn't said again here.)
   pub record Parted (steps : ℕ) (s t : State) : Type 0 where
     pub one : State
     pub other : State
     pub gets_one : gets_to lines base steps s ≡ some one
     pub gets_other : gets_to lines base steps t ≡ some other
-    pub one_there : one.pc ≡ base + place
-    pub other_there : other.pc ≡ base + place
+    pub is_there : is_here base places one.pc ≡ true
+    pub together : one.pc ≡ other.pc
     pub line : Line
     pub is_line : line_at lines base one.pc ≡ some line
     pub differ : ¬ Goes-alike line.inst one.core other.core
@@ -100,9 +108,9 @@ mod _ (lines : Code) (base place : ℕ) where
         where
           by_line : (o : Option Line) → line_at lines base s.pc ≡ o → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
           by_line none is = inl λ _. subst (λ o. Same-line (Same-way n) o s t) (sym is) tt
-          by_line (some line) is = by_here (same-number s.pc (base + place))
+          by_line (some line) is = by_here (is_here base places s.pc) refl
             where
-              onward : (s.pc ≡ base + place → Goes-alike line.inst s.core t.core) → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+              onward : (is_here base places s.pc ≡ true → Goes-alike line.inst s.core t.core) → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
               onward goes = by_ran _ _ refl refl
                 where
                   whole : Both-on (Same-way n) (exec line.inst (base + line.next) s.core) (exec line.inst (base + line.next) t.core) → Same-way (suc n) s t
@@ -124,8 +132,8 @@ mod _ (lines : Code) (base place : ℕ) where
                               other = p.parted.other;
                               gets_one = one-more p.at_step s s' p.parted.one line is left p.parted.gets_one;
                               gets_other = one-more p.at_step t t' p.parted.other line (ap (line_at lines base) (sym same) ∙ is) right p.parted.gets_other;
-                              one_there = p.parted.one_there;
-                              other_there = p.parted.other_there;
+                              is_there = p.parted.is_there;
+                              together = p.parted.together;
                               line = p.parted.line;
                               is_line = p.parted.is_line;
                               differ = p.parted.differ;
@@ -134,9 +142,9 @@ mod _ (lines : Code) (base place : ℕ) where
                   by_ran none right left _ = inl (whole (subst (λ o. Both-on (Same-way n) o (exec line.inst (base + line.next) t.core)) (sym left) tt))
                   by_ran (some s') none left right =
                       inl (whole (subst (λ o. Both-on (Same-way n) o (exec line.inst (base + line.next) t.core)) (sym left) (subst (λ o. Both-on (Same-way n) (some s') o) (sym right) tt)))
-              by_here : (s.pc ≡ base + place) ⊎ ¬ (s.pc ≡ base + place) → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
-              by_here (inr away) = onward λ here. absurd (away here)
-              by_here (inl here) = by_goes (alike-or-not line.inst s.core t.core)
+              by_here : (test : Bool) → is_here base places s.pc ≡ test → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+              by_here false away = onward λ here. grind_qf
+              by_here true here = by_goes (alike-or-not line.inst s.core t.core)
                 where
                   by_goes : Goes-alike line.inst s.core t.core ⊎ ¬ Goes-alike line.inst s.core t.core → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
                   by_goes (inl goes) = onward λ _. goes
@@ -150,8 +158,8 @@ mod _ (lines : Code) (base place : ℕ) where
                           other = t;
                           gets_one = refl;
                           gets_other = refl;
-                          one_there = here;
-                          other_there = sym same ∙ here;
+                          is_there = here;
+                          together = same;
                           line = line;
                           is_line = is;
                           differ = differ;

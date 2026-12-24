@@ -206,8 +206,12 @@ mod _ (steady : Op → Bool) (lines : Code) (layout : Layout) (given : List Give
   abbrev pub carried_on : (height : ℕ) → (nowhere : Known) → List Stage → Grown
   carried_on height nowhere stages = grown height (begun 0 nowhere stages)
 
--- With the claim that two runs go the same way at one branch, which is a case of its own in `same-or-parted`.
+-- With the claim that two runs go the same way at a branch. That they don't is a case of its own in `same-or-parted`.
 abbrev pub may_part : (place : ℕ) → Tree Node → Tree Node
 may_part _ leaf = leaf
 may_part place (fork name node less more) =
     fork name (cond (eqb node.at place) (record node { marks = record node.marks { released = true } }) node) (may_part place less) (may_part place more)
+
+abbrev pub may_part_at : (places : List ℕ) → Tree Node → Tree Node
+may_part_at [] nodes = nodes
+may_part_at (place ∷ rest) nodes = may_part place (may_part_at rest nodes)

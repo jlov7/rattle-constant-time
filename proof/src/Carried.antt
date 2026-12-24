@@ -20,7 +20,9 @@ from Timing.Opened use
     All, AllGive, Beside, CallsFine, LoadsGive, Open, all-open, calls_fine, loads_open, no_clash, off-clear, only_loads, settled-open
 unfoldable from Timing.Opened use pointing
 from Timing.Outward use goes-out, goes_out
-from Timing.Parting use Both-on, Goes-alike, Part-ways, Same-line, Same-way, is_branch, same-or-part
+from Timing.Bytewise use followed-gives, followed-marked, gives_followed, loads_followed, nothing-same, nothing_followed, then-same, then_followed
+from Timing.SameBytes use Followed, Same
+from Timing.Parting use Both-on, Goes-alike, Part-ways, Same-line, Same-way, is_branch, is_here, same-or-part
 from Timing.Pointed use Clear, Extent, Free, OffStack, Reach, reached_by, stores_known, stores_through
 from Timing.Reading use loaded-agrees
 from Timing.Relation use Agrees, Alike, Entered, SlotsAgree, both, locate-agrees, same_of
@@ -206,8 +208,66 @@ no_others (fork _ _ _ _) = false
 abbrev pub at_start : List Byte → Copy
 at_start begins = record { base = record { regs = []; bytes = begins; flags = none }; lanes = [] }
 
+-- What a certificate may say beside: the branches where two runs may part, and at some nodes single bytes that are the same in both.
+pub record Extra : Type 0 where
+  pub places : List ℕ
+  pub follows : Tree Followed
+
+-- Only the branches.
+abbrev pub parting_at : List ℕ → Extra
+parting_at places = record { places = places; follows = leaf }
+
+abbrev pub follow_or : Option Followed → Followed
+follow_or none = record { bytes = []; lanes = [] }
+follow_or (some f) = f
+
+-- What is followed at a node, by its name.
+abbrev pub follow_in : Tree Followed → ℕ → Followed
+follow_in follows name = follow_or (look_up follows name)
+
+-- Of the names that a node leads to, each says no more than what is followed there.
+abbrev pub all_follow : Tree Followed → (have : Followed) → List ℕ → Bool
+all_follow _ _ [] = true
+all_follow follows have (name ∷ rest) = (nothing_followed (follow_in follows name) || gives_followed have (follow_in follows name)) && all_follow follows have rest
+
+-- If single bytes are followed, then every cell of the other run's memory has to hold a byte too.
+abbrev pub Also-small : Tree Followed → State → Type 0
+Also-small leaf _ = Unit {0}
+Also-small (fork _ _ _ _) t = Small t.core.mem
+
+pub also-small : (l : Tree Followed) (t : State) → Small t.core.mem → Also-small l t
+also-small leaf _ _ = tt
+also-small (fork _ _ _ _) _ small = small
+
+abbrev Both-follow : (low : ℕ) → Tree Followed → (name : ℕ) → (s t : State) → Type 0
+Both-follow _ leaf _ _ _ = Unit {0}
+Both-follow low (fork key f less more) name s t = Small t.core.mem × Same low (follow_in (fork key f less more) name) s.core t.core
+
+same-followed : (low : ℕ) (l : Tree Followed) (name : ℕ) (s t : State) → Both-follow low l name s t → Same low (follow_in l name) s.core t.core
+same-followed _ leaf _ _ _ _ = (tt, tt)
+same-followed _ (fork _ _ _ _) _ _ _ (_, same) = same
+
+one-followed : (low : ℕ) (l : Tree Followed) (have : Followed) (s t : State) (names : List ℕ) (name : ℕ) → IsOneOf name names → all_follow l have names ≡ true
+    → Same low have s.core t.core → Same low (follow_in l name) s.core t.core
+one-followed _ _ _ _ _ [] _ there _ _ = elim there [ ]
+one-followed low l have s t (name ∷ _) _ is_first is same =
+    by_way (nothing_followed (follow_in l name)) refl (both (nothing_followed (follow_in l name) || gives_followed have (follow_in l name)) _ is).0
+  where
+    by_way : (test : Bool) → nothing_followed (follow_in l name) ≡ test → (test || gives_followed have (follow_in l name)) ≡ true → Same low (follow_in l name) s.core t.core
+    by_way true nothing _ = nothing-same low _ s.core t.core nothing
+    by_way false _ gives = followed-gives low have _ s.core t.core gives same
+one-followed low l have s t (other ∷ names) name (is_later there) is same =
+    one-followed low l have s t names name there (both (nothing_followed (follow_in l other) || gives_followed have (follow_in l other)) _ is).1 same
+
+first-follow : (low : ℕ) (l : Tree Followed) (entry : ℕ) (s t : State) → nothing_followed (follow_in l entry) ≡ true → Also-small l t → Both-follow low l entry s t
+first-follow _ leaf _ _ _ _ _ = tt
+first-follow low (fork _ _ _ _) _ s t free small_other = (small_other, nothing-same low _ s.core t.core free)
+
+abbrev pub nothing_more : Extra
+nothing_more = record { places = []; follows = leaf }
+
 -- Most nodes know the same, so that is said once, as `rest`, and `copies` has the others.
-mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Option ℕ) where
+mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Extra) where
   abbrev pub copy_at : ℕ → Copy
   copy_at name = copy_or rest (look_up copies name)
 
@@ -258,22 +318,30 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
           && (not node.marks.guarded || stores_through (reached_by apart 0) it.main.layout node.known inst)))
       || is_within it.main.layout table node.marks node.known have.facts (its_out node have) inst
 
-  -- At one branch the two runs may part. Nothing else is asked of what it is decided by.
-  abbrev pub parts_here : Option ℕ → Node → Inst → Bool
-  parts_here none _ _ = false
-  parts_here (some place) node inst = eqb node.at place && (not node.marks.never && is_branch inst)
+  -- At a branch of this list the two runs may part. Nothing else is asked of what it is decided by.
+  abbrev pub parts_here : List ℕ → Node → Inst → Bool
+  parts_here places node inst = is_here 0 places node.at && (not node.marks.never && is_branch inst)
+
+  -- What is followed after a line, where the next ones are.
+  abbrev pub goes_on_following : ℕ → Node → Inst → Bool
+  goes_on_following name node inst =
+      all_follow parts.follows (then_followed (reached_by told 0) it.main.layout node.known (its_off node.known (range_at name).facts) (follow_in parts.follows name) inst) node.ahead
+
+  -- A load of bytes that are all followed, or known to be the same.
+  abbrev pub follows_here : ℕ → Node → Inst → Bool
+  follows_here name node inst = loads_followed (reached_by told 0) it.main.layout node.known (follow_in parts.follows name).bytes node.marks inst
 
   abbrev pub is_carried : ℕ → Node → Option Line → Bool
   is_carried _ _ none = true
   is_carried name node (some line) =
-      (only_loads node.marks || parts_here parts node line.inst)
+      goes_on_following name node line.inst && ((only_loads node.marks || (parts_here parts.places node line.inst || follows_here name node line.inst))
       && (number_known node.known (range_at name).facts (copy_at name) node.marks.reads line.inst
         && (not (is_some node.calls)
           && (plain_line line.inst
             && (spares_public it.main.layout node.marks node.known line.inst
               && (all_copied (after_copy it.main.layout node.known (its_off node.known (range_at name).facts) (copy_at name) line.inst) node.ahead
                 && (all_in_range node.known (range_at name) (after_copy it.main.layout node.known (its_off node.known (range_at name).facts) (copy_at name) line.inst).base.bytes line node.ahead
-                  && as_claimed node (range_at name) line.inst))))))
+                  && as_claimed node (range_at name) line.inst)))))))
 
   abbrev pub nodes_carried : Code → Tree Node → Bool
   nodes_carried _ leaf = true
@@ -282,11 +350,11 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
 
   abbrev pub all_carried_along : List Byte → Code → Bool
   all_carried_along begins lines =
-      no_others it.others
+      nothing_followed (follow_in parts.follows it.main.entry) && (no_others it.others
       && (no_clash (reached_by told 0) (reached_by apart 0)
         && (all_told (reached_by told 0) given
           && (gives_copy (at_start begins) (copy_at it.main.entry)
-            && ((leb (table.place + table.length) it.main.layout.size && says_nothing (range_at it.main.entry)) && nodes_carried lines it.main.nodes))))
+            && ((leb (table.place + table.length) it.main.layout.size && says_nothing (range_at it.main.entry)) && nodes_carried lines it.main.nodes)))))
 
 -- ## What it says of a node
 
@@ -296,7 +364,7 @@ is-leb _ _ is = grind_qf
 is-eqb : (a b : ℕ) → eqb a b ≡ true → a ≡ b
 is-eqb _ _ is = grind_qf
 
-mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Option ℕ) (lines : Code) where
+mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Extra) (lines : Code) where
   Fine : ℕ → Node → Type 0
   Fine name node = is_carried steady it reach told apart given copies rest table ranges parts name node (look_up lines node.at) ≡ true
 
@@ -318,7 +386,8 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
 
   -- What the check says of one line, in parts.
   record Said (name : ℕ) (node : Node) (line : Line) : Type 0 where
-    marks : (only_loads node.marks || parts_here steady it reach told apart given copies rest table ranges parts parts node line.inst) ≡ true
+    goes_on : goes_on_following steady it reach told apart given copies rest table ranges parts name node line.inst ≡ true
+    marks : (only_loads node.marks || (parts_here steady it reach told apart given copies rest table ranges parts parts.places node line.inst || follows_here steady it reach told apart given copies rest table ranges parts name node line.inst)) ≡ true
     figure : number_known steady it reach told apart given copies rest table ranges parts node.known (range_at steady it reach told apart given copies rest table ranges parts name).facts (copy_at steady it reach told apart given copies rest table ranges parts name) node.marks.reads line.inst ≡ true
     alone : node.calls ≡ none
     plain : plain_line line.inst ≡ true
@@ -340,7 +409,8 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
   said nodes name node line is_there is_line =
       let is : is_carried steady it reach told apart given copies rest table ranges parts name node (some line) ≡ true =
         subst (λ o. is_carried steady it reach told apart given copies rest table ranges parts name node o ≡ true) is_line (node-fine it.main.nodes name node nodes is_there) in
-      let (a, is) = both (only_loads node.marks || parts_here steady it reach told apart given copies rest table ranges parts parts node line.inst) _ is in
+      let (on, is) = both (goes_on_following steady it reach told apart given copies rest table ranges parts name node line.inst) _ is in
+      let (a, is) = both (only_loads node.marks || (parts_here steady it reach told apart given copies rest table ranges parts parts.places node line.inst || follows_here steady it reach told apart given copies rest table ranges parts name node line.inst)) _ is in
       let (b, is) = both (number_known steady it reach told apart given copies rest table ranges parts node.known (range_at steady it reach told apart given copies rest table ranges parts name).facts (copy_at steady it reach told apart given copies rest table ranges parts name) node.marks.reads line.inst) _ is in
       let (c, is) = both (not (is_some node.calls)) _ is in
       let (d, is) = both (plain_line line.inst) _ is in
@@ -352,7 +422,7 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
       let (g, h) =
         both (all_in_range steady it reach told apart given copies rest table ranges parts node.known (range_at steady it reach told apart given copies rest table ranges parts name)
           (after_copy it.main.layout node.known (its_off steady it reach told apart given copies rest table ranges parts node.known (range_at steady it reach told apart given copies rest table ranges parts name).facts) (copy_at steady it reach told apart given copies rest table ranges parts name) line.inst).base.bytes line node.ahead) _ is in
-      record { marks = a; figure = b; alone = no-call node.calls c; plain = d; spares = e; ahead = f; in_range = g; claimed = h }
+      record { goes_on = on; marks = a; figure = b; alone = no-call node.calls c; plain = d; spares = e; ahead = f; in_range = g; claimed = h }
 
   one-in-range : (k : Known) (have : Range) (bytes : List Byte) (line : Line) (name : ℕ) (names : List ℕ) (to : Node) → IsOneOf name names
       → look_up it.main.nodes name ≡ some to
@@ -399,9 +469,19 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
   calls-fine lone _ (suc key) part _ _ _ is_part _ _ = absurd (main-only it.others lone key part is_part)
 
 -- Whenever both come to the branch where they may part, they don't.
-abbrev Goes-along : Option ℕ → Code → (base left : ℕ) → (s t : State) → Type 0
-Goes-along none _ _ _ _ _ = Unit {0}
-Goes-along (some place) lines base n s t = Same-way lines base place n s t
+abbrev pub Goes-along : List ℕ → Code → (base left : ℕ) → (s t : State) → Type 0
+Goes-along [] _ _ _ _ _ = Unit {0}
+Goes-along (place ∷ others) lines base n s t = Same-way lines base (place ∷ others) n s t
+
+-- A place in the program is one of those that a list names, wherever the program lies.
+here-of : (base at : ℕ) (places : List ℕ) → is_here 0 places at ≡ true → is_here base places (base + at) ≡ true
+here-of _ _ [] never = grind_qf
+here-of base at (place ∷ rest) is = by_first (eqb place at) refl (here-of base at rest) is
+  where
+    by_first : (test : Bool) → eqb place at ≡ test → (is_here 0 rest at ≡ true → is_here base rest (base + at) ≡ true)
+        → (eqb (0 + place) at || is_here 0 rest at) ≡ true → (eqb (base + place) (base + at) || is_here base rest (base + at)) ≡ true
+    by_first true here _ _ = grind_qf
+    by_first false other later is = let more : is_here base rest (base + at) ≡ true = later grind_qf in grind_qf
 
 -- ## Along a run
 
@@ -500,11 +580,11 @@ each-of steady lines it part holds =
       (both (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span) _
         (both (are_labels part.parameters) _ holds).1).1).1
 
-mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Option ℕ)
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Extra)
     (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true)
     (lone : no_others it.others ≡ true) (nodes : nodes_carried steady it reach told apart given copies rest table ranges parts lines it.main.nodes ≡ true)
     (base low : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (entry : ℕ → ℕ) (small : (r : ℕ) → entry r < 2 ^ 64)
-    (given_public : Are-public entry Shared given) (code_room : base + it.main.layout.size < 2 ^ 47)
+    (given_public : Are-public entry Shared given) (told_public : Open Shared entry (reached_by told 0)) (code_room : base + it.main.layout.size < 2 ^ 47)
     (table_fits : table.place + table.length ≤ it.main.layout.size) (tabled : Tabled base Shared table) where
   fine : CallsFine steady it reach told apart lines
   fine = calls-fine steady it reach told apart given copies rest table ranges parts lines lone nodes
@@ -530,11 +610,11 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
       (at.part ≡ 0) × ((at.low ≡ low) × (Are-given entry given s.core.mem
         × (Small s.core.mem × (So-of low (its at.name).base s.core × (Lanes-of (its at.name).lanes s.core × RangeIs base low Shared it.main.layout table through (its-range at.name) s.core)))))
 
-  abbrev Goes-on : Option ℕ → (left : ℕ) → (s t : State) → Type 0
+  abbrev Goes-on : List ℕ → (left : ℕ) → (s t : State) → Type 0
   Goes-on o = Goes-along o lines base
 
   abbrev Keeps : (left : ℕ) → Position → (s t : State) → Type 0
-  Keeps n at s t = Kept at s × Goes-on parts n s t
+  Keeps n at s t = Kept at s × (Goes-on parts.places n s t × Both-follow low parts.follows at.name s t)
 
   its-part : (nth : ℕ) (part : Part) → nth ≡ 0 → part_at it nth ≡ some part → it.main ≡ part
   its-part _ part zero_is is = some-injective _ _ (subst (λ n. part_at it n ≡ some part) zero_is is)
@@ -594,6 +674,16 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
       by_mark : (guarded : Bool) {other : Bool} → guarded ≡ true → (not guarded || other) ≡ true → other ≡ true
       by_mark true _ is = is
       by_mark false never _ = grind_qf
+
+  -- The caller's registers are those of the first function, so what is told to be public there is so.
+  open-along : (first other : ℕ → ℕ) (l : List Extent) → ((r : ℕ) → other r ≡ first r) → Open Shared first l → Open Shared other l
+  open-along _ _ [] _ _ = tt
+  open-along first other (e ∷ rest) same ((ends, public_there), others) =
+      (subst (λ n. (n + e.to ≤ 2 ^ 64) × ((a : ℕ) → e.from ≤ a → a < e.to → Shared (n + a))) (sym (same e.register)) (ends, public_there), open-along first other rest same others)
+
+  told-there : (at : Position) (s t : State) (meet : Meet at s t) → at.part ≡ 0 → Open Shared meet.outer.one (reached_by told 0)
+  unfolding care pointing
+  told-there at s t meet zero_is = open-along entry meet.outer.one (reached_by told 0) (meet.promised.1.1.1 zero_is) told_public
 
   settled-plainly : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
       → look_up lines meet.node.at ≡ some line
@@ -678,7 +768,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
         × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
         × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
   unfolding care pointing
-  settled n at s t meet line is_line (held, goes) =
+  settled n at s t meet line is_line (held, (goes, follows)) =
       by_marks (only_loads meet.node.marks) refl (said-of at s t meet line is_line held.0).marks
     where
       Result : Type 0
@@ -686,14 +776,15 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
           (meet.node.marks.never ≢ true)
           × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
           × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
-      parting : (o : Option ℕ) → Goes-on o (suc n) s t → parts_here steady it reach told apart given copies rest table ranges parts o meet.node line.inst ≡ true → Result
-      parting none _ never = grind_qf
-      parting (some place) goes is =
-          let (here, is) = both (eqb meet.node.at place) _ is in
+      parting : (o : List ℕ) → Goes-on o (suc n) s t → parts_here steady it reach told apart given copies rest table ranges parts o meet.node line.inst ≡ true → Result
+      parting [] _ never = grind_qf
+      parting (place ∷ others) goes is =
+          let (here, is) = both (is_here 0 (place ∷ others) meet.node.at) _ is in
           let (runs_on, branch) = both (not meet.node.marks.never) _ is in
-          let at_place : s.pc ≡ base + place = meet.places.0 ∙ ap (λ m. base + m) (is-eqb meet.node.at place here) in
+          let at_place : is_here base (place ∷ others) s.pc ≡ true =
+            subst (λ n. is_here base (place ∷ others) n ≡ true) (sym meet.places.0) (here-of base meet.node.at (place ∷ others) here) in
           let alike : Goes-alike line.inst s.core t.core =
-            (subst (λ o. Same-line lines base place (Same-way lines base place n) o s t) (line-there at s t meet line is_line) (goes (meet.places.0 ∙ sym meet.places.1))).0 at_place in
+            (subst (λ o. Same-line lines base (place ∷ others) (Same-way lines base (place ∷ others) n) o s t) (line-there at s t meet line is_line) (goes (meet.places.0 ∙ sym meet.places.1))).0 at_place in
           (does-go meet.node.marks.never runs_on, as-told line.inst branch alike,
             subst (λ w. Spares base at.low Shared meet.part.layout w (shows s.core steady line.inst)) (sym (meet.promised.0 held.0))
               (spares-none base at.low Shared meet.part.layout (shows s.core steady line.inst)))
@@ -707,10 +798,23 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
           as-told (Inst.Sync _ _ _ _) never _ = grind_qf
           as-told (Inst.JmpTo _) never _ = grind_qf
           as-told _ never _ = grind_qf
+      loading : follows_here steady it reach told apart given copies rest table ranges parts at.name meet.node line.inst ≡ true → Result
+      loading is =
+          let (runs_on, marked) =
+            followed-marked base low meet.outer it.main.layout Shared permissions meet.node.known s.core t.core (its-room at s t meet held.0 held.1.0) (its-alike at s t meet held.0 held.1.0)
+              (reached_by told 0) (told-there at s t meet held.0) (follow_in parts.follows at.name).bytes (same-followed low parts.follows at.name s t follows).0 meet.node.marks line.inst is in
+          (runs_on,
+            subst (λ (p : Part). AsMarked base at.low Shared p.layout meet.node.marks s.core t.core line.inst) (its-part at.part meet.part held.0 meet.is_part)
+              (subst (λ n. AsMarked base n Shared it.main.layout meet.node.marks s.core t.core line.inst) (sym held.1.0) marked),
+            subst (λ w. Spares base at.low Shared meet.part.layout w (shows s.core steady line.inst)) (sym (meet.promised.0 held.0))
+              (spares-none base at.low Shared meet.part.layout (shows s.core steady line.inst)))
+      by_two : (part : Bool) → parts_here steady it reach told apart given copies rest table ranges parts parts.places meet.node line.inst ≡ part → (part || follows_here steady it reach told apart given copies rest table ranges parts at.name meet.node line.inst) ≡ true → Result
+      by_two true is _ = parting parts.places goes is
+      by_two false _ is = loading is
       by_marks : (only : Bool) → only_loads meet.node.marks ≡ only
-          → (only_loads meet.node.marks || parts_here steady it reach told apart given copies rest table ranges parts parts meet.node line.inst) ≡ true → Result
+          → (only_loads meet.node.marks || (parts_here steady it reach told apart given copies rest table ranges parts parts.places meet.node line.inst || follows_here steady it reach told apart given copies rest table ranges parts at.name meet.node line.inst)) ≡ true → Result
       by_marks true only _ = settled-plainly at s t meet line is_line only held
-      by_marks false other is = parting parts goes (subst (λ b. (b || parts_here steady it reach told apart given copies rest table ranges parts parts meet.node line.inst) ≡ true) other is)
+      by_marks false other is = by_two (parts_here steady it reach told apart given copies rest table ranges parts parts.places meet.node line.inst) refl (subst (λ b. (b || (parts_here steady it reach told apart given copies rest table ranges parts parts.places meet.node line.inst || follows_here steady it reach told apart given copies rest table ranges parts at.name meet.node line.inst)) ≡ true) other is)
 
   keeps : (n : ℕ) (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
       → look_up lines meet.node.at ≡ some line
@@ -722,7 +826,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
       → Keeps (suc n) at s t
       → Keeps n to s' t'
   unfolding care pointing
-  keeps n at s t meet line is_line _ s' t' ran ran' (onto_node name _ is_one) meet' ((zero_is, (stays, (are, (bytes, (so, (lanes, ranged)))))), goes) =
+  keeps n at s t meet line is_line _ s' t' ran ran' (onto_node name _ is_one) meet' ((zero_is, (stays, (are, (bytes, (so, (lanes, ranged)))))), (goes, tracked)) =
       let it_says = said-of at s t meet line is_line zero_is in
       let e = its-part at.part meet.part zero_is meet.is_part in
       let alike = its-alike at s t meet zero_is stays in
@@ -730,7 +834,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
       let k = meet.node.known in
       let values = a-frame base low meet.outer it.main.layout Shared permissions k s.core t.core alike in
       let f = (its-range at.name).facts in
-      let (reached, marked, _) = settled n at s t meet line is_line ((zero_is, (stays, (are, (bytes, (so, (lanes, ranged)))))), goes) in
+      let (reached, marked, _) = settled n at s t meet line is_line ((zero_is, (stays, (are, (bytes, (so, (lanes, ranged)))))), (goes, tracked)) in
       let here =
         followed steady lines it certified base Shared permissions care meet.part meet.node (λ no_line. some-ne-none _ (sym is_line ∙ no_line)) reached
           (node-holds steady lines it certified base Shared permissions care meet.part at.name meet.node
@@ -777,14 +881,30 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
           so'.bytes
           (one-in-range steady it reach told apart given copies rest table ranges parts lines k (its-range at.name) _ line name meet.node.ahead meet'.node is_one to_there it_says.in_range) in
       ((zero_is, (stays, (still, (small-line line.inst (base + line.next) s.core s' it_says.plain ran bytes,
-        (base', (lanes_now, ranged')))))), later parts goes)
+        (base', (lanes_now, ranged')))))), (later parts.places goes, along parts.follows tracked it_says.goes_on))
     where
-      later : (o : Option ℕ) → Goes-on o (suc n) s t → Goes-on o n s' t'
-      later none _ = tt
-      later (some place) goes =
+      along : (l : Tree Followed) → Both-follow low l at.name s t
+          → all_follow l (then_followed (reached_by told 0) it.main.layout meet.node.known (its_off steady it reach told apart given copies rest table ranges parts meet.node.known (its-range at.name).facts) (follow_in l at.name) line.inst) meet.node.ahead ≡ true
+          → Both-follow low l name s' t'
+      along leaf _ _ = tt
+      along (fork key f less more) (small_other, same) is =
+          let it_says = said-of at s t meet line is_line zero_is in
+          let alike = its-alike at s t meet zero_is stays in
+          let room = its-room at s t meet zero_is stays in
+          let k = meet.node.known in
+          (small-line line.inst (base + line.next) t.core t' it_says.plain ran' small_other,
+            one-followed low (fork key f less more) _ s' t' meet.node.ahead name is_one is
+              (then-same base low meet.outer it.main.layout Shared permissions k s.core t.core room alike (reached_by told 0) (told-there at s t meet zero_is)
+                (its_off steady it reach told apart given copies rest table ranges parts k (its-range at.name).facts)
+                (byte-missed base low Shared it.main.layout table k s.core (its-range at.name).facts ranged.facts room (a-frame base low meet.outer it.main.layout Shared permissions k s.core t.core alike)
+                  through (is-through at s t meet zero_is stays (zero_is, (stays, (are, (bytes, (so, (lanes, ranged))))))))
+                bytes small_other (follow_in (fork key f less more) at.name) line.inst (base + line.next) s' t' ran ran' same))
+      later : (o : List ℕ) → Goes-on o (suc n) s t → Goes-on o n s' t'
+      later [] _ = tt
+      later (place ∷ others) goes =
           let (_, both_on) =
-            subst (λ o. Same-line lines base place (Same-way lines base place n) o s t) (line-there at s t meet line is_line) (goes (meet.places.0 ∙ sym meet.places.1)) in
-          subst (λ o. Both-on lines base place (Same-way lines base place n) (some s') o) ran' (subst (λ o. Both-on lines base place (Same-way lines base place n) o (exec line.inst (base + line.next) t.core)) ran both_on)
+            subst (λ o. Same-line lines base (place ∷ others) (Same-way lines base (place ∷ others) n) o s t) (line-there at s t meet line is_line) (goes (meet.places.0 ∙ sym meet.places.1)) in
+          subst (λ o. Both-on lines base (place ∷ others) (Same-way lines base (place ∷ others) n) (some s') o) ran' (subst (λ o. Both-on lines base (place ∷ others) (Same-way lines base (place ∷ others) n) o (exec line.inst (base + line.next) t.core)) ran both_on)
       by_either : {A B C : Type 0} → A ⊎ B → (A → C) → (B → C) → C
       by_either (inl a) left _ = left a
       by_either (inr b) _ right = right b
@@ -798,13 +918,13 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
 -- With no branch where they may part.
 abbrev pub all_carried : (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table)
     (ranges : Tree Range) → List Byte → Code → Bool
-all_carried steady it reach told apart given copies rest table ranges = all_carried_along steady it reach told apart given copies rest table ranges none
+all_carried steady it reach told apart given copies rest table ranges = all_carried_along steady it reach told apart given copies rest table ranges nothing_more
 
 -- ## Two calls
 
 -- What the marks of a certificate claim is so, along any run.
 pub vouched-along : (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : Reach) (given : List Given)
-    (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Option ℕ) (begins : List Byte)
+    (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Extra) (begins : List Byte)
     → check steady lines it ≡ true
     → all_carried_along steady it reach told apart given copies rest table ranges parts begins lines ≡ true
     → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
@@ -817,14 +937,16 @@ pub vouched-along : (steady : Op → Bool) (lines : Code) (it : Certificate) (re
     → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
     → Are-given s.core.gpr given s.core.mem
     → Small s.core.mem
+    → Also-small parts.follows t
     → Bytes-are low begins s.core.mem
     → Tabled base Shared table
     → (steps : ℕ)
-    → Goes-along parts lines base steps s t
+    → Goes-along parts.places lines base steps s t
     → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
 unfolding care pointing
 vouched-along steady lines it reach told apart given copies rest table ranges parts begins checked is base low Shared s t code_room placed same off public_there
-      beside small are bytes begin tabled steps goes =
+      beside small are bytes bytes_other begin tabled steps goes =
+    let (free, is) = both (nothing_followed (follow_in parts.follows it.main.entry)) _ is in
     let certified = certified_by steady lines it checked in
     let (lone, is) = both (no_others it.others) _ is in
     let (_, is) = both (no_clash (reached_by told 0) (reached_by apart 0)) _ is in
@@ -835,11 +957,11 @@ vouched-along steady lines it reach told apart given copies rest table ranges pa
     let table_fits : table.place + table.length ≤ it.main.layout.size = is-leb _ _ rows in
     let (base_so, lanes_so) = both (gives_exact (at_start begins).base (copy_at steady it reach told apart given copies rest table ranges parts it.main.entry).base) _ first in
     let given_public = are-public s.core.gpr Shared (reached_by told 0) given public_there among in
-    let its_care = care steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public code_room table_fits tabled in
+    let its_care = care steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public public_there code_room table_fits tabled in
     discharged-along steady lines it certified base Shared s.core.perm its_care
-      (Keeps steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public code_room table_fits tabled)
-      (keeps steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public code_room table_fits tabled)
-      (settled steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public code_room table_fits tabled)
+      (Keeps steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public public_there code_room table_fits tabled)
+      (keeps steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public public_there code_room table_fits tabled)
+      (settled steady lines it reach told apart given copies rest table ranges parts certified lone nodes base low Shared s.core.perm s.core.gpr small given_public public_there code_room table_fits tabled)
       steps _ s t
       (meets-first steady lines it checked base low Shared s t its_care
         (λ _. refl,
@@ -853,7 +975,7 @@ vouched-along steady lines it reach told apart given copies rest table ranges pa
         (exact-gives low (at_start begins).base (copy_at steady it reach told apart given copies rest table ranges parts it.main.entry).base s.core.gpr s.core.mem s.core.flags base_so
             (record { regs = λ _. tt; bytes = begin; flags = tt }),
           (lanes-give [] (copy_at steady it reach told apart given copies rest table ranges parts it.main.entry).lanes s.core.vec s.core.high lanes_so tt,
-            from-nothing base low Shared it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (range_at steady it reach told apart given copies rest table ranges parts it.main.entry) s.core nothing)))))), goes)
+            from-nothing base low Shared it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (range_at steady it reach told apart given copies rest table ranges parts it.main.entry) s.core nothing)))))), (goes, first-follow low parts.follows it.main.entry s t free bytes_other))
 
 -- What the marks of a certificate claim is so, along any run.
 pub vouched-with-copies : (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : Reach) (given : List Given)
@@ -876,8 +998,8 @@ pub vouched-with-copies : (steady : Op → Bool) (lines : Code) (it : Certificat
     → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
 vouched-with-copies steady lines it reach told apart given copies rest table ranges begins checked is base low Shared s t code_room placed same off public_there
       beside small are bytes begin tabled steps =
-    vouched-along steady lines it reach told apart given copies rest table ranges none begins checked is base low Shared s t code_room placed same off public_there
-      beside small are bytes begin tabled steps tt
+    vouched-along steady lines it reach told apart given copies rest table ranges nothing_more begins checked is base low Shared s t code_room placed same off public_there
+      beside small are bytes tt begin tabled steps tt
 
 -- They look the same to a watcher.
 pub same-with-copies : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (reach told apart : Reach) (given : List Given)
@@ -907,15 +1029,19 @@ same-with-copies steady lines it labels reach told apart given copies rest table
       (vouched-with-copies steady lines it reach told apart given copies rest table ranges begins checked is base low Shared s t code_room placed same off public_there
         beside small are bytes begin tabled steps)
 
--- With one branch where they may part: they look the same, or they look the same up to there and then one takes it and the other
--- doesn't.
+pub along-of : (places : List ℕ) (lines : Code) (base n : ℕ) (s t : State) → Same-way lines base places n s t → Goes-along places lines base n s t
+along-of [] _ _ _ _ _ _ = tt
+along-of (_ ∷ _) _ _ _ _ _ goes = goes
+
+-- With branches where they may part: they look the same, or they look the same up to one of those and then one takes it and the
+-- other doesn't.
 pub same-or-parted : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (reach told apart : Reach) (given : List Given)
-    (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (place : ℕ) (begins : List Byte)
+    (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Extra) (begins : List Byte)
     → Careful steady
     → check steady lines it ≡ true
     → flags_settled labels lines it ≡ true
     → are_inside it.main.layout lines ≡ true
-    → all_carried_along steady it reach told apart given copies rest table ranges (some place) begins lines ≡ true
+    → all_carried_along steady it reach told apart given copies rest table ranges parts begins lines ≡ true
     → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
     → base + it.main.layout.size < 2 ^ 47
     → Placed base low Shared it.main.layout s
@@ -926,22 +1052,23 @@ pub same-or-parted : (steady : Op → Bool) (lines : Code) (it : Certificate) (l
     → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
     → Are-given s.core.gpr given s.core.mem
     → Small s.core.mem
+    → Also-small parts.follows t
     → Bytes-are low begins s.core.mem
     → Tabled base Shared table
     → (steps : ℕ)
     → (watched steady lines base steps s ≡ watched steady lines base steps t)
-      ⊎ ((p : Part-ways lines base place steps s t) × (watched steady lines base p.at_step s ≡ watched steady lines base p.at_step t))
-same-or-parted steady lines it labels reach told apart given copies rest table ranges place begins careful checked fixed inside is base low Shared s t code_room placed same off public_there
-      beside small are bytes begin tabled steps =
-    by_way (same-or-part lines base place steps s t)
+      ⊎ ((p : Part-ways lines base parts.places steps s t) × (watched steady lines base p.at_step s ≡ watched steady lines base p.at_step t))
+same-or-parted steady lines it labels reach told apart given copies rest table ranges parts begins careful checked fixed inside is base low Shared s t code_room placed same off public_there
+      beside small are bytes bytes_other begin tabled steps =
+    by_way (same-or-part lines base parts.places steps s t)
   where
-    alike : (n : ℕ) → Same-way lines base place n s t → watched steady lines base n s ≡ watched steady lines base n t
+    alike : (n : ℕ) → Same-way lines base parts.places n s t → watched steady lines base n s ≡ watched steady lines base n t
     alike n goes =
         same-to-a-watcher steady lines it labels careful checked fixed inside base low Shared s t code_room placed same n
-          (vouched-along steady lines it reach told apart given copies rest table ranges (some place) begins checked is base low Shared s t code_room placed same off public_there
-            beside small are bytes begin tabled n goes)
-    by_way : Same-way lines base place steps s t ⊎ Part-ways lines base place steps s t
+          (vouched-along steady lines it reach told apart given copies rest table ranges parts begins checked is base low Shared s t code_room placed same off public_there
+            beside small are bytes bytes_other begin tabled n (along-of parts.places lines base n s t goes))
+    by_way : Same-way lines base parts.places steps s t ⊎ Part-ways lines base parts.places steps s t
         → (watched steady lines base steps s ≡ watched steady lines base steps t)
-          ⊎ ((p : Part-ways lines base place steps s t) × (watched steady lines base p.at_step s ≡ watched steady lines base p.at_step t))
+          ⊎ ((p : Part-ways lines base parts.places steps s t) × (watched steady lines base p.at_step s ≡ watched steady lines base p.at_step t))
     by_way (inl goes) = inl (alike steps goes)
     by_way (inr p) = inr (p, alike p.at_step p.alike)
