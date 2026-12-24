@@ -36,3 +36,14 @@ jobs:
           scripts/verify.py x25519/library.elf scalarmult.antt
           node search/find.mjs x25519/library.elf rattle_fill fill.antt --number rdx=100
           scripts/verify.py x25519/library.elf fill-8.antt fill-24.antt fill-40.antt fill-56.antt
+  steady:
+    name: Check the results for the changed compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get install -y --no-install-recommends gawk
+      - run: scripts/setup.sh
+      - run: scripts/steady.py

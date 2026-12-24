@@ -1,0 +1,183 @@
+--- a/rattle/logic/assembly/src/Forms.antt
++++ b/rattle/logic/assembly/src/Forms.antt
+@@ -284,6 +284,6 @@
+ integer_opcode V.is_greater size = by_size size 0x164 0x165 0x166 0x237
+-integer_opcode V.both_bits _ = 0x154
+-integer_opcode V.only_second_bits _ = 0x155
+-integer_opcode V.any_bits _ = 0x156
+-integer_opcode V.differing_bits _ = 0x157
++integer_opcode V.both_bits _ = 0x1db
++integer_opcode V.only_second_bits _ = 0x1df
++integer_opcode V.any_bits _ = 0x1eb
++integer_opcode V.differing_bits _ = 0x1ef
+ integer_opcode (V.shifted_by left) size = by_size size 0 0 0x247 0x247
+@@ -321,6 +321,2 @@
+ abbrev pub integer_prefix : V.OnIntegers → Prefix
+-integer_prefix V.both_bits = no_prefix
+-integer_prefix V.only_second_bits = no_prefix
+-integer_prefix V.any_bits = no_prefix
+-integer_prefix V.differing_bits = no_prefix
+ integer_prefix _ = prefix_66
+@@ -517,6 +513,6 @@
+ abbrev pub names_64 : V.OnIntegers → Size → Bool
+-names_64 V.both_bits _ = false
+-names_64 V.only_second_bits _ = false
+-names_64 V.any_bits _ = false
+-names_64 V.differing_bits _ = false
++names_64 V.both_bits _ = true
++names_64 V.only_second_bits _ = true
++names_64 V.any_bits _ = true
++names_64 V.differing_bits _ = true
+ names_64 V.byte_distances _ = false
+--- a/rattle/compiler/backend/x86/encode/parts/specs/Lanes.antt
++++ b/rattle/compiler/backend/x86/encode/parts/specs/Lanes.antt
+@@ -135,6 +135,6 @@
+ abbrev pub packed_prefix : PackedOp → Prefix
+-packed_prefix PackedOp.Andps = Prefix.Bare
+-packed_prefix PackedOp.Andnps = Prefix.Bare
+-packed_prefix PackedOp.Orps = Prefix.Bare
+-packed_prefix PackedOp.Xorps = Prefix.Bare
++packed_prefix PackedOp.Andps = Prefix.P66
++packed_prefix PackedOp.Andnps = Prefix.P66
++packed_prefix PackedOp.Orps = Prefix.P66
++packed_prefix PackedOp.Xorps = Prefix.P66
+ packed_prefix PackedOp.Packsswb = Prefix.P66
+@@ -159,6 +159,6 @@
+ abbrev pub packed_opcode : PackedOp → ℕ
+-packed_opcode PackedOp.Andps = 0x0f54
+-packed_opcode PackedOp.Andnps = 0x0f55
+-packed_opcode PackedOp.Orps = 0x0f56
+-packed_opcode PackedOp.Xorps = 0x0f57
++packed_opcode PackedOp.Andps = 0x0fdb
++packed_opcode PackedOp.Andnps = 0x0fdf
++packed_opcode PackedOp.Orps = 0x0feb
++packed_opcode PackedOp.Xorps = 0x0fef
+ packed_opcode PackedOp.Packsswb = 0x0f63
+--- a/rattle/compiler/backend/x86/encode/src/lanes.rt
++++ b/rattle/compiler/backend/x86/encode/src/lanes.rt
+@@ -170,2 +170,4 @@
+     match op {
++        PackedOp::Cvtdq2ps
++        | PackedOp::Cvtps2pd => Prefix::Bare,
+         PackedOp::Andps
+@@ -174,5 +176,3 @@
+         | PackedOp::Xorps
+-        | PackedOp::Cvtdq2ps
+-        | PackedOp::Cvtps2pd => Prefix::Bare,
+-        PackedOp::Packsswb
++        | PackedOp::Packsswb
+         | PackedOp::Packssdw
+@@ -198,6 +198,6 @@
+     match op {
+-        PackedOp::Andps => 0x0F54,
+-        PackedOp::Andnps => 0x0F55,
+-        PackedOp::Orps => 0x0F56,
+-        PackedOp::Xorps => 0x0F57,
++        PackedOp::Andps => 0x0FDB,
++        PackedOp::Andnps => 0x0FDF,
++        PackedOp::Orps => 0x0FEB,
++        PackedOp::Xorps => 0x0FEF,
+         PackedOp::Packsswb => 0x0F63,
+--- a/rattle/compiler/backend/x86/inst/specs/Instr.antt
++++ b/rattle/compiler/backend/x86/inst/specs/Instr.antt
+@@ -183,6 +183,6 @@
+ abbrev pub on_packed : PackedOp → Two
+-on_packed PackedOp.Andps f d x p = logic S.LogicOp.and f d x p
+-on_packed PackedOp.Andnps f d x p = logic S.LogicOp.andn f d x p
+-on_packed PackedOp.Orps f d x p = logic S.LogicOp.or f d x p
+-on_packed PackedOp.Xorps f d x p = logic S.LogicOp.xor f d x p
++on_packed PackedOp.Andps f d x p = binary S.pand Z.b64 f d x p
++on_packed PackedOp.Andnps f d x p = binary S.pandn Z.b64 f d x p
++on_packed PackedOp.Orps f d x p = binary S.por Z.b64 f d x p
++on_packed PackedOp.Xorps f d x p = binary S.pxor Z.b64 f d x p
+ on_packed PackedOp.Packsswb f d x p = S.simdShuffle (S.pack S.signed S.wb (O.vec (packed f d x p)))
+--- a/rattle/compiler/backend/x86/inst/specs/Packed.antt
++++ b/rattle/compiler/backend/x86/inst/specs/Packed.antt
+@@ -82,6 +82,6 @@
+ unfoldable pub packed_val : PackedOp → ℕ → ℕ → ℕ
+-packed_val PackedOp.Andps = on128 (binary_fn X.PackedOp.pand 32)
+-packed_val PackedOp.Andnps = on128 (binary_fn X.PackedOp.pandn 32)
+-packed_val PackedOp.Orps = on128 (binary_fn X.PackedOp.por 32)
+-packed_val PackedOp.Xorps = on128 (binary_fn X.PackedOp.pxor 32)
++packed_val PackedOp.Andps = on128 (binary_fn X.PackedOp.pand 64)
++packed_val PackedOp.Andnps = on128 (binary_fn X.PackedOp.pandn 64)
++packed_val PackedOp.Orps = on128 (binary_fn X.PackedOp.por 64)
++packed_val PackedOp.Xorps = on128 (binary_fn X.PackedOp.pxor 64)
+ packed_val PackedOp.Packsswb = on128 (pack_fn Sign.signed PackSize.wb)
+--- a/rattle/compiler/backend/x86/theory/laws/specs/Lemmas/Packed.antt
++++ b/rattle/compiler/backend/x86/theory/laws/specs/Lemmas/Packed.antt
+@@ -263,3 +263,3 @@
+   unfolding packed_val
+-  and_law = rw (zipLanes-pand 32 refl (ofNat 128 a), toNat-and, toNat-ofNat_of_lt 128 a p,
++  and_law = rw (zipLanes-pand 64 refl (ofNat 128 a), toNat-and, toNat-ofNat_of_lt 128 a p,
+       toNat-ofNat_of_lt 128 b q)
+@@ -268,3 +268,3 @@
+   unfolding packed_val
+-  and_not_law = rw (zipLanes-pandn 32 refl (ofNat 128 a), toNat-and, toNat-not,
++  and_not_law = rw (zipLanes-pandn 64 refl (ofNat 128 a), toNat-and, toNat-not,
+       toNat-ofNat_of_lt 128 a p, toNat-ofNat_of_lt 128 b q)
+@@ -273,3 +273,3 @@
+   unfolding packed_val
+-  or_law = rw (zipLanes-por 32 refl (ofNat 128 a), toNat-or, toNat-ofNat_of_lt 128 a p,
++  or_law = rw (zipLanes-por 64 refl (ofNat 128 a), toNat-or, toNat-ofNat_of_lt 128 a p,
+       toNat-ofNat_of_lt 128 b q)
+@@ -278,3 +278,3 @@
+   unfolding packed_val
+-  xor_law = rw (zipLanes-pxor 32 refl (ofNat 128 a), toNat-xor, toNat-ofNat_of_lt 128 a p,
++  xor_law = rw (zipLanes-pxor 64 refl (ofNat 128 a), toNat-xor, toNat-ofNat_of_lt 128 a p,
+       toNat-ofNat_of_lt 128 b q)
+--- a/rattle/compiler/backend/x86/theory/performs/lemmas/Vectors/Lanes.antt
++++ b/rattle/compiler/backend/x86/theory/performs/lemmas/Vectors/Lanes.antt
+@@ -238,6 +238,6 @@
+ unfolding packed_val runs Packed.LogicOp-packedOp
+-packed_at PackedOp.Andps f d x p h n = fixed h S.pand Z.b32
+-packed_at PackedOp.Andnps f d x p h n = fixed h S.pandn Z.b32
+-packed_at PackedOp.Orps f d x p h n = fixed h S.por Z.b32
+-packed_at PackedOp.Xorps f d x p h n = fixed h S.pxor Z.b32
++packed_at PackedOp.Andps f d x p h n = fixed h S.pand Z.b64
++packed_at PackedOp.Andnps f d x p h n = fixed h S.pandn Z.b64
++packed_at PackedOp.Orps f d x p h n = fixed h S.por Z.b64
++packed_at PackedOp.Xorps f d x p h n = fixed h S.pxor Z.b64
+ packed_at PackedOp.Pmulhuw f d x p h n = fixed h (S.pmulh S.unsigned) Z.b16
+--- a/rattle/compiler/backend/refinement/assembly/specs/Direct.antt
++++ b/rattle/compiler/backend/refinement/assembly/specs/Direct.antt
+@@ -15,3 +15,3 @@
+ from RattleAssembly.Scalar use Count, of_ones
+-from RattleAssembly.State use Register, Size, size16, size8
++from RattleAssembly.State use Register, Size, size16, size64, size8
+ use RattleAssembly.Vector as V
+@@ -197,4 +197,4 @@
+ 
+-  abbrev pub logic : S.LogicOp → Instr
+-  logic o = Instr.simdInt (S.SimdInt.floatLogic o S.SsePrecision.single (two to a (source b)))
++  abbrev pub logic : S.PackedOp → Instr
++  logic o = Instr.simdInt (S.SimdInt.binary o (of_size size64) (O.OrMmx.vec (two to a (source b))))
+ 
+@@ -214,6 +214,6 @@
+   on_integers V.is_greater = Instr.move Move.ud2
+-  on_integers V.both_bits = logic S.LogicOp.and
+-  on_integers V.only_second_bits = logic S.LogicOp.andn
+-  on_integers V.any_bits = logic S.LogicOp.or
+-  on_integers V.differing_bits = logic S.LogicOp.xor
++  on_integers V.both_bits = logic S.PackedOp.pand
++  on_integers V.only_second_bits = logic S.PackedOp.pandn
++  on_integers V.any_bits = logic S.PackedOp.por
++  on_integers V.differing_bits = logic S.PackedOp.pxor
+   on_integers (V.shifted_by o) = binary (S.PackedOp.shiftv (lane_shift (to_shift o)))
+--- a/rattle/compiler/backend/refinement/assembly/lemmas/Direct/Integers.antt
++++ b/rattle/compiler/backend/refinement/assembly/lemmas/Direct/Integers.antt
+@@ -215,9 +215,9 @@
+ integers V.both_bits size to a b =
+-    by_blocks V.both_bits size to a b Z.b32 _ _ id refl refl (same_pairs Z.b32 _)
++    by_blocks V.both_bits size to a b Z.b64 _ _ id refl refl (same_pairs Z.b64 _)
+ integers V.only_second_bits size to a b =
+-    by_blocks V.only_second_bits size to a b Z.b32 _ _ id refl refl (same_pairs Z.b32 _)
+-integers V.any_bits size to a b =
+-    by_blocks V.any_bits size to a b Z.b32 _ _ id refl refl (same_pairs Z.b32 _)
++    by_blocks V.only_second_bits size to a b Z.b64 _ _ id refl refl (same_pairs Z.b64 _)
++integers V.any_bits size to a b =
++    by_blocks V.any_bits size to a b Z.b64 _ _ id refl refl (same_pairs Z.b64 _)
+ integers V.differing_bits size to a b =
+-    by_blocks V.differing_bits size to a b Z.b32 _ _ id refl refl (same_pairs Z.b32 _)
++    by_blocks V.differing_bits size to a b Z.b64 _ _ id refl refl (same_pairs Z.b64 _)
+ integers V.product_of_halves size64 to a b =
