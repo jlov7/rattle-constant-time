@@ -71,3 +71,12 @@ for (const [what, code, answer, jump = 0x74] of [
   }
 }
 console.log('Numbers, flags and places on the stack are known where the checker knows them.');
+
+// mov eax, edi; xor edx, edx; div rsi: how long a division takes depends on both numbers, so neither may be secret.
+const divides = [0x8b, 0xc7, 0x33, 0xd2, 0x48, 0xf7, 0xf6, 0xc3];
+const { why: undivided, registers } = run(divides);
+assert.equal(undivided, undefined);
+assert(registers.has(7) && registers.has(6));
+const entry = { name: 'small', address: 0, size: divides.length, bytes: Uint8Array.from(divides) };
+assert.deepEqual([...search([entry], entry).parts[0].registers].sort(), [6, 7]);
+console.log('What a division works on has to be the same in both calls.');

@@ -560,6 +560,7 @@ export function analyse(
         const [use, then] = flags(x),
           flagged = use === 'free' || s.fl,
           all = values.every(Boolean);
+        if (!steady(x, exactly) && !(all && flagged)) leak('time', ['reads']);
         if (exactly && stuck(x, values, s.xf)) return fail('it works out a number in a way that a certificate has no words for');
         const known = flagged && (all || zeroes(x)),
           ran = known ? ((exactly ? exact(x, values, s.xf, tilt) : null) ?? counted(x, values, s.xf, exactly)) : {};
