@@ -1,3 +1,4 @@
+pub mod Across
 pub mod Addresses
 pub mod Alongside
 pub mod Append
@@ -15,6 +16,16 @@ pub mod Calls
 pub mod Checker
 pub mod Counted
 pub mod Discharge
+pub mod Ed448Key24
+pub mod Ed448Key40
+pub mod Ed448Key56
+pub mod Ed448Key8
+pub mod Ed448KeyExample
+pub mod Ed448Sign24
+pub mod Ed448Sign40
+pub mod Ed448Sign56
+pub mod Ed448Sign8
+pub mod Ed448SignExample
 pub mod Exact
 pub mod Example
 pub mod ExampleCode
@@ -41,6 +52,8 @@ pub mod Reading
 pub mod Ready
 pub mod Relation
 pub mod Remaining
+pub mod Restart
+pub mod Resting
 pub mod Returned
 pub mod Seen
 pub mod Settled

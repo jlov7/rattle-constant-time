@@ -1,23 +1,26 @@
 -- Two runs that agree on all that is known at a point in the code.
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use suc, ℕ, zero, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use
-    Known, Layout, Slot, Value, code, frame, home, is_public, locate, moved, beyond, kept, number, numbered, public, public_if, saved, secret, value_of
+    Known, Layout, Slot, Value, as_number, bytes_of, code, frame, further, home, indexed, is_public, locate, moved, beyond, kept, number, numbered, part_of, public, public_if, saved, scaled, secret, value_of
+from Rattle.machine.specs.Sizes use factor
 from Rattle.x64.specs.Flags use Flags, without
 from Rattle.x64.specs.State use Core, address
 from Rattle.x64.types use Mem-Type as Mem
 from RattleIntegers.Integer use ℤ, negsuc, pos
 from RattleLanguage.Options use only_if
 from RattleLemmas.Memory use Permission, load_bytes
+from RattleLemmas.Proofs.Memory use load_bytes_alike
 from RattleLemmas.Words use displace
 from X86.State.Control use Flag
 from native.Bool use leb, ltb
 from native.List use get_or
+from native.Nat use div-div-eq-div-mul, pow-succ'
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## Tests
 
@@ -37,6 +40,47 @@ by_test _ false _ _ _ fails = fails refl
 pub found_value : {A : Type 0} (test : Bool) (a b : A) → only_if test a ≡ some b → a ≡ b
 found_value true a b found = grind_qf
 found_value false a b never = grind_qf
+
+-- ## Parts of a number
+
+pub load-bytes_of : (m : ℕ → ℕ) (x from size at : ℕ)
+    → ((offset : ℕ) → offset < size → m (at + offset) ≡ x / 256 ^ (from + offset) % 256)
+    → load_bytes m size at ≡ bytes_of x from size
+unfolding load_bytes
+load-bytes_of _ _ _ zero _ _ = refl
+load-bytes_of m x from (suc size) at digit =
+    let first : m at ≡ x / 256 ^ from % 256 =
+      let a : at + 0 ≡ at = omega in
+      let b : from + 0 ≡ from = omega in
+      ap m (sym a) ∙ digit 0 omega ∙ ap (λ i. x / 256 ^ i % 256) b in
+    let rest : load_bytes m size (suc at) ≡ bytes_of x (suc from) size =
+      load-bytes_of m x (suc from) size (suc at) λ offset below.
+        let a : suc at + offset ≡ at + suc offset = omega in
+        let b : from + suc offset ≡ suc from + offset = omega in
+        ap m a ∙ digit (suc offset) omega ∙ ap (λ i. x / 256 ^ i % 256) b in
+    rw (first, rest) refl
+
+pub bytes_of-digit : (x from size offset : ℕ)
+    → offset < size
+    → bytes_of x from size / 256 ^ offset % 256 ≡ x / 256 ^ (from + offset) % 256
+bytes_of-digit _ _ zero _ never = absurd omega
+bytes_of-digit x from (suc size) zero _ =
+    let b : from + 0 ≡ from = omega in
+    lowest (x / 256 ^ from) (bytes_of x (suc from) size) ∙ ap (λ i. x / 256 ^ i % 256) (sym b)
+  where
+    lowest : (q t : ℕ) → (q % 256 + 256 * t) / 1 % 256 ≡ q % 256
+    lowest _ _ = omega
+bytes_of-digit x from (suc size) (suc offset) below =
+    let whole : ℕ = bytes_of x from (suc size) in
+    let up : 256 ^ suc offset ≡ 256 * 256 ^ offset = pow-succ' 256 offset in
+    let higher : whole / 256 ≡ bytes_of x (suc from) size = over (x / 256 ^ from) (bytes_of x (suc from) size) in
+    let b : suc from + offset ≡ from + suc offset = omega in
+    ap (λ i. whole / i % 256) up ∙ ap (λ i. i % 256) (sym (div-div-eq-div-mul whole 256 (256 ^ offset)))
+    ∙ ap (λ i. i / 256 ^ offset % 256) higher ∙ bytes_of-digit x (suc from) size offset omega
+    ∙ ap (λ i. x / 256 ^ i % 256) b
+  where
+    over : (q t : ℕ) → (q % 256 + 256 * t) / 256 ≡ t
+    over _ _ = omega
 
 -- ## The relation
 
@@ -69,6 +113,9 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
     pub bytes : is_public s.value ≡ true → (offset : ℕ) → offset < s.size → m (low + s.at + offset) ≡ n (low + s.at + offset)
     pub inside : s.at + s.size ≤ layout.span
     pub value : Agrees s.value (load_bytes m s.size (low + s.at)) (load_bytes n s.size (low + s.at))
+    -- The model's memory may hold more than a byte in a place, so this doesn't follow from the value.
+    pub digits : (x : ℕ) → s.value ≡ number x → (offset : ℕ) → offset < s.size
+        → (m (low + s.at + offset) ≡ x / 256 ^ offset % 256) × (n (low + s.at + offset) ≡ x / 256 ^ offset % 256)
 
   abbrev pub SlotsAgree : (m n : ℕ → ℕ) → List Slot → Type 0
   SlotsAgree _ _ [] = Unit {0}
@@ -108,6 +155,40 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
   public_agrees true _ _ same = same refl
   public_agrees false _ _ _ = tt
 
+  -- ## Parts of a slot
+
+  pub part-agrees : (m n : ℕ → ℕ) (s : Slot) (from size : ℕ)
+      → SlotAgrees m n s
+      → is_public s.value ≡ true
+      → from + size ≤ s.size
+      → Agrees (part_of s.value from size) (load_bytes m size (low + s.at + from)) (load_bytes n size (low + s.at + from))
+  part-agrees m n s from size first known fits = by_value s.value refl
+    where
+      same : load_bytes m size (low + s.at + from) ≡ load_bytes n size (low + s.at + from)
+      same = load_bytes_alike m n size _ _ λ offset below.
+        let place : low + s.at + from + offset ≡ low + s.at + (from + offset) = omega in
+        rw place (first.bytes known (from + offset) omega)
+      by_value : (v : Value) → s.value ≡ v
+          → Agrees (part_of v from size) (load_bytes m size (low + s.at + from)) (load_bytes n size (low + s.at + from))
+      by_value (number x) is =
+          let one : load_bytes m size (low + s.at + from) ≡ bytes_of x from size =
+            load-bytes_of m x from size _ λ offset below.
+              let place : low + s.at + from + offset ≡ low + s.at + (from + offset) = omega in
+              rw place (first.digits x is (from + offset) omega).0 in
+          let other : load_bytes n size (low + s.at + from) ≡ bytes_of x from size =
+            load-bytes_of n x from size _ λ offset below.
+              let place : low + s.at + from + offset ≡ low + s.at + (from + offset) = omega in
+              rw place (first.digits x is (from + offset) omega).1 in
+          rw (one, other) (numbered_agrees (bytes_of x from size))
+      by_value public _ = same
+      by_value (frame _) _ = same
+      by_value (code _) _ = same
+      by_value home _ = same
+      by_value (kept _) _ = same
+      by_value (beyond _ _) _ = same
+      by_value secret is = let never : false ≡ true = ap is_public (sym is) ∙ known in grind_qf
+      by_value (saved _) is = let never : false ≡ true = ap is_public (sym is) ∙ known in grind_qf
+
   mod _ (room : low + layout.span < 2 ^ 64) where
     pub moved-agrees : (v : Value) (a b : ℕ) (z : ℤ)
         → Agrees v a b
@@ -122,7 +203,9 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
     moved-agrees (beyond _ k) a b (pos n) (same, p) = (ap (λ x. displace x (pos n)) same, rw p omega)
     moved-agrees (beyond _ _) a b (negsuc n) (same, _) = ap (λ x. displace x (negsuc n)) same
     moved-agrees (code k) a b z agree = ap (λ x. displace x z) (same_of (code k) a b refl agree)
-    moved-agrees (number n) a b z agree = ap (λ x. displace x z) (same_of (number n) a b refl agree)
+    moved-agrees (number n) a b z (p, q, _) =
+        subst (λ x. Agrees (numbered (displace n z)) (displace x z) (displace b z)) (sym p)
+          (subst (λ y. Agrees (numbered (displace n z)) (displace n z) (displace y z)) (sym q) (numbered_agrees (displace n z)))
     moved-agrees (frame k) a b (pos n) (p, q, _) =
         by_test (λ v. Agrees v (displace a (pos n)) (displace b (pos n))) (leb (k + n) layout.span) _ _
           (λ fits.
@@ -136,6 +219,68 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
             (rw p omega, rw q omega, omega))
           λ _. rw (p, q)
 
+    number-is : (v : Value) (n a b : ℕ) → as_number layout v ≡ some n → Agrees v a b → (a ≡ n) × (b ≡ n)
+    number-is (number m) n a b is (p, q, _) =
+        let e : m ≡ n = some-injective _ _ is in
+        (p ∙ e, q ∙ e)
+    number-is (frame _) _ _ _ never _ = grind_qf
+    number-is public _ _ _ never _ = grind_qf
+    number-is secret _ _ _ never _ = grind_qf
+    number-is home _ _ _ never _ = grind_qf
+    number-is (code _) _ _ _ never _ = grind_qf
+    number-is (saved _) _ _ _ never _ = grind_qf
+    number-is (kept _) _ _ _ never _ = grind_qf
+    number-is (beyond _ _) _ _ _ never _ = grind_qf
+
+    further-agrees : (v : Value) (more a b : ℕ) (z : ℤ)
+        → Agrees v a b
+        → Agrees (further layout v more z) (displace (a + more) z) (displace (b + more) z)
+    further-agrees (frame k) more a b z (p, q, _) =
+        by_test (λ v. Agrees v (displace (a + more) z) (displace (b + more) z)) (leb (k + more) layout.span) _ _
+          (λ fits.
+            let fits : k + more ≤ layout.span = grind_qf in
+            moved-agrees (frame (k + more)) (a + more) (b + more) z (rw p omega, rw q omega, fits))
+          λ _. rw (p, q)
+    further-agrees (number n) more a b z (p, q, _) =
+        subst (λ x. Agrees (numbered (displace (n + more) z)) (displace (x + more) z) (displace (b + more) z)) (sym p)
+          (subst (λ y. Agrees (numbered (displace (n + more) z)) (displace (n + more) z) (displace (y + more) z)) (sym q)
+            (numbered_agrees (displace (n + more) z)))
+    further-agrees secret _ _ _ _ _ = tt
+    further-agrees (saved _) _ _ _ _ _ = tt
+    further-agrees public more a b z same = ap (λ x. displace (x + more) z) same
+    further-agrees home more a b z (same, _, _) = ap (λ x. displace (x + more) z) same
+    further-agrees (code k) more a b z agree = ap (λ x. displace (x + more) z) (same_of (code k) a b refl agree)
+    further-agrees (kept _) more a b z (same, _) = ap (λ x. displace (x + more) z) same
+    further-agrees (beyond _ _) more a b z (same, _) = ap (λ x. displace (x + more) z) same
+
+    indexed-agrees : (v w : Value) (f a b x y : ℕ) (z : ℤ)
+        → Agrees v a b
+        → Agrees w x y
+        → (known : Option ℕ)
+        → as_number layout w ≡ known
+        → Agrees (indexed layout known v w f z) (displace (a + x * f) z) (displace (b + y * f) z)
+    indexed-agrees v w f a b x y z one other (some n) is =
+        let (p, q) = number-is w n x y is other in
+        subst (λ m. Agrees (further layout v (n * f) z) (displace (a + m * f) z) (displace (b + y * f) z)) (sym p)
+          (subst (λ m. Agrees (further layout v (n * f) z) (displace (a + n * f) z) (displace (b + m * f) z)) (sym q)
+            (further-agrees v (n * f) a b z one))
+    indexed-agrees v w f a b x y z one other none _ =
+        public_agrees _ _ _ λ known.
+          let (left, right) = both (is_public v) _ known in
+          rw (same_of v a b left one, same_of w x y right other)
+
+    scaled-agrees : (w : Value) (f x y : ℕ) (z : ℤ)
+        → Agrees w x y
+        → (known : Option ℕ)
+        → as_number layout w ≡ known
+        → Agrees (scaled layout known w f z) (displace (x * f) z) (displace (y * f) z)
+    scaled-agrees w f x y z other (some n) is =
+        let (p, q) = number-is w n x y is other in
+        subst (λ m. Agrees (numbered (displace (n * f) z)) (displace (m * f) z) (displace (y * f) z)) (sym p)
+          (subst (λ m. Agrees (numbered (displace (n * f) z)) (displace (n * f) z) (displace (m * f) z)) (sym q)
+            (numbered_agrees (displace (n * f) z)))
+    scaled-agrees w f x y z other none _ = public_agrees _ _ _ λ known. rw (same_of w x y known other)
+
     mod _ (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
         (alike : Alike Shared permissions k c d) where
       pub same_register : (r : ℕ)
@@ -147,11 +292,9 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
           (m : Mem) → Agrees (locate layout k m) (address c.gpr m) (address d.gpr m)
       locate-agrees (Mem.Base b z) = moved-agrees (value_of layout k b.n) _ _ z (alike.values b.n)
       locate-agrees (Mem.Indexed b i scale z) =
-          public_agrees _ _ _ λ known.
-            let (left, right) = both (is_public (value_of layout k b.n)) _ known in
-            rw (same_register b.n left, same_register i.n right)
+          indexed-agrees (value_of layout k b.n) (value_of layout k i.n) (factor scale) _ _ _ _ z (alike.values b.n) (alike.values i.n) _ refl
       locate-agrees (Mem.Scaled i scale z) =
-          public_agrees _ _ _ λ known. rw (same_register i.n known)
+          scaled-agrees (value_of layout k i.n) (factor scale) _ _ z (alike.values i.n) _ refl
 
       pub same_address : (m : Mem)
           → is_public (locate layout k m) ≡ true

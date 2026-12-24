@@ -1,0 +1,159 @@
+-- Where a length begins to be followed: at any point of a run where something still holds it.
+--
+-- Remaining follows how much is left of one length from where the function is called. A function that takes in several messages, one
+-- after another, has several lengths. Each is followed from where a register, or what was saved on the stack, holds all of it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bounds use Bound, Bounded, Facts, Holds, anything, bound, exactly, parameter, past, short, under, untested
+from Timing.Given use facts-give, gives, gives_spills, spills-give
+from Timing.Known use Known, Layout, Value, beyond, code, frame, home, kept, number, public, saved, secret, value_of
+from Timing.Ranged use Standing, gone, rest_is
+from Timing.Relation use both
+from Timing.Remaining use AtMost, Next, Rest, SaidNought, at_leasts, numbers, numbers-small, sevens-first
+from Timing.Spilled use Spill, Spilled
+from Rattle.x64.specs.State use Core
+from RattleLanguage.Options use is_some
+from RattleLemmas.Memory use load_bytes
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The check
+
+-- Whether what is known says that it is that length: what a register held when the function was called, or, from 32 on, the number
+-- that is so much less.
+abbrev pub is_length : ℕ → Bound → Bool
+is_length l (parameter e) = eqb e l
+is_length l (exactly n) = eqb l (n + 32) && ltb n (2 ^ 64)
+is_length _ _ = false
+
+abbrev pub is_number : ℕ → Value → Bool
+is_number l (number n) = eqb l (n + 32) && ltb n (2 ^ 64)
+is_number l (kept e) = eqb e l && ltb e 16
+is_number _ _ = false
+
+mod _ (layout : Layout) (l : ℕ) where
+  -- By the numbers in Remaining, 5 is all of the length.
+  abbrev pub starts : Known → Facts → (r left : ℕ) → List Bound
+  starts _ _ _ zero = []
+  starts known f r (suc left) =
+      cond (is_length l (bound f r) || is_number l (value_of layout known r)) (parameter 5) anything ∷ starts known f (suc r) left
+
+  abbrev pub saved_starts : List Spill → List Spill
+  saved_starts [] = []
+  saved_starts (s ∷ rest) = cond (is_length l s.what) (record { place = s.place; what = parameter 5 } ∷ saved_starts rest) (saved_starts rest)
+
+  abbrev pub restarts : Known → Facts → List Spill → Standing → Bool
+  restarts _ _ _ gone = false
+  restarts known f stack (rest_is want) =
+      gives (record { regs = starts known f 0 16; least = at_leasts; test = untested }) want.facts
+      && (gives_spills layout.span at_leasts (saved_starts stack) want.spills && (not (is_some want.few) && not (is_some want.nought)))
+
+-- ## What it says
+
+never : false ≡ true → ⊥
+never is = grind_qf
+
+is-none : {A : Type 0} (o : Option A) → not (is_some o) ≡ true → o ≡ none
+is-none none _ = refl
+is-none (some _) is = absurd (never is)
+
+either : {A : Type 0} (one other : Bool) → (one || other) ≡ true → (one ≡ true → A) → (other ≡ true → A) → A
+either true _ _ on _ = on refl
+either false _ is _ on = on is
+
+mod _ (first : ℕ → ℕ) (small : (r : ℕ) → first r < 2 ^ 64) (constants : (n : ℕ) → n < 2 ^ 64 → first (n + 32) ≡ n) (layout : Layout) (low l : ℕ)
+    (known : Known) (f : Facts) (stack : List Spill) (c : Core) where
+  length-is : (b : Bound) (a : ℕ) → is_length l b ≡ true → Bounded first b a → a ≡ first l
+  length-is (parameter e) a is so = let e : e ≡ l = grind_qf in so ∙ ap first e
+  length-is (exactly n) a is so =
+      let (same, fits) = both (eqb l (n + 32)) _ is in
+      let same : l ≡ n + 32 = grind_qf in
+      let fits : n < 2 ^ 64 = grind_qf in
+      so.0 ∙ sym (constants n fits) ∙ ap first (sym same)
+  length-is anything _ is _ = absurd (never is)
+  length-is (past _ _) _ is _ = absurd (never is)
+  length-is (short _ _) _ is _ = absurd (never is)
+  length-is (under _ _) _ is _ = absurd (never is)
+
+  number-is : (v : Value) (a : ℕ) → is_number l v ≡ true → ((n : ℕ) → v ≡ number n → a ≡ n) → ((e : ℕ) → e < 16 → v ≡ kept e → a ≡ first e) → a ≡ first l
+  number-is (number n) a is so _ =
+      let (same, fits) = both (eqb l (n + 32)) _ is in
+      let same : l ≡ n + 32 = grind_qf in
+      let fits : n < 2 ^ 64 = grind_qf in
+      so n refl ∙ sym (constants n fits) ∙ ap first (sym same)
+  number-is secret _ is _ _ = absurd (never is)
+  number-is public _ is _ _ = absurd (never is)
+  number-is (saved _) _ is _ _ = absurd (never is)
+  number-is (kept e) a is _ so =
+      let (same, fits) = both (eqb e l) _ is in
+      let same : e ≡ l = grind_qf in
+      let fits : e < 16 = grind_qf in
+      so e fits refl ∙ ap first same
+  number-is (beyond _ _) _ is _ _ = absurd (never is)
+  number-is (frame _) _ is _ _ = absurd (never is)
+  number-is (code _) _ is _ _ = absurd (never is)
+  number-is home _ is _ _ = absurd (never is)
+
+  nothing : 0 < 2 ^ 64
+  nothing = omega
+
+  abbrev its : ℕ → ℕ
+  its = numbers (first l) 0
+
+  mod _ (is_known : Holds first f c) (at_number : (r n : ℕ) → value_of layout known r ≡ number n → c.gpr r ≡ n)
+      (at_kept : (r e : ℕ) → e < 16 → value_of layout known r ≡ kept e → c.gpr r ≡ first e) where
+    starts-hold : (r left q : ℕ) → Bounded its (get_or (starts layout l known f r left) q anything) (c.gpr (r + q))
+    starts-hold _ zero _ = tt
+    starts-hold r (suc left) zero =
+        let e : r ≡ r + 0 = omega in
+        subst (λ n. Bounded its (cond (is_length l (bound f r) || is_number l (value_of layout known r)) (parameter 5) anything) (c.gpr n)) e
+          (by_test (is_length l (bound f r) || is_number l (value_of layout known r)) refl)
+      where
+        by_test : (test : Bool) → (is_length l (bound f r) || is_number l (value_of layout known r)) ≡ test
+            → Bounded its (cond test (parameter 5) anything) (c.gpr r)
+        by_test false _ = tt
+        by_test true is =
+            either (is_length l (bound f r)) _ is (λ is. length-is (bound f r) (c.gpr r) is (is_known.regs r))
+              λ is. number-is (value_of layout known r) (c.gpr r) is (at_number r) (at_kept r)
+    starts-hold r (suc left) (suc q) =
+        let e : suc r + q ≡ r + suc q = omega in
+        subst (λ n. Bounded its (get_or (starts layout l known f (suc r) left) q anything) (c.gpr n)) e (starts-hold (suc r) left q)
+
+    saved-hold : (held : List Spill) → Spilled first small layout low c.mem held
+        → Spilled its (numbers-small (first l) (small l) 0 nothing) layout low c.mem (saved_starts layout l held)
+    saved-hold [] _ = tt
+    saved-hold (s ∷ rest) ((fits, this), more) = by_test (is_length l s.what) refl (saved-hold rest more)
+      where
+        by_test : (test : Bool) → is_length l s.what ≡ test
+            → Spilled its (numbers-small (first l) (small l) 0 nothing) layout low c.mem (saved_starts layout l rest)
+            → Spilled its (numbers-small (first l) (small l) 0 nothing) layout low c.mem
+              (cond test (record { place = s.place; what = parameter 5 } ∷ saved_starts layout l rest) (saved_starts layout l rest))
+        by_test false _ others = others
+        by_test true is others = ((fits, length-is s.what _ is this), others)
+
+    pub begins-again : (want : Rest) → Spilled first small layout low c.mem stack → restarts layout l known f stack (rest_is want) ≡ true
+        → Next (first l) (small l) layout low want c
+    begins-again want in_memory is =
+        let (regs, is) = both (gives (record { regs = starts layout l known f 0 16; least = at_leasts; test = untested }) want.facts) _ is in
+        let (held, is) = both (gives_spills layout.span at_leasts (saved_starts layout l stack) want.spills) _ is in
+        let (few, nought) = both (not (is_some want.few)) _ is in
+        record {
+          taken = 0;
+          kept = record {
+            fits = nothing;
+            facts = facts-give its (record { regs = starts layout l known f 0 16; least = at_leasts; test = untested }) want.facts c regs
+              (record { regs = λ r. subst (λ n. Bounded its (get_or (starts layout l known f 0 16) r anything) (c.gpr n)) (from-zero r) (starts-hold 0 16 r); least = sevens-first (first l) (small l); test = tt });
+            spills = spills-give its (numbers-small (first l) (small l) 0 nothing) layout low c.mem at_leasts (saved_starts layout l stack) want.spills
+              (sevens-first (first l) (small l)) held (saved-hold stack in_memory);
+            few = subst (λ o. AtMost (first l) (small l) 0 nothing o) (sym (is-none want.few few)) tt;
+            nought = subst (λ o. SaidNought (first l) (small l) 0 nothing o c) (sym (is-none want.nought nought)) tt;
+            begun = λ _. refl;
+          };
+        }
+      where
+        from-zero : (n : ℕ) → 0 + n ≡ n
+        from-zero _ = omega

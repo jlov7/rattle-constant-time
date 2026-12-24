@@ -2,10 +2,10 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use
-    Known, Layout, Marks, Slot, Value, all_public, code, frame, freed, home, in_slots, is_public, loaded, locate,
+    Known, Layout, Marks, Slot, Value, all_public, code, frame, freed, home, in_slots, is_public, loaded, locate, part_of,
     may_read, beyond, kept, number, public, saved, secret, source
 from Timing.Relation use
-    Agrees, Alike, Entered, SlotsAgree, both, by_test, found_value, locate-agrees, numbered_agrees, public_agrees,
+    Agrees, Alike, Entered, SlotsAgree, both, by_test, found_value, locate-agrees, numbered_agrees, part-agrees, public_agrees,
     same_address, same_of
 from Timing.Statement use ReadAsMarked, ReadsAsMarked
 from Timing.Watched use reading, reads
@@ -21,7 +21,7 @@ from native.List use get_or
 from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌
 from std.Option use some, some-injective
-from std.Path use ap, ap₂, refl, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, ◌∙◌, ◌≡◌
 
 mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
   -- ## Loads
@@ -39,15 +39,15 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
           let f : s.size ≡ size = grind_qf in
           rw (← e, ← f) first.value)
         λ _.
-          by_test Goal (is_public s.value && (leb s.at at && leb (at + size) (s.at + s.size))) public _
+          by_test Goal (is_public s.value && (leb s.at at && leb (at + size) (s.at + s.size))) (part_of s.value (at - s.at) size) _
             (λ is_part.
               let (known, is_part) = both (is_public s.value) _ is_part in
               let (left, right) = both (leb s.at at) _ is_part in
               let e : s.at ≤ at = grind_qf in
               let f : at + size ≤ s.at + s.size = grind_qf in
-              load_bytes_alike m n size _ _ λ offset below.
-                let place : low + at + offset ≡ low + s.at + (at - s.at + offset) = omega in
-                rw place (first.bytes known (at - s.at + offset) omega))
+              let place : low + s.at + (at - s.at) ≡ low + at = omega in
+              subst (λ a. Agrees base low outer layout (part_of s.value (at - s.at) size) (load_bytes m size a) (load_bytes n size a)) place
+                (part-agrees base low outer layout m n s (at - s.at) size first known omega))
             λ _. in_slots-agrees m n rest at size others
     where
       Goal : Value → Type 0

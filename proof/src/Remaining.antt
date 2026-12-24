@@ -769,7 +769,7 @@ mod _ (len : ℕ) (len_fits : len < 2 ^ 64) where
             by_or true _ _ one _ = one refl
             by_or false _ is _ two = two is
 
-  sevens-first : (e : ℕ) → get_or at_leasts e 0 ≤ numbers len 0 e
+  pub sevens-first : (e : ℕ) → get_or at_leasts e 0 ≤ numbers len 0 e
   sevens-first zero = omega
   sevens-first (suc zero) = omega
   sevens-first (suc (suc zero)) = omega

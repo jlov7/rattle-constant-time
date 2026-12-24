@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, and SHA3-256 of a whole message.**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, and SHA3-256 of a whole message.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -37,6 +37,18 @@ For each of the two, AnTT, Rattle's proof checker, accepts this theorem:
 > Call the function twice, from the same place and with the same pointers (where the keys and the result are in memory), but with **different secret keys**. For `ecdh`, the other side's public key may differ too. An observer who sees the address of every instruction, the address and size of every memory access, and the operands (the values worked on) of every instruction whose speed may depend on them, **sees exactly the same both times.**
 
 Two conditions matter to a caller. The 32 bytes of the result must not land on the function's own working memory (its part of the stack), and the program must be loaded where ordinary programs are (below address 2^47). The rest are in [docs/PROOF.md](docs/PROOF.md#what-it-assumes).
+
+### Ed448 signatures
+
+Ed448 is a way to sign a message, so that anyone can check who it came from and that nobody changed it. The signer has a secret key. From it comes a public key, for others to check with. If signing leaks the secret key, someone else can sign in that person's name.
+
+The code is from Mike Kelly's [rattle-ed448](https://github.com/mikekelly/rattle-ed448). Its own proofs say that it computes what its specification of the standard (RFC 8032) says, and its README says of constant time: "Not claimed". The functions are `public_key` and `sign`. With all that they call, that is 22 functions, 30,572 bytes of compiled code. `sign` also takes a context, a label that says what the signature is for. It is often empty.
+
+> Call `sign` twice, from the same place, with the same pointers and the same lengths of the message and the context, but with **different secret keys and different messages**. The contexts may differ too. The observer **sees exactly the same both times**, for a message of any length.
+
+For `public_key` the same holds of two different secret keys. For `sign`, what the observer sees may depend on the two lengths. For both, it may depend on where things are in memory. The conditions are like those for X25519: the result, 57 bytes of public key or 114 of signature, must not land on the function's own part of the stack, and the program must be loaded where ordinary programs are. There is one more: the caller has to keep to the usual rule for where the stack starts (8 more than a multiple of 16), with enough room below. One function inside rounds its place on the stack, so there are four cases. Each has its own certificate, the list that the proof checker goes over, and one of the four always fits.
+
+Signing mixes hashing, which is proved as for SHA3-256 below, with arithmetic like that of X25519. The [proof guide](docs/PROOF.md#ed448) says how the two are joined.
 
 ### SHA3-256 of a whole message
 
@@ -95,12 +107,15 @@ You need Python 3.10 or later, and:
 - on Ubuntu 24.04, `sudo apt install git build-essential gawk rustup`
 - on macOS, [rustup](https://rustup.rs) and `brew install bash coreutils findutils gnu-sed grep gawk`
 
-Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk, and took 3 minutes here on 16 cores.
+Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Setup took 3 minutes here on 16 cores, and verifying 4. With fewer cores, verifying takes longer, as fewer checks run side by side.
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
-scripts/verify.py    # runs the checks shown below, in about ten minutes
+scripts/verify.py    # runs the checks shown below
 ```
+
+<details>
+<summary>What it prints when all is well</summary>
 
 ```
 ok      the certificates have the bytes of the compiled programs
@@ -136,6 +151,18 @@ ok      proved: SHA3-256 of a whole message is constant-time
 ok              with no axioms, no gaps and nothing assumed
 ok      proved: any two messages of one length meet its conditions, and runs of it that return
 ok              with no axioms, no gaps and nothing assumed
+ok      proved: making an Ed448 public key is constant-time, for each way that the stack can lie
+ok              Ed448KeyExample: with no axioms, no gaps and nothing assumed
+ok              Ed448Key8: with no axioms, no gaps and nothing assumed
+ok              Ed448Key24: with no axioms, no gaps and nothing assumed
+ok              Ed448Key40: with no axioms, no gaps and nothing assumed
+ok              Ed448Key56: with no axioms, no gaps and nothing assumed
+ok      proved: signing with Ed448 is constant-time, for each way that the stack can lie
+ok              Ed448SignExample: with no axioms, no gaps and nothing assumed
+ok              Ed448Sign8: with no axioms, no gaps and nothing assumed
+ok              Ed448Sign24: with no axioms, no gaps and nothing assumed
+ok              Ed448Sign40: with no axioms, no gaps and nothing assumed
+ok              Ed448Sign56: with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
 ok      key agreement: refused if it writes 31 bytes, not 32
@@ -172,8 +199,19 @@ ok      SHA3-256: refused if the code has another first byte
 ok      SHA3-256: refused if it writes 31 bytes, not 32
 ok      SHA3-256: refused if it makes a state with blocks of 144 bytes, not 136
 ok      SHA3-256: refused if the length may differ too
-All as claimed, in 752 seconds.
+ok      Ed448 public key: a copy of the certificate is accepted
+ok      Ed448 public key: refused if the code has another first byte
+ok      Ed448 public key: refused if it writes 56 bytes, not 57
+ok      Ed448 public key: refused if the secret key's address may differ too
+ok      Ed448 signature: a copy of the certificate is accepted
+ok      Ed448 signature: refused if the code has another first byte
+ok      Ed448 signature: refused if the signature has 113 bytes, not 114
+ok      Ed448 signature: refused if the hash's state is 8 bytes further up
+ok      Ed448 signature: refused if the message's length may differ too
+All as claimed, in 251 seconds.
 ```
+
+</details>
 
 "Nothing assumed" means that no step of the proof was skipped. The theorem still has its conditions. The last lines are there to show that the checker can say no: each "refused" is a certificate with one thing made false.
 
@@ -186,16 +224,16 @@ node search/find.mjs program my::function my.antt    # looks for a certificate
 scripts/verify.py program my.antt                    # checks it, and says what it claims
 ```
 
-It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. The certificates for SHA-3 came from a newer version that isn't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, and for `sha3_256` where on the stack the state is. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
+It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. The certificates for SHA-3 and Ed448 came from a newer version that isn't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, and for `sha3_256` and `sign` where on the stack the state is. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these eight functions are covered.** Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes, SHAKE, and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+- **Only these ten functions are covered.** Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes, SHAKE (other than where Ed448 uses it), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
-- **It is about these bytes.** They come from my own builds of the two libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
+- **It is about these bytes.** They come from my own builds of the three libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
 
 ## How it works
@@ -205,7 +243,7 @@ It doesn't know which values are secret. It works out which parameters have to b
   <img src="docs/images/how-it-works.svg" alt="The X25519 source is compiled. A certificate says, for each instruction, what must be the same whatever the key is. A script compares the bytes in the certificate with the compiled code, and the proof checker AnTT goes over every step. Together they give the claim." width="100%">
 </picture>
 
-The picture shows X25519. The functions of SHA-3 go the same way.
+The picture shows X25519. The others go the same way.
 
 A **certificate** lists, for every instruction, what two calls with different secrets must have in common at that point. A small set of **checks** goes over that list. They are proved sound once, for all code: if they pass, the theorem holds under its conditions. So nobody has to trust the analysis in the certificate, or whatever wrote it. The parts of it that belong to the claim, such as what is public, are checked by [`scripts/audit.py`](scripts/audit.py). What the observer sees, and which instructions count as steady, are definitions for you to read: [`Watched.antt`](proof/src/Watched.antt) and [`Steady.antt`](proof/src/Steady.antt).
 
@@ -213,11 +251,13 @@ A **certificate** lists, for every instruction, what two calls with different se
 | --- | --- |
 | [`proof/src/X25519.antt`](proof/src/X25519.antt) | the certificate for key agreement, and at the end the theorem about it (generated, 22,000 lines) |
 | [`proof/src/PublicKey.antt`](proof/src/PublicKey.antt) | the same for making a public key |
+| `Ed448Key8`, `24`, `40`, `56`, and `Ed448Sign8`, `24`, `40`, `56` | the same for Ed448, one for each way that the stack can lie (up to 101,000 lines each) |
+| [`Ed448KeyExample.antt`](proof/src/Ed448KeyExample.antt), [`Ed448SignExample.antt`](proof/src/Ed448SignExample.antt) | that one of the four fits wherever a caller that keeps to the rules has its stack, and calls that meet the conditions |
 | [`Hash.antt`](proof/src/Hash.antt) | the same for SHA3-256 of a whole message (23,800 lines) |
 | [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for the steps of SHA-3 |
 | [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
-| [`x25519/library.elf`](x25519/library.elf), [`sha3/library.elf`](sha3/library.elf) | the compiled libraries |
+| [`x25519/library.elf`](x25519/library.elf), [`ed448/library.elf`](ed448/library.elf), [`sha3/library.elf`](sha3/library.elf) | the compiled libraries |
 | [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the libraries, with a test of that |
 | [`search/`](search) | the tool that looks for certificates, with a [guide](search/README.md) |
 | [`docs/PROOF.md`](docs/PROOF.md) | the theorem as AnTT reads it, a map of the proof, and what has to be trusted |
@@ -230,7 +270,7 @@ The proof checker can tell whether the proof holds. It can't tell whether I chos
 
 ## Credits
 
-This builds on [Rattle and AnTT](https://github.com/anthropics/rattle) by Anthropic, [rattle-x25519](https://github.com/mikekelly/rattle-x25519) and [rattle-sha3](https://github.com/mikekelly/rattle-sha3) by Mike Kelly, and [HACL*](https://github.com/hacl-star/hacl-star) and [SymCrypt](https://github.com/microsoft/SymCrypt), from which those libraries were ported. Proofs of constant time have been done for other languages and compilers for years, and [`docs/PROOF.md`](docs/PROOF.md#related-work) names the closest.
+This builds on [Rattle and AnTT](https://github.com/anthropics/rattle) by Anthropic, [rattle-x25519](https://github.com/mikekelly/rattle-x25519), [rattle-ed448](https://github.com/mikekelly/rattle-ed448) and [rattle-sha3](https://github.com/mikekelly/rattle-sha3) by Mike Kelly, and [HACL*](https://github.com/hacl-star/hacl-star), [fiat-crypto](https://github.com/mit-plv/fiat-crypto) and [SymCrypt](https://github.com/microsoft/SymCrypt), from which those libraries, or parts of them, were ported. Proofs of constant time have been done for other languages and compilers for years, and [`docs/PROOF.md`](docs/PROOF.md#related-work) names the closest.
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 

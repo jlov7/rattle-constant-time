@@ -137,6 +137,7 @@ arguments-moved base low low' outer outer' layout layout' m n (true ∷ rest) at
       bytes = λ is offset below. rw (← e) (first.bytes is offset below);
       inside = omega;
       value = rw (← e) first.value;
+      digits = λ x is. rw (← e) (first.digits x is);
     },
       arguments-moved base low low' outer outer' layout layout' m n rest (at + 8) (at' + 8) omega omega slots)
 
@@ -424,6 +425,7 @@ mod _ (lines : Code) (it : Certificate) (base : ℕ) (Shared : ℕ → Type 0) (
               bytes = λ _ offset below. rw (← e) (back_there.bytes refl offset below);
               inside = omega;
               value = rw (← e) (l ∙ sym r, rw l small, l);
+              digits = λ _ never. grind_qf;
             },
               arguments-moved base low _ outer its part.layout g.layout c.mem d.mem g.arguments (top + 8) (g.layout.depth + 8)
                 omega room_for

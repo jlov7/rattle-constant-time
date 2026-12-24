@@ -11,8 +11,16 @@ import sys
 
 import audit
 
+def rounded(layout: re.Match[str]) -> str:
+    """Another answer to whether the stack pointer is rounded, with the stack where a caller may have it."""
+    more = (8 - int(layout[1])) % 64
+    other = "false" if layout[4] == "true" else "true"
+    return f"depth = {int(layout[1]) + more}; span = {int(layout[2]) + more}{layout[3]}{other}"
+
+
 # What is done, a pattern that has to be there, and what takes its place. These fit every certificate.
 REFUSED = [
+    ("let the watch end where it begins", r"(?s)(\n  (?:entry|start) = )(\d+)(;.*?exits = )[^;\n]*", r"\1\2\3(fork \2 tt leaf leaf)"),
     # What a name means.
     ("import a looser list of steady instructions", r"use listed\n", r"use usual as listed\n"),
     ("reword a theorem", r"≡ watched listed lines base steps t", r"≡ watched listed lines base steps s"),
@@ -47,17 +55,17 @@ OTHER_CLAIMS = [
     ("no exit", r"exits = \(fork \d+ tt leaf leaf\)", r"exits = leaf"),
     ("rax is public", r"parameters = \[ secret", r"parameters = [ public"),
     ("a parameter on the stack is public", r"arguments = \[\]", r"arguments = [ false, true ]"),
-    ("the stack pointer is rounded", r"aligned = false", r"aligned = true"),
+    ("something else about how the stack pointer is rounded", r"depth = (\d+); span = (\d+)(; .*?aligned = )(true|false)", rounded),
 ]
 # These are for the certificates that only say where the function writes,
 TREE_REFUSED = [
     ("leave out a piece", r"\(fork 4\d{4} \[ [\d, ]*\] leaf leaf\)", r"leaf"),
     ("put a write where it isn't found", r"(?s)(\nreach = .*?)\(fork 0 \[", r"\1(fork 99 ["),
-    ("write through a register that there isn't", r"(?s)(\nreach = .*?\(fork 0 \[ record \{ register = )7", r"\g<1>16"),
-    ("write through a register that may differ", r"(?s)(\nreach = .*?\(fork 0 \[ record \{ register = )7", r"\g<1>8"),
+    ("write through a register that there isn't", r"(?s)(\nreach = .*?\(fork 0 \[ record \{ register = )\d", r"\g<1>16"),
+    ("write through a register that may differ", r"(?s)(\nreach = .*?\(fork 0 \[ record \{ register = )\d", r"\g<1>10"),
     ("ask that its own stack is off its stack", r"(?s)(\nreach = .*?\(fork 0 \[ )", r"\1record { register = 4; from = 0; to = 8 }, "),
 ]
-TREE_OTHER = [("a result of 31 bytes", r"(?s)(\nreach = .*?\(fork 0 \[ record \{ register = 7; from = 0; to = )32", r"\g<1>31")]
+TREE_OTHER = [("a result of 31 bytes", r"(?s)(\nreach = .*?\(fork 0 \[ record \{ register = \d; from = 0; to = )\d+", r"\g<1>31")]
 # and these for those that also say what in memory is public.
 RANGES_REFUSED = [
     ("leave out a piece", r"\(fork 12\d{3} \[ [\d, ]*\] leaf leaf\)", r"leaf"),
@@ -179,11 +187,51 @@ STATE_OTHER = [
     ("the message's address may differ", r"(parameters = \[ (?:\w+, ){7})public", r"\1secret"),
 ]
 
+# These are for one that also calls functions with parts of their own.
+ACROSS_REFUSED = [
+    *TREE_REFUSED,
+    ("say that a register that there isn't has the signature", r"(\nsignature = \[ record \{ register = )9", r"\g<1>16"),
+    ("say that a register that may differ has the signature", r"(\nsignature = \[ record \{ register = )9", r"\g<1>10"),
+    ("give a signature that is backwards", r"(\nsignature = \[ .*?from = )0", r"\g<1>114"),
+    ("give a signature that no program can reach", r"(\nsignature = \[ .*?from = )0; to = 114", rf"\g<1>{2**47}; to = {2**47 + 114}"),
+    ("say twice what the signature is", r"(abbrev pub signature : .*\n)(signature = .*\n)", r"\1\2\1\2"),
+    ("leave out the signature", r"abbrev pub signature : .*\nsignature = .*\n", r""),
+    ("compute the signature", r"(\nsignature = )(\[.*?\])\n", r"\1(λ x. x) \2\n"),
+    ("leave out which length is followed", r"(?s)abbrev pub lengths : .*?\n\n", r"\n"),
+    ("bind a name in which length is followed", r"\nlengths = ", r"\nlengths = let leaf : Tree ℕ = leaf in "),
+    ("bind a name in where the state is", r"\nplace_of_state = ", r"\nplace_of_state = let gone : Standing = gone in "),
+    ("give `gone` another meaning", r"(\nplace_of_state = .*)", r"\1\n  where\n    gone : Standing\n    gone = rest0"),
+    ("give a shared fact another meaning", r"(\nfact1 = .*)", r"\1\n  where\n    anything : Bound\n    anything = parameter 7"),
+    ("define a shared fact twice", r"(\nabbrev fact1 : Facts\nfact1 = .*\n)", r"\1\1"),
+    ("hide what is asked of the signature", r"    → Every \(λ a\. ¬ Shared a\) s\.core\.gpr signature\n", r""),
+    ("use the theorem on a state alone", r"same-across listed", r"same-inside listed"),
+    ("say what else is public", r"(\nabbrev pub signature : )", r"\nabbrev pub told : List Span\ntold = []\n\1"),
+]
+ACROSS_OTHER = [
+    *TREE_OTHER,
+    ("a signature of 113 bytes", r"(\nsignature = \[ .*?to = )114", r"\g<1>113"),
+    ("a signature at another register", r"(\nsignature = \[ record \{ register = )9", r"\g<1>7"),
+    ("the signature may be public", r"\nsignature = .*\n", r"\nsignature = []\n"),
+    ("the message's length may differ", r"(parameters = \[ (?:\w+, ){2})public", r"\1secret"),
+    ("the context's length may differ", r"(parameters = \[ (?:\w+, ){8})public", r"\1secret"),
+]
+
 # And these for one of them each.
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
     "AppendBytes": [("nothing about room", RULE + r"asked = )some 2", r"\g<1>none")],
 }
+
+
+def with_padding(certificate: str, library: audit.Library) -> str:
+    """The certificate with one more function in its bytes, which the proof doesn't go over."""
+    start = certificate.index("\ntext = ")
+    first = min(int(address) for address in re.findall(r"\(fork (\d+) \[", certificate[start : certificate.index("\n\n", start)]))
+    address = min(library)
+    if address >= first:
+        sys.exit("test_audit: there is no function in front of those in the certificate")
+    piece = f"(fork {address} [ {', '.join(map(str, library[address][1]))} ] leaf leaf)"
+    return certificate[:start] + certificate[start:].replace("leaf", piece, 1)
 
 
 def main() -> None:
@@ -194,6 +242,8 @@ def main() -> None:
         refused, other = (TREE_REFUSED, TREE_OTHER) if expected.told is None else (RANGES_REFUSED, RANGES_OTHER)
         if name == "Hash":
             refused, other = STATE_REFUSED, STATE_OTHER
+        if name.startswith("Ed448Sign"):
+            refused, other = ACROSS_REFUSED, ACROSS_OTHER
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]
@@ -201,6 +251,18 @@ def main() -> None:
         # Without this, an audit that refuses everything would pass.
         if audit.audit(certificate, library)[0] != expected:
             sys.exit(f"test_audit: {name} doesn't claim what it should")
+        try:
+            audit.audit(with_padding(certificate, library), library)
+            sys.exit(f"test_audit: {name} passes the audit with a function that the proof doesn't go over")
+        except SystemExit as refusal:
+            if "the proof doesn't go over" not in str(refusal) or "test_audit" in str(refusal):
+                raise
+        tried += 1
+        # The four that differ only in how the stack pointer is placed have the same frame, so the changes are made to one of them.
+        if expected.tilt not in (None, 8):
+            continue
+        if expected.tilt:
+            refused = [*refused, ("put the stack where no caller has it", r"(layout = record \{ depth = )\d+", rf"\g<1>{expected.below + 1}")]
         for changes, is_refused in ((REFUSED + refused, True), (OTHER_CLAIMS + other, False)):
             for what, pattern, new in changes:
                 if "exits" in pattern and not expected.exits:
@@ -210,7 +272,7 @@ def main() -> None:
                     sys.exit(f"test_audit: couldn't {what} in {name}")
                 tried += 1
                 try:
-                    claim, _ = audit.audit(changed, library)
+                    claim, _, _ = audit.audit(changed, library)
                 except SystemExit as refusal:
                     if is_refused:
                         continue

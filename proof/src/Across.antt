@@ -1,0 +1,778 @@
+-- A function that keeps a state in its own part of the stack, and that also calls others, such as one that signs a message.
+--
+-- Inside has the state, and there the function calls nothing. Pointed has calls, and there every store has a place that is known. This
+-- puts the two together: the first function's own stores are seen to as in Inside, and those of the functions that it calls as in
+-- Pointed. What is known of the state where a call comes back is only about memory that the caller counts on, so it is so all through
+-- the call (Resting). A length is followed from where the function takes in what is that long, not only from the start (Restart).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bounds use Bounded, Facts, Holds, parameter
+from Timing.Calls use counts-above, spared
+from Timing.Checker use Certificate, Node, Part, are_labels, at_entry, check, each_holds, is_node, others_hold, part_at, part_holds
+from Timing.Counted use Count, Counted, count-gives, unclear
+from Timing.Discharge use discharged-with
+from Timing.Exact use Exact, So, after_exact, never_goes, unknown
+from Timing.Given use facts-give, gives, gives_spills, spills-give
+from Timing.Inside use
+    Fitting, Home, OffStack, Stood, as-inside, begins_lost, entered, entered-holds, entered-is, every-real, exact-gives, exact_at, fitting,
+    gives_exact, home_fits, marked-so, none-left, own, real_ones, rule_of, stands
+use Timing.Inside as I
+from Timing.Known use Ahead, Known, Layout, Marks, Slot, follow, number, secret, value_of
+use Timing.Known as K
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.Pointed use
+    CallsFine, Clear, Reach, calls_fine, is_pointed, node-pointed, off-clear, other-pointed, others_pointed, reached_by, settled-by
+unfoldable from Timing.Pointed use pointing
+use Timing.Pointed as P
+from Timing.Ranged use
+    Every, Span, Standing, at_first, cannot, count_at, facts_at, gone, is_gone, only, only-that, only_memory, rest_at, rest_is, spills_at, stores_in
+from Timing.Relation use Agrees, Alike, Held, both
+from Timing.Restart use begins-again, restarts
+from Timing.Resting use count-still, count_rests, exact-still, exact_rests, facts-still, facts_rest, left_rests, next-still, spills-still, spills_rest
+from Timing.Sound use Care, IsOneOf, Leads, Meets, back_to, certified_by, followed, into_call, is_first, is_later, meets-first, node-holds, onto_node, part-holds
+from Timing.Spilled use Spill, Spilled, after_spills
+from Timing.Statement use AsMarked, Comparable, Counts, Elsewhere, InSlots, Placed, Position, Spares, Vouched, Waiting
+from Timing.Together use Careful, are_inside, same-to-a-watcher
+from Timing.Unmarked use nothing-waits
+from Timing.Untouched use untouched
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up, shows, watched
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Op-Type as Op
+from RattleLanguage.Options use is_some
+from RattleLemmas.Memory use Permission
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some, some-injective, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+never : false ≡ true → ⊥
+never is = grind_qf
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+is-eqb : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+is-eqb _ _ is = grind_qf
+
+is-not : (b : Bool) → not b ≡ true → b ≡ false
+is-not false _ = refl
+is-not true is = absurd (never is)
+
+either : {A : Type 0} (one other : Bool) → (one || other) ≡ true → (one ≡ true → A) → (other ≡ true → A) → A
+either true _ _ on _ = on refl
+either false _ is _ on = on is
+
+-- ## The check
+
+-- The length that is followed at a node: by the register that held it when the function was called, or, from 32 on, a number.
+abbrev pub or_no_length : Option ℕ → ℕ
+or_no_length none = 32
+or_no_length (some l) = l
+
+abbrev pub length_at : Tree ℕ → ℕ → ℕ
+length_at lengths name = or_no_length (look_up lengths name)
+
+abbrev pub nothing_at_all : Known
+nothing_at_all = record { values = []; vectors = []; highs = []; flags = false; uncarried = false; exact = none; slots = [] }
+
+mod _ (steady : Op → Bool) (it : Certificate) (extents : Reach) (h : Home) (reach : List Span) (facts : Tree Facts) (spills : Tree (List Spill))
+    (counts : Tree Count) (lengths : Tree ℕ) (rests : Tree Standing) (exacts : Tree Exact) where
+  abbrev layout : Layout
+  layout = it.main.layout
+
+  abbrev pub At : ℕ → Type 0
+  At name = I.Here layout h reach facts spills counts (length_at lengths name) rests exacts
+
+  abbrev pub here_at : (name : ℕ) → At name
+  here_at name = I.here_at layout h reach facts spills counts (length_at lengths name) rests exacts name
+
+  -- What the line leaves gives all that is said at the node with this name.
+  abbrev pub so_there : (from : ℕ) → Known → Line → (to : ℕ) → (known' : Known) → (name : ℕ) → Bool
+  so_there from known line to known' name =
+      let k = here_at from in
+      let l = length_at lengths from in
+      let after = I.facts_then layout h reach facts spills counts l rests exacts known k line to known' in
+      let kept = after_spills (I.misses layout h reach facts spills counts l rests exacts 8 k) layout known k.f k.l line.inst in
+      let exact = after_exact layout known (I.misses layout h reach facts spills counts l rests exacts 1 k) k.e line.inst in
+      gives after (facts_at facts name)
+      && (gives_spills layout.span k.f.least kept (spills_at spills name)
+        && (gives_exact exact (exact_at exacts name)
+          && (I.count_then layout h reach facts spills counts l rests exacts known k after exact line to (count_at counts name)
+            && ((eqb (length_at lengths name) l && I.left_between layout h reach facts spills counts l rests exacts known k line to k.st (rest_at rests name))
+              || restarts layout (length_at lengths name) known' after kept (rest_at rests name)))))
+
+  abbrev pub is_so_onto : (from : ℕ) → Known → Line → (name : ℕ) → Option Node → Bool
+  is_so_onto _ _ _ _ none = true
+  is_so_onto from known line name (some to) =
+      let k = here_at from in
+      cannot (some (length_at lengths from)) k.st line to.at
+      || ((leb line.next layout.size && never_goes k.e line.inst line.next to.at) || so_there from known line to.at to.known name)
+
+  abbrev pub all_onto : (from : ℕ) → Known → Line → (ahead : List ℕ) → Bool
+  all_onto _ _ _ [] = true
+  all_onto from known line (name ∷ rest) = is_so_onto from known line name (look_up it.main.nodes name) && all_onto from known line rest
+
+  -- What is said where a call comes back is about nothing but what the caller counts on.
+  abbrev pub all_rests : List Slot → (name : ℕ) → Bool
+  all_rests slots name =
+      facts_rest (facts_at facts name)
+      && (spills_rest slots (spills_at spills name)
+        && (count_rests slots h (count_at counts name) && (left_rests slots (rest_at rests name) && exact_rests slots (exact_at exacts name))))
+
+  abbrev pub entry_of : Option Part → Option Node
+  entry_of none = none
+  entry_of (some g) = look_up g.nodes g.entry
+
+  abbrev pub comes_back_so : (from : ℕ) → Known → Line → (entry onto : Option Node) → (name : ℕ) → Bool
+  comes_back_so from known line (some entry) (some onto) name =
+      so_there from known line entry.at nothing_at_all name && all_rests onto.known.slots name
+  comes_back_so _ _ _ _ _ _ = false
+
+  abbrev pub by_calls : (from : ℕ) → Node → Line → (calls : Option ℕ) → (ahead : List ℕ) → Bool
+  by_calls from node line none ahead = all_onto from node.known line ahead
+  by_calls from node line (some callee) (onto ∷ []) =
+      comes_back_so from node.known line (entry_of (part_at it callee)) (look_up it.main.nodes onto) onto
+  by_calls _ _ _ (some _) _ = false
+
+  -- Whether what it stores is in the state or among the bytes in reach, by what is known of the registers.
+  abbrev pub is_ours : (name : ℕ) → Node → Line → Bool
+  is_ours name node line =
+      only_memory node.marks
+      && ((is_some node.marks.stray || not node.marks.guarded)
+        && (not node.marks.constant
+          && stores_in (I.stretches layout h reach facts spills counts (length_at lengths name) rests exacts node.marks.stray (here_at name)) line.inst))
+
+  abbrev pub is_across : (name : ℕ) → Node → Option Line → Bool
+  is_across _ _ none = true
+  is_across name node (some line) =
+      let k = here_at name in
+      let l = length_at lengths name in
+      calls_fine steady it extents 0 it.main node line node.calls
+      && (is_gone (some l) k.st
+        || ((is_ours name node line || is_pointed steady it extents 0 it.main node (some line))
+          && by_calls name node line node.calls node.ahead))
+
+  abbrev pub nodes_across : Code → Tree Node → Bool
+  nodes_across _ leaf = true
+  nodes_across lines (fork name node less more) =
+      is_across name node (look_up lines node.at) && (nodes_across lines less && nodes_across lines more)
+
+  abbrev pub all_across : Code → Bool
+  all_across lines =
+      home_fits layout h
+      && (real_ones reach
+        && (gives at_first (facts_at facts it.main.entry)
+          && (gives_spills layout.span [] [] (spills_at spills it.main.entry)
+            && (gives_exact unknown (exact_at exacts it.main.entry)
+              && (begins_lost (count_at counts it.main.entry)
+                && (restarts layout (length_at lengths it.main.entry) nothing_at_all at_first [] (rest_at rests it.main.entry)
+                  && (nodes_across lines it.main.nodes && others_pointed steady it extents lines it.others)))))))
+
+-- ## What it says
+
+-- The node of the first function where the last of the waiting calls comes back, or where the run is if nothing waits.
+name_of : ℕ → List Waiting → ℕ
+name_of name [] = name
+name_of _ (w ∷ rest) = name_of w.onto rest
+
+-- That is all in the first function, and its part of the stack stays where it is.
+Ground : (low part low' : ℕ) → List Waiting → Type 0
+Ground low part low' [] = (part ≡ 0) × (low' ≡ low)
+Ground low _ _ (w ∷ rest) = Ground low w.part w.low rest
+
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (extents : Reach) (h : Home) (reach : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill)) (counts : Tree Count) (lengths : Tree ℕ) (rests : Tree Standing) (exacts : Tree Exact)
+    (across : all_across steady it extents h reach facts spills counts lengths rests exacts lines ≡ true) where
+  pub record Begun : Type 0 where
+    pub fits : home_fits it.main.layout h ≡ true
+    pub real : real_ones reach ≡ true
+    pub facts_so : gives at_first (facts_at facts it.main.entry) ≡ true
+    pub spills_so : gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry) ≡ true
+    pub exact_so : gives_exact unknown (exact_at exacts it.main.entry) ≡ true
+    pub count_so : begins_lost (count_at counts it.main.entry) ≡ true
+    pub left_so : restarts it.main.layout (length_at lengths it.main.entry) nothing_at_all at_first [] (rest_at rests it.main.entry) ≡ true
+    pub nodes_so : nodes_across steady it extents h reach facts spills counts lengths rests exacts lines it.main.nodes ≡ true
+    pub others_so : others_pointed steady it extents lines it.others ≡ true
+
+  pub begun : Begun
+  begun =
+      let (a, is) = both (home_fits it.main.layout h) _ across in
+      let (b, is) = both (real_ones reach) _ is in
+      let (c, is) = both (gives at_first (facts_at facts it.main.entry)) _ is in
+      let (d, is) = both (gives_spills it.main.layout.span [] [] (spills_at spills it.main.entry)) _ is in
+      let (e, is) = both (gives_exact unknown (exact_at exacts it.main.entry)) _ is in
+      let (f, is) = both (begins_lost (count_at counts it.main.entry)) _ is in
+      let (g, is) = both (restarts it.main.layout (length_at lengths it.main.entry) nothing_at_all at_first [] (rest_at rests it.main.entry)) _ is in
+      let (i, j) = both (nodes_across steady it extents h reach facts spills counts lengths rests exacts lines it.main.nodes) _ is in
+      record { fits = a; real = b; facts_so = c; spills_so = d; exact_so = e; count_so = f; left_so = g; nodes_so = i; others_so = j }
+
+  Fine : ℕ → Node → Type 0
+  Fine name node = is_across steady it extents h reach facts spills counts lengths rests exacts name node (look_up lines node.at) ≡ true
+
+  node-fine : (nodes : Tree Node) (name : ℕ) (node : Node)
+      → nodes_across steady it extents h reach facts spills counts lengths rests exacts lines nodes ≡ true
+      → look_up nodes name ≡ some node
+      → Fine name node
+  unfolding Fine
+  node-fine leaf _ _ _ never = grind_qf
+  node-fine (fork key here less more) name node is found =
+      let (this, is) = both (is_across steady it extents h reach facts spills counts lengths rests exacts key here (look_up lines here.at)) _ is in
+      let (left, right) = both (nodes_across steady it extents h reach facts spills counts lengths rests exacts lines less) _ is in
+      by_key (eqb name key) refl (ltb name key) this (node-fine less name node left) (node-fine more name node right) found
+    where
+      by_key : (at_key : Bool) → eqb name key ≡ at_key → (below : Bool)
+          → Fine key here
+          → (look_up less name ≡ some node → Fine name node)
+          → (look_up more name ≡ some node → Fine name node)
+          → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some node
+          → Fine name node
+      by_key true e _ this _ _ found = subst (λ n. Fine n node) (sym (is-eqb name key e)) (subst (Fine key) (some-injective _ _ found) this)
+      by_key false _ true _ left _ found = left found
+      by_key false _ false _ _ right found = right found
+
+  Checked : ℕ → Node → Line → Type 0
+  Checked name node line = is_across steady it extents h reach facts spills counts lengths rests exacts name node (some line) ≡ true
+
+  main-line : (part : Part) (name : ℕ) (node : Node) (line : Line) → it.main ≡ part → look_up part.nodes name ≡ some node
+      → look_up lines node.at ≡ some line → Checked name node line
+  unfolding Fine Checked
+  main-line part name node line is_main is_there is_line =
+      subst (λ o. is_across steady it extents h reach facts spills counts lengths rests exacts name node o ≡ true) is_line
+        (node-fine it.main.nodes name node begun.nodes_so (subst (λ (p : Part). look_up p.nodes name ≡ some node) (sym is_main) is_there))
+
+  other-line : (key : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line) → look_up it.others key ≡ some part → look_up part.nodes name ≡ some node
+      → look_up lines node.at ≡ some line → is_pointed steady it extents (suc key) part node (some line) ≡ true
+  other-line key part name node line is_part is_there is_line =
+      subst (λ o. is_pointed steady it extents (suc key) part node o ≡ true) is_line
+        (node-pointed steady it extents lines (suc key) part part.nodes name node (other-pointed steady it extents lines it.others key part begun.others_so is_part) is_there)
+
+  pub fine : CallsFine steady it extents lines
+  unfolding Checked
+  fine zero part name node line is_part is_there is_line =
+      let is_main : it.main ≡ part = some-injective _ _ is_part in
+      let is = main-line part name node line is_main is_there is_line in
+      subst (λ (p : Part). calls_fine steady it extents 0 p node line node.calls ≡ true) is_main
+        (both (calls_fine steady it extents 0 it.main node line node.calls) _ is).0
+  fine (suc key) part name node line is_part is_there is_line =
+      let (_, is) = both (P.only_stores node.marks) _ (other-line key part name node line is_part is_there is_line) in
+      let (_, is) = both (not (is_some node.marks.stray) || P.stores_through (reached_by extents (suc key)) part.layout node.known line.inst) _ is in
+      (both (eqb (suc key) 0 || P.stores_known (reached_by extents (suc key)) part.layout node.known line.inst) _ is).1
+
+  mod _ (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) (base : ℕ) (Shared : ℕ → Type 0)
+      (permissions : ℕ → Permission) (low : ℕ) (first : ℕ → ℕ)
+      (code_room : base + it.main.layout.size < 2 ^ 47) (room : low + it.main.layout.span < 2 ^ 64) (small : (r : ℕ) → first r < 2 ^ 64)
+      (constants : (n : ℕ) → n < 2 ^ 64 → first (n + 32) ≡ n)
+      (entry : ℕ → ℕ) (first_is : (r : ℕ) → r < 16 → first r ≡ entry r)
+      (fits : Fitting it.main.layout h) (at_own : first own ≡ low + h.at) (off : Every (OffStack low it.main.layout.span) first reach)
+      (off_stack : (a : ℕ) → Shared a → OffStack low it.main.layout.span a) (beside : Every (λ a. ¬ Shared a) first reach) where
+    abbrev care : Care steady lines it base Shared permissions
+    care = pointing steady it extents lines fine base Shared permissions entry
+
+    abbrev Meet : Position → (s t : State) → Type 1
+    Meet = Meets steady lines it certified base Shared permissions care
+
+    abbrev its : (name : ℕ) → At steady it extents h reach facts spills counts lengths rests exacts name
+    its name = here_at steady it extents h reach facts spills counts lengths rests exacts name
+
+    -- What is said at a node is so of registers, memory and flags.
+    pub record So-at (name : ℕ) (c : Core) : Type 0 where
+      known : Holds first (facts_at facts name) c
+      saved : Spilled first small it.main.layout low c.mem (spills_at spills name)
+      tally : I.IsCounted first small it.main.layout h reach facts spills counts (length_at lengths name) rests exacts low room fits at_own off (count_at counts name) c
+      left : I.IsLeft first small it.main.layout h reach facts spills counts (length_at lengths name) rests exacts low room fits at_own off (rest_at rests name) c
+      exact : So low (exact_at exacts name) c.gpr c.mem c.flags
+
+    -- What the last of the waiting calls counts on is all that is said where it comes back.
+    Resting : List Waiting → Type 0
+    Resting [] = Unit {0}
+    Resting (w ∷ []) = all_rests steady it extents h reach facts spills counts lengths rests exacts w.slots w.onto ≡ true
+    Resting (_ ∷ w ∷ rest) = Resting (w ∷ rest)
+
+    pub record Kept (at : Position) (s : State) : Type 0 where
+      ground : Ground low at.part at.low at.waiting
+      resting : Resting at.waiting
+      now : So-at (name_of at.name at.waiting) s.core
+
+    -- ### While the function waits
+
+    so-still : (slots : List Slot) (name : ℕ) (c c' : Core) → all_rests steady it extents h reach facts spills counts lengths rests exacts slots name ≡ true
+        → ((a : ℕ) → InSlots low slots a → c'.mem a ≡ c.mem a) → So-at name c → So-at name c'
+    so-still slots name c c' is same so =
+        let (one, is) = both (facts_rest (facts_at facts name)) _ is in
+        let (two, is) = both (spills_rest slots (spills_at spills name)) _ is in
+        let (three, is) = both (count_rests slots h (count_at counts name)) _ is in
+        let (four, five) = both (left_rests slots (rest_at rests name)) _ is in
+        record {
+          known = facts-still low slots c c' same first (facts_at facts name) one so.known;
+          saved = spills-still low slots c c' same first small it.main.layout (spills_at spills name) two so.saved;
+          tally = (so.tally.0, count-still low slots c c' same h first (count_at counts name) so.tally.0 at_own three so.tally.1);
+          left = by_rest (rest_at rests name) four so.left;
+          exact = exact-still low slots c c' same (exact_at exacts name) five so.exact;
+        }
+      where
+        Left : Standing → Core → Type 0
+        Left st d = I.IsLeft first small it.main.layout h reach facts spills counts (length_at lengths name) rests exacts low room fits at_own off st d
+        by_rest : (st : Standing) → left_rests slots st ≡ true → Left st c → Left st c'
+        by_rest gone is _ = absurd (never is)
+        by_rest (rest_is st) is now = next-still low slots c c' same (first (length_at lengths name)) (small (length_at lengths name)) it.main.layout st is now
+
+    waits-on : (w : Waiting) (rest : List Waiting) (part low' name : ℕ) (c c' : Core)
+        → Ground low part low' (w ∷ rest) → Resting (w ∷ rest)
+        → ((a : ℕ) → Counts (w ∷ rest) a → c'.mem a ≡ c.mem a)
+        → So-at (name_of name (w ∷ rest)) c → So-at (name_of name (w ∷ rest)) c'
+    unfolding Ground Resting name_of
+    waits-on w [] _ _ _ c c' (_, at_low) resting same so =
+        so-still w.slots w.onto c c' resting (λ a there. same a (inl (subst (λ n. InSlots n w.slots a) (sym at_low) there))) so
+    waits-on w (w' ∷ rest) _ _ _ c c' ground resting same so = waits-on w' rest w.part w.low w.onto c c' ground resting (λ a there. same a (inr there)) so
+
+    -- ### From one line to the next
+
+    first-part : (nth : ℕ) (part : Part) → nth ≡ 0 → part_at it nth ≡ some part → it.main ≡ part
+    first-part _ part zero_is is = some-injective _ _ (subst (λ n. part_at it n ≡ some part) zero_is is)
+
+    not-gone : (l : ℕ) (st : Standing) (c : Core)
+        → I.IsLeft first small it.main.layout h reach facts spills counts l rests exacts low room fits at_own off st c
+        → (more : Bool) → (is_gone (some l) st || more) ≡ true → more ≡ true
+    not-gone _ gone _ is _ _ = absurd is
+    not-gone _ (rest_is _) _ _ _ is = is
+
+    -- What is said at the next node is so, if the line gives it.
+    step : (name : ℕ) (known : Known) (c : Core) → So-at name c → Stood it.main.layout h low first known c
+        → (marks : Marks) (line : Line) (there : List Ahead) (s' : State)
+        → follow it.main.layout steady marks line.inst line.next known ≡ some there
+        → exec line.inst (base + line.next) c ≡ some s'
+        → (to : ℕ) → s'.pc ≡ base + to
+        → (known' : Known)
+        → ((r : ℕ) → I.is_home h (value_of it.main.layout known' r) ≡ true → s'.core.gpr r ≡ first own)
+        → ((r n : ℕ) → value_of it.main.layout known' r ≡ number n → s'.core.gpr r ≡ n)
+        → ((r e : ℕ) → e < 16 → value_of it.main.layout known' r ≡ K.kept e → s'.core.gpr r ≡ first e)
+        → (want : ℕ)
+        → so_there steady it extents h reach facts spills counts lengths rests exacts name known line to known' want ≡ true
+        → So-at want s'.core
+    step name known c so now marks line there s' follows ran to at_to known' at_home at_number at_kept want is =
+        let k = its name in
+        let l = length_at lengths name in
+        let after = I.facts_then it.main.layout h reach facts spills counts l rests exacts known k line to known' in
+        let kept = after_spills (I.misses it.main.layout h reach facts spills counts l rests exacts 8 k) it.main.layout known k.f k.l line.inst in
+        let exact = after_exact it.main.layout known (I.misses it.main.layout h reach facts spills counts l rests exacts 1 k) k.e line.inst in
+        let (facts_so, is) = both (gives after (facts_at facts want)) _ is in
+        let (spills_so, is) = both (gives_spills it.main.layout.span k.f.least kept (spills_at spills want)) _ is in
+        let (exact_so, is) = both (gives_exact exact (exact_at exacts want)) _ is in
+        let (count_so, left_so) =
+          both (I.count_then it.main.layout h reach facts spills counts l rests exacts known k after exact line to (count_at counts want)) _ is in
+        let after_known =
+          I.facts-now first small it.main.layout h reach facts spills counts l rests exacts low room fits at_own off k known c so.known so.tally so.exact now.at_frame
+            now.at_top so.left steady marks line base to there s' follows ran at_to known' at_home so.saved in
+        let saved_now =
+          I.spills-now first small it.main.layout h reach facts spills counts l rests exacts low room fits at_own off k known c so.known so.tally so.exact now.at_frame
+            now.at_top so.left steady marks line base to there s' follows ran at_to so.saved in
+        record {
+          known = facts-give first after (facts_at facts want) s'.core facts_so after_known;
+          saved = spills-give first small it.main.layout low s'.core.mem k.f.least kept (spills_at spills want) so.known.least spills_so saved_now;
+          tally =
+            I.count-now first small it.main.layout h reach facts spills counts l rests exacts low room fits at_own off k known c so.known so.tally so.exact now.at_frame
+              now.at_top so.left steady marks line base to there s' follows ran at_to after after_known (count_at counts want) count_so;
+          left =
+            either (eqb (length_at lengths want) l && I.left_between it.main.layout h reach facts spills counts l rests exacts known k line to k.st (rest_at rests want)) _ left_so
+              (λ is.
+                let (same, is) = both (eqb (length_at lengths want) l) _ is in
+                subst (λ n. I.IsLeft first small it.main.layout h reach facts spills counts n rests exacts low room fits at_own off (rest_at rests want) s'.core)
+                  (sym (is-eqb _ _ same))
+                  (I.left-now first small it.main.layout h reach facts spills counts l rests exacts low room fits at_own off k known c so.known so.tally so.exact
+                    now.at_frame now.at_top so.left steady marks line base to there s' follows ran at_to (rest_at rests want) is))
+              (λ is. again after kept after_known saved_now (rest_at rests want) is);
+          exact =
+            exact-gives low exact (exact_at exacts want) s'.core.gpr s'.core.mem s'.core.flags exact_so
+              (I.exact-then first small it.main.layout h reach facts spills counts l rests exacts low room fits at_own off k known c so.known so.tally so.exact now.at_frame
+                now.at_top so.left steady marks line base to there s' follows ran at_to);
+        }
+      where
+        again : (after : Facts) (kept : List Spill) → Holds first after s'.core → Spilled first small it.main.layout low s'.core.mem kept
+            → (st : Standing) → restarts it.main.layout (length_at lengths want) known' after kept st ≡ true
+            → I.IsLeft first small it.main.layout h reach facts spills counts (length_at lengths want) rests exacts low room fits at_own off st s'.core
+        again _ _ _ _ gone is = absurd (never is)
+        again after kept after_known saved_now (rest_is st) is =
+            begins-again first small constants it.main.layout low (length_at lengths want) known' after kept s'.core after_known at_number at_kept st saved_now is
+
+    -- Where the run is in the first function, and what is checked of that line.
+    record In-main (at : Position) (s t : State) (meet : Meet at s t) (line : Line) : Type 0 where
+      is_main : it.main ≡ meet.part
+      stands_so : Stood it.main.layout h low first meet.node.known s.core
+      stores : (is_ours steady it extents h reach facts spills counts lengths rests exacts at.name meet.node line
+          || is_pointed steady it extents 0 it.main meet.node (some line)) ≡ true
+      goes_on : by_calls steady it extents h reach facts spills counts lengths rests exacts at.name meet.node line meet.node.calls meet.node.ahead ≡ true
+
+    stood : (at : Position) (s t : State) (meet : Meet at s t) → at.part ≡ 0 → at.low ≡ low → Stood it.main.layout h low first meet.node.known s.core
+    stood at s t meet zero_is stays =
+        stands base low meet.outer it.main.layout h first room at_own Shared permissions meet.node.known s.core t.core
+          (subst (λ (p : Part). Alike base low meet.outer p.layout Shared permissions meet.node.known s.core t.core) (sym (first-part at.part meet.part zero_is meet.is_part))
+            (subst (λ n. Alike base n meet.outer meet.part.layout Shared permissions meet.node.known s.core t.core) stays meet.alike))
+
+    in-main : (at : Position) (s t : State) (meet : Meet at s t) (line : Line) → look_up lines meet.node.at ≡ some line
+        → at.part ≡ 0 → at.low ≡ low → So-at at.name s.core → In-main at s t meet line
+    unfolding Checked
+    in-main at s t meet line is_line zero_is stays so =
+        let is_main = first-part at.part meet.part zero_is meet.is_part in
+        let is = main-line meet.part at.name meet.node line is_main meet.is_there is_line in
+        let (_, is) = both (calls_fine steady it extents 0 it.main meet.node line meet.node.calls) _ is in
+        let is = not-gone (length_at lengths at.name) (rest_at rests at.name) s.core so.left _ is in
+        let (stores, goes_on) =
+          both (is_ours steady it extents h reach facts spills counts lengths rests exacts at.name meet.node line || is_pointed steady it extents 0 it.main meet.node (some line)) _ is in
+        record { is_main = is_main; stands_so = stood at s t meet zero_is stays; stores = stores; goes_on = goes_on }
+
+    each-of : (part : Part) → part_holds steady lines it part ≡ true → each_holds steady lines it part part.nodes ≡ true
+    each-of part holds =
+        (both (is_node part.nodes (record { pc = part.start; known = at_entry part }) (look_up part.nodes part.entry)) (each_holds steady lines it part part.nodes)
+          (both (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span) _
+            (both (are_labels part.parameters) _ holds).1).1).1
+
+    -- What is known after a line, by the certificate.
+    record Followed (at : Position) (s t : State) (meet : Meet at s t) (line : Line) : Type 0 where
+      there : List Ahead
+      follows : follow meet.part.layout steady meet.node.marks line.inst line.next meet.node.known ≡ some there
+
+    follows-here : (at : Position) (s t : State) (meet : Meet at s t) (line : Line) → look_up lines meet.node.at ≡ some line
+        → (meet.node.marks.never ≢ true) → Followed at s t meet line
+    follows-here at s t meet line is_line reached =
+        let here =
+          followed steady lines it certified base Shared permissions care meet.part meet.node (λ no_line. some-ne-none _ (sym is_line ∙ no_line)) reached
+            (node-holds steady lines it certified base Shared permissions care meet.part at.name meet.node
+              (each-of meet.part
+                (part-holds steady lines it certified base Shared permissions care at.part meet.part meet.is_part)) meet.is_there) in
+        record {
+          there = here.there;
+          follows =
+            subst (λ (x : Line). follow meet.part.layout steady meet.node.marks x.inst x.next meet.node.known ≡ some here.there)
+              (some-injective _ _ (sym here.is_line ∙ is_line)) here.follows;
+        }
+
+    -- ### What each line claims
+
+    settled : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+        → look_up lines meet.node.at ≡ some line
+        → Kept at s
+        → (meet.node.marks.never ≢ true)
+          × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+          × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+    unfolding pointing Ground name_of
+    settled at s t meet line is_line kept = by_part at.part refl
+      where
+        in_first : at.waiting ≡ [] → at.part ≡ 0 → at.low ≡ low → So-at at.name s.core
+            → (meet.node.marks.never ≢ true)
+              × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+              × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+        in_first alone zero_is stays so =
+            let here = in-main at s t meet line is_line zero_is stays so in
+            either (is_ours steady it extents h reach facts spills counts lengths rests exacts at.name meet.node line) _ here.stores
+              (λ is.
+                let (marked, is) = both (only_memory meet.node.marks) _ is in
+                let (guarded, is) = both (is_some meet.node.marks.stray || not meet.node.marks.guarded) _ is in
+                let (constant, stores) = both (not meet.node.marks.constant) _ is in
+                let marks : meet.node.marks ≡ only meet.node.marks.stray meet.node.marks.guarded false =
+                  only-that meet.node.marks marked ∙ ap (λ c. only meet.node.marks.stray meet.node.marks.guarded c) (is-not _ constant) in
+                (λ e. never (sym (ap (λ (m : Marks). m.never) marks) ∙ e),
+                  subst (λ m. AsMarked base at.low Shared meet.part.layout m s.core t.core line.inst) (sym marks)
+                    (subst (λ (p : Part). AsMarked base at.low Shared p.layout (only meet.node.marks.stray meet.node.marks.guarded false) s.core t.core line.inst) here.is_main
+                      (subst (λ l. AsMarked base l Shared it.main.layout (only meet.node.marks.stray meet.node.marks.guarded false) s.core t.core line.inst) (sym stays)
+                        (as-inside base low Shared it.main.layout meet.node.marks.stray meet.node.marks.guarded
+                          (I.stretches it.main.layout h reach facts spills counts (length_at lengths at.name) rests exacts meet.node.marks.stray (its at.name)) s.core t.core
+                          (marked-so first small it.main.layout h reach facts spills counts (length_at lengths at.name) rests exacts low room fits at_own off (its at.name)
+                            meet.node.known s.core so.known so.tally so.exact here.stands_so.at_frame here.stands_so.at_top base Shared off_stack beside
+                            meet.node.marks.stray meet.node.marks.guarded guarded) line.inst stores))),
+                  subst (λ w. Spares base at.low Shared meet.part.layout w (shows s.core steady line.inst)) (sym alone)
+                    (nothing-waits base at.low Shared meet.part.layout (shows s.core steady line.inst))))
+              λ is.
+                settled-by steady it extents lines fine base Shared permissions entry certified at s t meet line
+                  (subst (λ n. is_pointed steady it extents n meet.part meet.node (some line) ≡ true) (sym zero_is)
+                    (subst (λ (p : Part). is_pointed steady it extents 0 p meet.node (some line) ≡ true) here.is_main is))
+        by_part : (nth : ℕ) → at.part ≡ nth
+            → (meet.node.marks.never ≢ true)
+              × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+              × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+        by_part zero zero_is =
+            let alone : at.waiting ≡ [] = meet.promised.0 zero_is in
+            in_first alone zero_is (grounded alone) (subst (λ w. So-at (name_of at.name w) s.core) alone kept.now)
+          where
+            grounded : at.waiting ≡ [] → at.low ≡ low
+            grounded alone = (subst (Ground low at.part at.low) alone kept.ground).1
+        by_part (suc key) is =
+            settled-by steady it extents lines fine base Shared permissions entry certified at s t meet line
+              (subst (λ n. is_pointed steady it extents n meet.part meet.node (some line) ≡ true) (sym is)
+                (other-line key meet.part at.name meet.node line (subst (λ n. part_at it n ≡ some meet.part) is meet.is_part) meet.is_there is_line))
+
+    -- ### Along the run
+
+    one-of : (from : ℕ) (known : Known) (line : Line) (name : ℕ) (names : List ℕ) → IsOneOf name names
+        → all_onto steady it extents h reach facts spills counts lengths rests exacts from known line names ≡ true
+        → is_so_onto steady it extents h reach facts spills counts lengths rests exacts from known line name (look_up it.main.nodes name) ≡ true
+    one-of _ _ _ _ [] there _ = elim there [ ]
+    one-of from known line name (_ ∷ _) is_first is =
+        (both (is_so_onto steady it extents h reach facts spills counts lengths rests exacts from known line name (look_up it.main.nodes name)) _ is).0
+    one-of from known line name (other ∷ rest) (is_later there) is =
+        one-of from known line name rest there
+          (both (is_so_onto steady it extents h reach facts spills counts lengths rests exacts from known line other (look_up it.main.nodes other)) _ is).1
+
+    not-number : (n : ℕ) → secret ≡ number n → ⊥
+    not-number _ is = grind_qf
+
+    not-kept : (e : ℕ) → secret ≡ K.kept e → ⊥
+    not-kept _ is = grind_qf
+
+    -- What still holds what was passed.
+    kept-is : (at : Position) (s t : State) (meet : Meet at s t) → at.part ≡ 0 → (r e : ℕ) → e < 16
+        → value_of it.main.layout meet.node.known r ≡ K.kept e → s.core.gpr r ≡ first e
+    unfolding pointing
+    kept-is at s t meet zero_is r e real is =
+        by_held (subst (λ v. Agrees base at.low meet.outer meet.part.layout v (s.core.gpr r) (t.core.gpr r))
+          (subst (λ (p : Part). value_of p.layout meet.node.known r ≡ K.kept e) (first-part at.part meet.part zero_is meet.is_part) is) (meet.alike.values r)).1
+      where
+        given : meet.outer.one e ≡ first e
+        given = meet.promised.1.1.1 zero_is e ∙ sym (first_is e real)
+        by_held : Held (meet.outer.one e) (meet.outer.other e) (s.core.gpr r) (t.core.gpr r) → s.core.gpr r ≡ first e
+        by_held (inl (held, _)) = held ∙ given
+        by_held (inr (held, _)) = let given = given in let below = small e in omega
+
+    keeps : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+        → look_up lines meet.node.at ≡ some line
+        → (to : Position) (s' t' : State)
+        → exec line.inst (base + line.next) s.core ≡ some s'
+        → Leads it at meet.part meet.node to
+        → Meet to s' t'
+        → Kept at s
+        → Kept to s'
+    unfolding pointing Ground Resting name_of
+    keeps at s t meet line is_line to s' t' ran leads meet' kept = by_way to leads meet'
+      where
+        here : Followed at s t meet line
+        here = follows-here at s t meet line is_line (settled at s t meet line is_line kept).0
+
+        same : (a : ℕ) → Counts at.waiting a → s'.core.mem a ≡ s.core.mem a
+        same a counts =
+            untouched a meet.part.layout steady meet.node.marks meet.node.known s.core line.inst line.next (base + line.next) here.there s' here.follows ran
+              (spared lines it base Shared permissions care.Promise at.low meet.part.layout at.waiting a (shows s.core steady line.inst)
+                (settled at s t meet line is_line kept).2
+                (counts-above lines it base Shared permissions care.Promise at.waiting _ meet.outer meet.part at.low s.core.mem t.core.mem a meet.waits counts) counts)
+
+        -- While something waits, what is said is about where that comes back.
+        while : (w : Waiting) (rest : List Waiting) → at.waiting ≡ w ∷ rest → So-at (name_of w.onto rest) s'.core
+        while w rest is =
+            waits-on w rest at.part at.low at.name s.core s'.core (subst (Ground low at.part at.low) is kept.ground) (subst Resting is kept.resting)
+              (λ a there. same a (subst (λ l. Counts l a) (sym is) there)) (subst (λ l. So-at (name_of at.name l) s.core) is kept.now)
+
+        first-so : at.waiting ≡ [] → (at.part ≡ 0) × ((at.low ≡ low) × (So-at at.name s.core))
+        first-so is =
+            let (zero_is, stays) = subst (Ground low at.part at.low) is kept.ground in
+            (zero_is, (stays, subst (λ l. So-at (name_of at.name l) s.core) is kept.now))
+
+        main_follows : at.part ≡ 0 → follow it.main.layout steady meet.node.marks line.inst line.next meet.node.known ≡ some here.there
+        main_follows zero_is =
+            subst (λ (p : Part). follow p.layout steady meet.node.marks line.inst line.next meet.node.known ≡ some here.there)
+              (sym (first-part at.part meet.part zero_is meet.is_part)) here.follows
+
+        by_way : (to : Position) → Leads it at meet.part meet.node to → Meet to s' t' → Kept to s'
+        by_way _ (onto_node name no_call is_one) meet' =
+            record { ground = kept.ground; resting = kept.resting; now = by_waiting at.waiting refl }
+          where
+            by_waiting : (l : List Waiting) → at.waiting ≡ l → So-at (name_of name l) s'.core
+            by_waiting (w ∷ rest) is = while w rest is
+            by_waiting [] is =
+                let (zero_is, (stays, so)) = first-so is in
+                let in_it = in-main at s t meet line is_line zero_is stays so in
+                let goes =
+                  subst (λ o. by_calls steady it extents h reach facts spills counts lengths rests exacts at.name meet.node line o meet.node.ahead ≡ true) no_call in_it.goes_on in
+                let onto =
+                  subst (λ o. is_so_onto steady it extents h reach facts spills counts lengths rests exacts at.name meet.node.known line name o ≡ true)
+                    (subst (λ (p : Part). look_up p.nodes name ≡ some meet'.node) (sym (first-part at.part meet'.part zero_is meet'.is_part)) meet'.is_there)
+                    (one-of at.name meet.node.known line name meet.node.ahead is_one goes) in
+                let then = stood (record at { name = name }) s' t' meet' zero_is stays in
+                let l = length_at lengths at.name in
+                let k = its at.name in
+                step at.name meet.node.known s.core so in_it.stands_so meet.node.marks line here.there s' (main_follows zero_is) ran meet'.node.at meet'.places.0
+                  meet'.node.known then.at_home then.at_number (kept-is (record at { name = name }) s' t' meet' zero_is) name
+                  (I.goes-there first small it.main.layout h reach facts spills counts l rests exacts low room fits at_own off k meet.node.known s.core so.known so.tally so.exact
+                    in_it.stands_so.at_frame in_it.stands_so.at_top so.left steady meet.node.marks line base meet'.node.at here.there s' (main_follows zero_is) ran
+                    meet'.places.0 code_room _ onto)
+        by_way _ (into_call callee onto low' g slots called ahead is_g) meet' =
+            record { ground = kept.ground; resting = rests_there at.waiting refl; now = by_waiting at.waiting refl }
+          where
+            entry-is : look_up g.nodes g.entry ≡ some meet'.node
+            entry-is = subst (λ (p : Part). look_up p.nodes g.entry ≡ some meet'.node) (some-injective _ _ (sym meet'.is_part ∙ is_g)) meet'.is_there
+
+            comes_so : at.waiting ≡ [] → comes_back_so steady it extents h reach facts spills counts lengths rests exacts at.name meet.node.known line (some meet'.node)
+                (look_up it.main.nodes onto) onto ≡ true
+            comes_so is =
+                let (zero_is, (stays, so)) = first-so is in
+                let in_it = in-main at s t meet line is_line zero_is stays so in
+                let goes =
+                  subst (λ o. by_calls steady it extents h reach facts spills counts lengths rests exacts at.name meet.node line o [ onto ] ≡ true) called
+                    (subst (λ l. by_calls steady it extents h reach facts spills counts lengths rests exacts at.name meet.node line meet.node.calls l ≡ true) ahead in_it.goes_on) in
+                subst (λ o. comes_back_so steady it extents h reach facts spills counts lengths rests exacts at.name meet.node.known line o (look_up it.main.nodes onto) onto ≡ true)
+                  (ap (entry_of steady it extents h reach facts spills counts lengths rests exacts) is_g ∙ entry-is) goes
+
+            both-so : at.waiting ≡ []
+                → (so_there steady it extents h reach facts spills counts lengths rests exacts at.name meet.node.known line meet'.node.at nothing_at_all onto ≡ true)
+                  × (all_rests steady it extents h reach facts spills counts lengths rests exacts slots onto ≡ true)
+            both-so is = by_node (look_up it.main.nodes onto) refl (comes_so is)
+              where
+                by_node : (o : Option Node) → look_up it.main.nodes onto ≡ o
+                    → comes_back_so steady it extents h reach facts spills counts lengths rests exacts at.name meet.node.known line (some meet'.node) o onto ≡ true
+                    → (so_there steady it extents h reach facts spills counts lengths rests exacts at.name meet.node.known line meet'.node.at nothing_at_all onto ≡ true)
+                      × (all_rests steady it extents h reach facts spills counts lengths rests exacts slots onto ≡ true)
+                by_node none _ missing = absurd (never missing)
+                by_node (some n) there so =
+                    let (now, resting) =
+                      both (so_there steady it extents h reach facts spills counts lengths rests exacts at.name meet.node.known line meet'.node.at nothing_at_all onto) _ so in
+                    let slots_are : slots ≡ n.known.slots =
+                      meet'.promised.1.1.0.0 it.main n (subst (λ m. part_at it m ≡ some it.main) (sym (first-so is).0) refl) there in
+                    (now, subst (λ l. all_rests steady it extents h reach facts spills counts lengths rests exacts l onto ≡ true) (sym slots_are) resting)
+
+            rests_there : (l : List Waiting) → at.waiting ≡ l → Resting (record { part = at.part; low = at.low; onto = onto; slots = slots } ∷ at.waiting)
+            rests_there [] is = subst (λ l. Resting (record { part = at.part; low = at.low; onto = onto; slots = slots } ∷ l)) (sym is) (both-so is).1
+            rests_there (w ∷ rest) is =
+                subst (λ l. Resting (record { part = at.part; low = at.low; onto = onto; slots = slots } ∷ l)) (sym is) (subst Resting is kept.resting)
+
+            by_waiting : (l : List Waiting) → at.waiting ≡ l → So-at (name_of onto l) s'.core
+            by_waiting (w ∷ rest) is = while w rest is
+            by_waiting [] is =
+                let (zero_is, (stays, so)) = first-so is in
+                let in_it = in-main at s t meet line is_line zero_is stays so in
+                step at.name meet.node.known s.core so in_it.stands_so meet.node.marks line here.there s' (main_follows zero_is) ran meet'.node.at meet'.places.0
+                  nothing_at_all (λ _ unsaid. absurd (never unsaid)) (λ _ n unsaid. absurd (not-number n unsaid)) (λ _ e _ unsaid. absurd (not-kept e unsaid)) onto (both-so is).0
+        by_way _ (back_to w rest waits _ _) meet' =
+            record {
+              ground = subst (Ground low at.part at.low) waits kept.ground;
+              resting = tail rest (subst Resting waits kept.resting);
+              now = while w rest waits;
+            }
+          where
+            tail : (l : List Waiting) → Resting (w ∷ l) → Resting l
+            tail [] _ = tt
+            tail (_ ∷ _) is = is
+
+    pub all-vouched : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Kept at s → Vouched steady base Shared lines it n at s t
+    all-vouched = discharged-with steady lines it certified base Shared permissions care Kept keeps settled
+
+-- ## Two calls
+
+-- All that the certificate claims of the two runs is so.
+pub vouched-across : (steady : Op → Bool) (lines : Code) (it : Certificate) (extents : Reach) (h : Home) (reach : List Span) (facts : Tree Facts)
+    (spills : Tree (List Spill)) (counts : Tree Count) (lengths : Tree ℕ) (rests : Tree Standing) (exacts : Tree Exact)
+    → check steady lines it ≡ true
+    → all_across steady it extents h reach facts spills counts lengths rests exacts lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → P.OffStack base low Shared it.main.layout s.core.gpr (reached_by extents 0)
+    → Every (Elsewhere base low Shared it.main.layout) s.core.gpr reach
+    → Every (λ a. ¬ Shared a) s.core.gpr reach
+    → (steps : ℕ)
+    → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+unfolding pointing Ground Resting name_of
+vouched-across steady lines it extents h reach facts spills counts lengths rests exacts checked across base low Shared s t room small placed same through off beside steps =
+    all-vouched steady lines it extents h reach facts spills counts lengths rests exacts across (certified_by steady lines it checked) base Shared s.core.perm low first room
+      placed.room first_small constants s.core.gpr (entered-is low h s.core) fits refl off_first placed.off_stack beside_first steps _ s t
+      (meets-first steady lines it checked base low Shared s t
+        (pointing steady it extents lines (fine steady lines it extents h reach facts spills counts lengths rests exacts across) base Shared s.core.perm s.core.gpr)
+        (λ _. refl,
+          ((λ part is_part.
+              subst (λ (p : Part). Clear base Shared low p.layout [] s.core.gpr (reached_by extents 0)) (some-injective _ _ is_part)
+                (off-clear base low Shared it.main.layout s.core.gpr (reached_by extents 0) placed.room through)), (tt, λ _ _. refl))) placed same)
+      kept_first
+  where
+    first : ℕ → ℕ
+    first = entered low h s.core
+    begins : Begun steady lines it extents h reach facts spills counts lengths rests exacts across
+    begins = begun steady lines it extents h reach facts spills counts lengths rests exacts across
+    fits : Fitting it.main.layout h
+    fits = fitting it.main.layout h begins.fits
+    first_small : (r : ℕ) → first r < 2 ^ 64
+    first_small r = by_test (eqb r own)
+      where
+        by_real : (real : Bool) → cond real (s.core.gpr r) ((r - 32) % 2 ^ 64) < 2 ^ 64
+        by_real true = small r
+        by_real false = omega
+        by_test : (test : Bool) → cond test (low + h.at) (cond (ltb r own) (s.core.gpr r) ((r - 32) % 2 ^ 64)) < 2 ^ 64
+        by_test true = let a = placed.room in let b = fits.whole in omega
+        by_test false = by_real (ltb r own)
+    constants : (n : ℕ) → n < 2 ^ 64 → first (n + 32) ≡ n
+    constants n below = by_test (eqb (n + 32) own) refl (ltb (n + 32) own) refl
+      where
+        by_test : (one : Bool) → eqb (n + 32) own ≡ one → (two : Bool) → ltb (n + 32) own ≡ two
+            → cond one (low + h.at) (cond two (s.core.gpr (n + 32)) ((n + 32 - 32) % 2 ^ 64)) ≡ n
+        by_test true is _ _ = let same = is-eqb _ _ is in absurd omega
+        by_test false _ true is = let less : n + 32 < own = grind_qf in absurd omega
+        by_test false _ false _ = omega
+    off_first : Every (OffStack low it.main.layout.span) first reach
+    off_first = every-real (OffStack low it.main.layout.span) low h s.core reach begins.real off
+    beside_first : Every (λ a. ¬ Shared a) first reach
+    beside_first = every-real (λ a. ¬ Shared a) low h s.core reach begins.real beside
+    left_first : (st : Standing) → restarts it.main.layout (length_at lengths it.main.entry) nothing_at_all at_first [] st ≡ true
+        → I.IsLeft first first_small it.main.layout h reach facts spills counts (length_at lengths it.main.entry) rests exacts low placed.room fits refl off_first st s.core
+    left_first gone is = absurd (never is)
+    left_first (rest_is st) is =
+        begins-again first first_small constants it.main.layout low (length_at lengths it.main.entry) nothing_at_all at_first [] s.core (entered-holds low h s.core)
+          (λ _ n unsaid. absurd (not_number n unsaid)) (λ _ e _ unsaid. absurd (not_kept e unsaid)) st tt is
+      where
+        not_number : (n : ℕ) → secret ≡ number n → ⊥
+        not_number _ is = grind_qf
+        not_kept : (e : ℕ) → secret ≡ K.kept e → ⊥
+        not_kept _ is = grind_qf
+    nothing_counted : Counted (rule_of h) first h.top 0 0 (λ _. unclear) true none true true none s.core
+    nothing_counted = record {
+      below = fits.some_room;
+      whole = none-left h.step;
+      enough = tt;
+      there = λ lost. grind_qf;
+      parts_are = λ _. tt;
+      zero_is = λ _. refl;
+      test_is = tt;
+      round_is = λ _. refl;
+      low_is = tt;
+    }
+    kept_first : Kept steady lines it extents h reach facts spills counts lengths rests exacts across (certified_by steady lines it checked) base Shared s.core.perm low first room
+        placed.room first_small constants s.core.gpr (entered-is low h s.core) fits refl off_first placed.off_stack beside_first (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s
+    kept_first = record {
+      ground = (refl, refl);
+      resting = tt;
+      now = record {
+        known = facts-give first at_first (facts_at facts it.main.entry) s.core begins.facts_so (entered-holds low h s.core);
+        saved = spills-give first first_small it.main.layout low s.core.mem [] [] (spills_at spills it.main.entry) (λ _. omega) begins.spills_so tt;
+        tally =
+          (0, count-gives (rule_of h) first h.top at_first first 0 0 _ _ _ _ _ _ (count_at counts it.main.entry) s.core (entered-holds low h s.core) begins.count_so nothing_counted);
+        left = left_first (rest_at rests it.main.entry) begins.left_so;
+        exact =
+          exact-gives low unknown (exact_at exacts it.main.entry) s.core.gpr s.core.mem s.core.flags begins.exact_so
+            (record { regs = λ _. tt; bytes = tt; flags = tt });
+      };
+    }
+
+-- Whatever the secrets are, two calls look the same to a watcher, for a function that keeps a state in its own part of the stack and
+-- calls others. Its own stores through a pointer are in the state, or in bytes that the caller says are off that part of the stack
+-- and not public. Those of the functions that it calls are in what it hands to them.
+pub same-across : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (extents : Reach) (h : Home) (reach : List Span)
+    (facts : Tree Facts) (spills : Tree (List Spill)) (counts : Tree Count) (lengths : Tree ℕ) (rests : Tree Standing) (exacts : Tree Exact)
+    → Careful steady
+    → check steady lines it ≡ true
+    → flags_settled labels lines it ≡ true
+    → are_inside it.main.layout lines ≡ true
+    → all_across steady it extents h reach facts spills counts lengths rests exacts lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → P.OffStack base low Shared it.main.layout s.core.gpr (reached_by extents 0)
+    → Every (Elsewhere base low Shared it.main.layout) s.core.gpr reach
+    → Every (λ a. ¬ Shared a) s.core.gpr reach
+    → (steps : ℕ)
+    → watched steady lines base steps s ≡ watched steady lines base steps t
+same-across steady lines it labels extents h reach facts spills counts lengths rests exacts careful checked settled inside across base low Shared s t room small placed same
+      through off beside steps =
+    same-to-a-watcher steady lines it labels careful checked settled inside base low Shared s t room placed same steps
+      (vouched-across steady lines it extents h reach facts spills counts lengths rests exacts checked across base low Shared s t room small placed same through off beside steps)

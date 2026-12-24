@@ -723,6 +723,7 @@ arguments-agree base low outer layout m n at (public_here ∷ rest) same fits =
             subst (λ a. m a ≡ n a) e (same 0 (sym is) k below) in
         (record {
           bytes = λ _. bytes; inside = omega; value = load_bytes_alike m n 8 (low + at) (low + at) bytes;
+          digits = λ _ never. grind_qf;
         }, others)
 
 -- Two calls that can be compared meet where the certificate begins.
@@ -763,6 +764,7 @@ known-first steady lines it Promise is base low Shared s t placed same =
           value =
             (load_bytes_alike s.core.mem t.core.mem 8 (low + it.main.layout.depth) (low + it.main.layout.depth) same.return_address,
               same.returns_away.0, same.returns_away.1);
+          digits = λ _ never. grind_qf;
         },
           arguments-agree base low (first_entered lines base s t) it.main.layout s.core.mem t.core.mem (it.main.layout.depth + 8)
             it.main.arguments same.public_arguments room_for)
