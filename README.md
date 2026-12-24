@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the two steps of ML-KEM-768 that agree on a shared key, and SHA3-256 of a whole message. They also cover a server's half of X25519MLKEM768, [up to one check](#x25519mlkem768-the-servers-half).**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the two steps of ML-KEM-768 that agree on a shared key, and SHA3-256 of a whole message. They also cover the steps of X25519MLKEM768 in which the server and the client each work out the shared key, [up to one check](#x25519mlkem768-the-servers-half) for the server and [two](#x25519mlkem768-the-clients-last-step) for the client.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -86,7 +86,7 @@ X25519MLKEM768 does two key agreements at once, X25519 and ML-KEM-768, and joins
 
 The code is from Mike Kelly's [rattle-x25519mlkem768](https://github.com/mikekelly/rattle-x25519mlkem768), which puts his X25519 and ML-KEM libraries together. Its README says: "Constant time is not claimed".
 
-The function is `server_respond`, which does all that a server does with what a client sent: the sender's whole ML-KEM operation from above, then X25519 with its own secret, and then its own public key. With all that it calls, that is 36 functions, 52,380 bytes of compiled code, the most of all the proofs here.
+The function is `server_respond`, which does all that a server does with what a client sent: the sender's whole ML-KEM operation from above, then X25519 with its own secret, and then its own public key. With all that it calls, that is 36 functions, 52,380 bytes of compiled code.
 
 **This claim has an exception in it, and it is part of the theorem.** If X25519 gives all zeros, something is wrong with what the client sent, and TLS wants the connection refused. So the function checks for that, wipes its results and tells its caller. That check looks at something that comes from the secret, so in principle the code could go two ways here.
 
@@ -94,7 +94,26 @@ The function is `server_respond`, which does all that a server does with what a 
 
 Nobody has to know beforehand which of the two it is. After such a parting the theorem says nothing. I don't think that two such calls can ever part: by the mathematics of the curve, whether the result is all zeros depends only on what the client sent, not on the secret. But that is an argument on paper, in the proof guide, which the proof checker hasn't seen.
 
-What the observer sees may depend on what the client sent, which isn't secret. The other conditions are like those for encapsulation, here for the two results of 1,120 and 64 bytes, with about 44,700 bytes of room on the stack. Neither result may be written over what the client sent, or over a table of constants in the program, which has to be public. The [proof guide](docs/PROOF.md#x25519mlkem768-the-servers-whole-half) has the full list. It rests on the same extra assumption about `andps`, `andnps` and `orps`. How the secrets are made isn't part of this function, and they have to be good ones.
+What the observer sees may depend on what the client sent, which isn't secret. The other conditions are like those for encapsulation, here for the two results of 1,120 and 64 bytes, with about 44,700 bytes of room on the stack. Neither result may be written over what the client sent, or over a table of constants in the program, which has to be public. The [proof guide](docs/PROOF.md#x25519mlkem768-where-two-calls-may-part) has the full list. It rests on the same extra assumption about `andps`, `andnps` and `orps`. How the secrets are made isn't part of this function, and they have to be good ones.
+
+### X25519MLKEM768, the client's last step
+
+The client starts the exchange. It makes a private key for each of the two methods, sends the public keys, and gets the server's answer. The function `client_finish` of the same library then works out the shared key: it opens the server's box with the ML-KEM key, and does X25519 with the other one. With all that it calls, that is 37 functions, 55,886 bytes of compiled code, the most of all the proofs here.
+
+The ML-KEM private key has the public key and its hash inside, 1,216 bytes that anyone may know. Those have to be the same in both calls. All else in the private key is secret.
+
+**This claim has two exceptions in it.** The function makes two checks on something that comes from a secret, and tells its caller when one fails:
+
+| The check | When it fails |
+| --- | --- |
+| Is a number in the secret part of the ML-KEM key too large? | Only if the key is damaged or made up. A key that was made as it should be never has one. |
+| Did X25519 give all zeros? | If the server sent one of a few bad values. TLS wants the connection refused then. |
+
+> Call the function twice, from the same place and with the same pointers, with private keys that have the same ML-KEM public key in them, but with **different secrets and different answers from the server**. The observer **sees exactly the same both times**, or sees exactly the same up to one of those two checks, where the two calls go different ways.
+
+Unlike for the server, two calls can really part here, and the proof checker has confirmed an example for each check. (The one for the second check uses a damaged key.) After such a parting the theorem says nothing, also not about how much it shows. With a damaged key it may show which number was too large.
+
+The theorem names two places in the compiled code. That they are these two checks is my reading of the code. The other conditions are like those for the server, here for the 64 bytes of the result, with about 52,300 bytes of room on the stack. The [proof guide](docs/PROOF.md#x25519mlkem768-where-two-calls-may-part) has them all. It rests on the same extra assumption about `andps`, `andnps` and `orps`.
 
 ### SHA3-256 of a whole message
 
@@ -153,7 +172,7 @@ You need Python 3.10 or later, and:
 - on Ubuntu 24.04, `sudo apt install git build-essential gawk rustup`
 - on macOS, [rustup](https://rustup.rs) and `brew install bash coreutils findutils gnu-sed grep gawk`
 
-Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Setup took 3 minutes here on 16 cores, and verifying 15. With fewer cores, verifying takes longer, as fewer checks run side by side: with 4, allow an hour and a half.
+Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Verifying takes up to 12 GB for one of the largest checks, or 8 GB where there is less, and runs more of them side by side if there is room. Setup took 3 minutes here on 16 cores with 48 GB, and verifying 33. With 4 cores, allow three hours for verifying.
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
@@ -233,6 +252,12 @@ ok              Server8: with no axioms, no gaps and nothing assumed
 ok              Server24: with no axioms, no gaps and nothing assumed
 ok              Server40: with no axioms, no gaps and nothing assumed
 ok              Server56: with no axioms, no gaps and nothing assumed
+ok      proved: the client's last step of X25519MLKEM768 is constant-time up to two branches, for each way that the stack can lie
+ok              ClientExample: with no axioms, no gaps and nothing assumed
+ok              Client8: with no axioms, no gaps and nothing assumed
+ok              Client24: with no axioms, no gaps and nothing assumed
+ok              Client40: with no axioms, no gaps and nothing assumed
+ok              Client56: with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
 ok      key agreement: refused if it writes 31 bytes, not 32
@@ -311,7 +336,18 @@ ok      X25519MLKEM768, the server: refused if it writes 63 bytes of shared secr
 ok      X25519MLKEM768, the server: refused if an index is below 991, not 992
 ok      X25519MLKEM768, the server: refused if `andps`, `andnps` and `orps` don't count as steady
 ok      X25519MLKEM768, the server: refused if the X25519 secret's address may differ too
-All as claimed, in 887 seconds.
+ok      X25519MLKEM768, the client: a copy of the certificate is accepted
+ok      X25519MLKEM768, the client: refused if the code has another first byte
+ok      X25519MLKEM768, the client: refused if two calls look the same though a number in one key is too large
+ok      X25519MLKEM768, the client: refused if two calls look the same whatever X25519 gives
+ok      X25519MLKEM768, the client: refused if nothing marks the two branches where two calls may part
+ok      X25519MLKEM768, the client: refused if the last byte of the public key's hash may be secret
+ok      X25519MLKEM768, the client: refused if it writes 63 bytes of shared secret, not 64
+ok      X25519MLKEM768, the client: refused if nothing is said of single bytes that are the same
+ok      X25519MLKEM768, the client: refused if a load of such bytes isn't marked
+ok      X25519MLKEM768, the client: refused if `andps`, `andnps` and `orps` don't count as steady
+ok      X25519MLKEM768, the client: refused if the private key's address may differ too
+All as claimed, in 1980 seconds.
 ```
 
 </details>
@@ -333,8 +369,8 @@ It doesn't know which values are secret. It works out which parameters have to b
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. Apart from [three that ML-KEM uses](#ml-kem-768-decapsulation), all that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`, `vmovss`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
-- **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault (for the server's half of X25519MLKEM768, before the two part), or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these fourteen functions are covered.** Of ML-KEM, making a key isn't, nor reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of X25519MLKEM768, the client's half isn't: making what it sends, and working out the key from the answer. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+- **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault (for X25519MLKEM768, before the two part), or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
+- **Only these fifteen functions are covered.** Of ML-KEM, making a key isn't, nor reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of X25519MLKEM768, the client's first step isn't: making its keys and what it sends. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own builds of the libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -360,6 +396,7 @@ A **certificate** lists, for every instruction, what two calls with different se
 | `MlKemEncaps8`, `24`, `40`, `56`, and [`MlKemEncapsExample.antt`](proof/src/MlKemEncapsExample.antt) | the same for the step that makes the box |
 | `MlKemSend8`, `24`, `40`, `56`, and [`MlKemSendExample.antt`](proof/src/MlKemSendExample.antt) | the same for the sender's whole operation |
 | `Server8`, `24`, `40`, `56`, and [`ServerExample.antt`](proof/src/ServerExample.antt) | the same for the server's half of X25519MLKEM768, up to one check |
+| `Client8`, `24`, `40`, `56`, and [`ClientExample.antt`](proof/src/ClientExample.antt) | the same for the client's last step, up to two checks, and calls that part at each |
 | [`Hash.antt`](proof/src/Hash.antt) | the same for SHA3-256 of a whole message (23,800 lines) |
 | [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for the steps of SHA-3 |
 | [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |

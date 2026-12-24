@@ -1,0 +1,99 @@
+-- Which single bytes are followed at each node of a certificate, worked out from the places where that is said anew.
+--
+-- Carrying makes the nodes. This goes over them once more, in the order of their names. Nothing rests on this file: the checker asks of
+-- every node that what is said there follows from the one before.
+
+from Prim.Native.Nat use ℕ
+from Timing.Bytewise use nothing_followed, only_released, then_followed
+from Timing.Checker use Node
+from Timing.Copied use Lane
+from Timing.Exact use Byte
+from Timing.SameBytes use Followed, is_followed
+from Timing.Known use Known, Layout
+from Timing.Outward use goes_out
+from Timing.Pointed use Extent
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
+from Timing.Within use Range, Table, misses_at, no_range
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- From the node of this name on, this is followed.
+pub record From : Type 0 where
+  pub name : ℕ
+  pub follow : Followed
+
+abbrev pub nothing : Followed
+nothing = record { bytes = []; lanes = [] }
+
+abbrev still_bytes : (now : List Byte) → List Byte → List Byte
+still_bytes _ [] = []
+still_bytes now (b ∷ rest) = cond (is_followed now b.place) (b ∷ still_bytes now rest) (still_bytes now rest)
+
+abbrev is_there : List Lane → Lane → Bool
+is_there [] _ = false
+is_there (h ∷ rest) l = (eqb h.reg l.reg && eqb h.place l.place) || is_there rest l
+
+abbrev still_lanes : (now : List Lane) → List Lane → List Lane
+still_lanes _ [] = []
+still_lanes now (l ∷ rest) = cond (is_there now l) (l ∷ still_lanes now rest) (still_lanes now rest)
+
+-- Of what was followed, what still is.
+abbrev still : (now before : Followed) → Followed
+still now before = record { bytes = still_bytes now.bytes before.bytes; lanes = still_lanes now.lanes before.lanes }
+
+record Going : Type 0 where
+  follows : Tree Followed
+  now : Followed
+  rest : List From
+
+mod _ (lines : Code) (layout : Layout) (written told : List Extent) (table : Table) (ranges : Tree Range) where
+  abbrev range_of : Option Range → Range
+  range_of none = no_range
+  range_of (some r) = r
+
+  abbrev past_line : ℕ → Node → Followed → Option Line → Followed
+  past_line _ _ _ none = nothing
+  past_line name node f (some line) =
+      still (then_followed told layout node.known (misses_at layout table (goes_out written layout) 1 node.known (range_of (look_up ranges name)).facts) f line.inst) f
+
+  abbrev past : ℕ → Node → Followed → Followed
+  past name node f = cond (nothing_followed f) nothing (past_line name node f (look_up lines node.at))
+
+  abbrev is_leaf : Tree Followed → Bool
+  is_leaf leaf = true
+  is_leaf (fork _ _ _ _) = false
+
+  abbrev thin : ℕ → Followed → Tree Followed → Tree Followed → Tree Followed
+  thin name f less more = cond (nothing_followed f && (is_leaf less && is_leaf more)) leaf (fork name f less more)
+
+  -- What is said anew at this node, if anything is.
+  abbrev turned : ℕ → Going → Going
+  turned _ (record { follows = l; now = f; rest = [] }) = record { follows = l; now = f; rest = [] }
+  turned name (record { follows = l; now = f; rest = r ∷ rest }) =
+      cond (eqb r.name name) (record { follows = l; now = r.follow; rest = rest }) (record { follows = l; now = f; rest = r ∷ rest })
+
+  abbrev joined : ℕ → Going → Going → Going
+  joined name less more = record { follows = thin name less.now less.follows more.follows; now = more.now; rest = more.rest }
+
+  abbrev onward : ℕ → Node → Going → (Followed → List From → Going) → Going
+  onward name node less more = joined name less (more (past name node less.now) less.rest)
+
+  abbrev going : Tree Node → Followed → List From → Going
+  going leaf f rest = record { follows = leaf; now = f; rest = rest }
+  going (fork name node less more) f rest = onward name node (turned name (going less f rest)) (going more)
+
+  abbrev pub followed_from : Tree Node → List From → Tree Followed
+  followed_from nodes said = (going nodes nothing said).follows
+
+-- With the claim that the load at this node gives the same in both, which the checker allows if its bytes are followed.
+abbrev pub may_load : (name : ℕ) → Tree Node → Tree Node
+may_load _ leaf = leaf
+may_load name (fork key node less more) =
+    cond (eqb key name) (fork key (record node { marks = only_released }) less more)
+      (fork key node (may_load name less) (may_load name more))
+
+abbrev pub may_load_at : (names : List ℕ) → Tree Node → Tree Node
+may_load_at [] nodes = nodes
+may_load_at (name ∷ rest) nodes = may_load name (may_load_at rest nodes)

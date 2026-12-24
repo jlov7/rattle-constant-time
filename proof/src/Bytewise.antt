@@ -1,0 +1,301 @@
+-- What the checker's proof gives for bytes that are followed one by one.
+--
+-- Followed says how bytes that are the same in two runs stay so. It asks for some facts of each run, and for the bytes that are the
+-- same for another reason. Here both follow from what holds at every node of a certificate.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Copied use Small
+from Timing.SameBytes use Fits, Followed, Same, Same-bytes, Same-lanes, after_followed, all_same, held, is_followed, kept-same, opened-so, same-at, same-load
+from Timing.Known use Known, Layout, Marks, Slot, Stretch, Value, beyond, code, frame, home, is_public, kept, locate, number, public, saved, secret, value_of
+from Timing.Opened use Open
+from Timing.Pointed use Extent, is_given, is_within
+from Timing.Relation use Agrees, Alike, Entered, Held, SlotsAgree, both, locate-agrees, same_address
+from Timing.Exact use Byte
+from Timing.Copied use Lane
+from Timing.Statement use AsMarked, ReadsAsMarked, WritesAsMarked
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Inst, Mem-Type as Mem
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, vec, whole
+from RattleLemmas.Memory use Permission
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from RattleLanguage.Options use is_some
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The test
+
+-- A byte of a slot that is the same in both.
+abbrev pub in_public : List Slot → (place : ℕ) → Bool
+in_public [] _ = false
+in_public (s ∷ rest) place = (is_public s.value && (leb s.at place && ltb place (s.at + s.size))) || in_public rest place
+
+abbrev pub slot_open : List Slot → Value → ℕ → Bool
+slot_open slots (frame j) i = in_public slots (j + i)
+slot_open _ _ _ = false
+
+mod _ (told : List Extent) (layout : Layout) (k : Known) where
+  -- The byte `i` after where `m` points is told to be public, or it was stored as something that is.
+  abbrev pub byte_open : Mem → ℕ → Bool
+  byte_open m i = is_given told (locate layout k m) i 1 || slot_open k.slots (locate layout k m) i
+
+-- A store only counts as missing a place if it goes to the same place in both.
+abbrev pub off_in_both : Layout → Known → (Mem → (size place : ℕ) → Bool) → Mem → (size place : ℕ) → Bool
+off_in_both layout k off m size place = is_public (locate layout k m) && off m size place
+
+-- ## It is so
+
+told-within : (Shared : ℕ → Type 0) (first : ℕ → ℕ) (told : List Extent) (r at : ℕ) → Open Shared first told → is_within told r at 1 ≡ true
+    → (first r + at < 2 ^ 64) × Shared (first r + at)
+told-within _ _ [] _ _ _ never = grind_qf
+told-within Shared first (e ∷ rest) r at ((ends, public_there), others) is =
+    by_first (eqb e.register r && (leb e.from at && leb (at + 1) e.to)) refl is λ later. told-within Shared first rest r at others later
+  where
+    by_first : (test : Bool) → (eqb e.register r && (leb e.from at && leb (at + 1) e.to)) ≡ test → (test || is_within rest r at 1) ≡ true
+        → (is_within rest r at 1 ≡ true → (first r + at < 2 ^ 64) × Shared (first r + at)) → (first r + at < 2 ^ 64) × Shared (first r + at)
+    by_first true here _ _ =
+        let (same, inside) = both (eqb e.register r) _ here in
+        let (from, to) = both (leb e.from at) _ inside in
+        let same : e.register ≡ r = grind_qf in
+        let from : e.from ≤ at = grind_qf in
+        let to : at < e.to = grind_qf in
+        subst (λ q. (first q + at < 2 ^ 64) × Shared (first q + at)) same (omega, public_there at from to)
+    by_first false _ later go_on = go_on later
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
+    (room : low + layout.span < 2 ^ 64) (alike : Alike base low outer layout Shared permissions k c d) where
+  slot-same : (slots : List Slot) (place : ℕ) → SlotsAgree base low outer layout c.mem d.mem slots → in_public slots place ≡ true → c.mem (low + place) ≡ d.mem (low + place)
+  slot-same [] _ _ never = grind_qf
+  slot-same (s ∷ rest) place (this, others) is =
+      by_first (is_public s.value && (leb s.at place && ltb place (s.at + s.size))) refl is λ later. slot-same rest place others later
+    where
+      by_first : (test : Bool) → (is_public s.value && (leb s.at place && ltb place (s.at + s.size))) ≡ test → (test || in_public rest place) ≡ true
+          → (in_public rest place ≡ true → c.mem (low + place) ≡ d.mem (low + place)) → c.mem (low + place) ≡ d.mem (low + place)
+      by_first true here _ _ =
+          let (open_value, inside) = both (is_public s.value) _ here in
+          let (from, to) = both (leb s.at place) _ inside in
+          let from : s.at ≤ place = grind_qf in
+          let to : place < s.at + s.size = grind_qf in
+          let e : low + s.at + (place - s.at) ≡ low + place = omega in
+          subst (λ a. c.mem a ≡ d.mem a) e (this.bytes open_value (place - s.at) omega)
+      by_first false _ later go_on = go_on later
+
+  pub byte-open : (told : List Extent) → Open Shared outer.one told → (m : Mem) (i : ℕ) → byte_open told layout k m i ≡ true
+      → c.mem (address c.gpr m + i) ≡ d.mem (address d.gpr m + i)
+  byte-open told public_there m i is = by_value (locate layout k m) refl (locate-agrees base low outer layout room Shared permissions k c d alike m) is
+    where
+      by_value : (v : Value) → locate layout k m ≡ v → Agrees base low outer layout v (address c.gpr m) (address d.gpr m)
+          → (is_given told v i 1 || slot_open k.slots v i) ≡ true → c.mem (address c.gpr m + i) ≡ d.mem (address d.gpr m + i)
+      by_value (frame j) _ (one, other, _) is =
+          let e : address c.gpr m + i ≡ low + (j + i) = omega in
+          let e' : address d.gpr m + i ≡ low + (j + i) = omega in
+          ap c.mem e ∙ slot-same k.slots (j + i) alike.slots is ∙ sym (ap d.mem e')
+      by_value (beyond r far) _ (same, there) is =
+          let given : is_within told r (far + i) 1 ≡ true = grind_qf in
+          let (small, public_byte) = told-within Shared outer.one told r (far + i) public_there given in
+          let e : outer.one r + (far + i) ≡ address c.gpr m + i = omega in
+          alike.shared _ (subst Shared e public_byte) ∙ ap (λ a. d.mem (a + i)) same
+      by_value (kept r) _ (same, held) is =
+          let given : is_within told r i 1 ≡ true = grind_qf in
+          let (small, public_byte) = told-within Shared outer.one told r i public_there given in
+          alike.shared _ (subst Shared (from-held r held small) public_byte) ∙ ap (λ a. d.mem (a + i)) same
+        where
+          from-held : (r : ℕ) → Held (outer.one r) (outer.other r) (address c.gpr m) (address d.gpr m) → outer.one r + i < 2 ^ 64
+              → outer.one r + i ≡ address c.gpr m + i
+          from-held r (inl (one, _)) small = omega
+          from-held r (inr (one, _)) small = omega
+      by_value (number _) _ _ never = grind_qf
+      by_value (code _) _ _ never = grind_qf
+      by_value (saved _) _ _ never = grind_qf
+      by_value home _ _ never = grind_qf
+      by_value public _ _ never = grind_qf
+      by_value secret _ _ never = grind_qf
+
+  pub fits-one : (off : Mem → (size place : ℕ) → Bool)
+      → ((m : Mem) (size place : ℕ) → off m size place ≡ true → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place))
+      → Small c.mem → Fits low layout k (off_in_both layout k off) c
+  fits-one off is_off small = record {
+    at_frame = λ m place here. (subst (λ v. Agrees base low outer layout v (address c.gpr m) (address d.gpr m)) here (locate-agrees base low outer layout room Shared permissions k c d alike m)).0;
+    is_off = λ m size place is. is_off m size place (both (is_public (locate layout k m)) _ is).1;
+    top = λ place here.
+      let (one, _, inside) = subst (λ v. Agrees base low outer layout v (c.gpr rsp) (d.gpr rsp)) here (alike.values rsp) in (one, inside);
+    small = small;
+  }
+
+  pub fits-other : (off : Mem → (size place : ℕ) → Bool)
+      → ((m : Mem) (size place : ℕ) → off m size place ≡ true → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place))
+      → Small d.mem → Fits low layout k (off_in_both layout k off) d
+  fits-other off is_off small = record {
+    at_frame = λ m place here. (subst (λ v. Agrees base low outer layout v (address c.gpr m) (address d.gpr m)) here (locate-agrees base low outer layout room Shared permissions k c d alike m)).1;
+    is_off = λ m size place is.
+      let (public_there, is) = both (is_public (locate layout k m)) _ is in
+      subst (λ a. (low + place < a) ⊎ (a + size ≤ low + place)) (same_address base low outer layout room Shared permissions k c d alike m public_there) (is_off m size place is);
+    top = λ place here.
+      let (_, other, inside) = subst (λ v. Agrees base low outer layout v (c.gpr rsp) (d.gpr rsp)) here (alike.values rsp) in (other, inside);
+    small = small;
+  }
+
+-- ## A load of bytes that are followed
+
+-- Such a load gives the same in both, which a mark can claim. Nothing else may be claimed of that line.
+abbrev pub only_released : Marks
+only_released = record { stray = none; guarded = false; constant = false; released = true; never = false; jumps = none; reads = none }
+
+abbrev pub is_released : Marks → Bool
+is_released marks =
+    marks.released && (not marks.never && (not (is_some marks.jumps) && (not marks.constant && (not (is_some marks.reads) && (not (is_some marks.stray) && not marks.guarded)))))
+
+pub released-is : (marks : Marks) → is_released marks ≡ true → marks ≡ only_released
+released-is marks is = by_parts marks.released marks.never marks.jumps marks.constant marks.reads marks.stray marks.guarded is
+  where
+    by_parts : (released no_run : Bool) (jumps : Option (List ℕ)) (constant : Bool) (reads : Option ℕ) (stray : Option Stretch) (guarded : Bool)
+        → (released && (not no_run && (not (is_some jumps) && (not constant && (not (is_some reads) && (not (is_some stray) && not guarded)))))) ≡ true
+        → record { stray = stray; guarded = guarded; constant = constant; released = released; never = no_run; jumps = jumps; reads = reads } ≡ only_released
+    by_parts true false none false none none false _ = refl
+    by_parts false _ _ _ _ _ _ never = grind_qf
+    by_parts true true _ _ _ _ _ never = grind_qf
+    by_parts true false (some _) _ _ _ _ never = grind_qf
+    by_parts true false none true _ _ _ never = grind_qf
+    by_parts true false none false (some _) _ _ never = grind_qf
+    by_parts true false none false none (some _) _ never = grind_qf
+    by_parts true false none false none none true never = grind_qf
+
+abbrev pub all_loads_same : (told : List Extent) → Layout → Known → List Byte → List Src → Bool
+all_loads_same _ _ _ _ [] = true
+all_loads_same told layout k l (mem m size ∷ rest) = all_same (byte_open told layout k) layout k l m 0 size && all_loads_same told layout k l rest
+all_loads_same told layout k l (_ ∷ rest) = all_loads_same told layout k l rest
+
+abbrev pub loads_followed : (told : List Extent) → Layout → Known → List Byte → Marks → Inst → Bool
+loads_followed told layout k l marks (Inst.Op _ op) = is_released marks && all_loads_same told layout k l (meaning op).reads
+loads_followed _ _ _ _ _ _ = false
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
+    (room : low + layout.span < 2 ^ 64) (alike : Alike base low outer layout Shared permissions k c d)
+    (told : List Extent) (public_there : Open Shared outer.one told) (l : List Byte) (same : Same-bytes low l c.mem d.mem) where
+  reads-released : (from : List Src) → all_loads_same told layout k l from ≡ true → ReadsAsMarked base low Shared layout only_released c d from
+  reads-released [] _ = tt
+  reads-released (mem m size ∷ rest) is =
+      let (this, others) = both (all_same (byte_open told layout k) layout k l m 0 size) _ is in
+      ((λ _ _ never. grind_qf,
+          λ _. load_bytes_alike c.mem d.mem size (address c.gpr m) (address d.gpr m)
+              (same-load (byte_open told layout k) c d (byte-open base low outer layout Shared permissions k c d room alike told public_there) low layout k l
+                (λ m place here.
+                  let (one, other, _) = subst (λ v. Agrees base low outer layout v (address c.gpr m) (address d.gpr m)) here (locate-agrees base low outer layout room Shared permissions k c d alike m) in
+                  (one, other))
+                same m size this),
+          λ _ never. grind_qf),
+        reads-released rest others)
+  reads-released (gpr _ ∷ rest) is = (tt, reads-released rest is)
+  reads-released (vec _ ∷ rest) is = (tt, reads-released rest is)
+  reads-released (mask _ ∷ rest) is = (tt, reads-released rest is)
+  reads-released (literal _ ∷ rest) is = (tt, reads-released rest is)
+  reads-released (whole _ _ ∷ rest) is = (tt, reads-released rest is)
+  reads-released (counted _ _ ∷ rest) is = (tt, reads-released rest is)
+  reads-released (spread _ ∷ rest) is = (tt, reads-released rest is)
+  reads-released (address_of _ ∷ rest) is = (tt, reads-released rest is)
+
+  writes-released : (to : List Dst) → WritesAsMarked base low Shared layout only_released c d to
+  writes-released [] = tt
+  writes-released (to_mem _ _ ∷ rest) = ((λ _ _. (tt, λ never. grind_qf)), writes-released rest)
+  writes-released (to_gpr _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_vec _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_whole _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_mask _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_counted _ _ ∷ rest) = (tt, writes-released rest)
+  writes-released (to_spread _ ∷ rest) = (tt, writes-released rest)
+
+  pub followed-marked : (marks : Marks) (inst : Inst) → loads_followed told layout k l marks inst ≡ true
+      → (marks.never ≢ true) × AsMarked base low Shared layout marks c d inst
+  followed-marked marks (Inst.Op _ op) is =
+      let (released, loads) = both (is_released marks) _ is in
+      subst (λ (marks : Marks). (marks.never ≢ true) × (ReadsAsMarked base low Shared layout marks c d (meaning op).reads × WritesAsMarked base low Shared layout marks c d (meaning op).writes))
+        (sym (released-is marks released)) ((λ never. grind_qf), (reads-released (meaning op).reads loads, writes-released (meaning op).writes))
+  followed-marked _ (Inst.Sync _ _ _ _) never = grind_qf
+  followed-marked _ (Inst.Jmp _) never = grind_qf
+  followed-marked _ (Inst.Jcc _ _) never = grind_qf
+  followed-marked _ (Inst.JmpTo _) never = grind_qf
+  followed-marked _ (Inst.Call _) never = grind_qf
+  followed-marked _ (Inst.CallTo _) never = grind_qf
+  followed-marked _ (Inst.LeaRip _ _) never = grind_qf
+  followed-marked _ (Inst.Push _) never = grind_qf
+  followed-marked _ (Inst.Pop _) never = grind_qf
+  followed-marked _ Inst.Ret never = grind_qf
+  followed-marked _ Inst.Ud2 never = grind_qf
+  followed-marked _ Inst.Vzeroupper never = grind_qf
+  followed-marked _ Inst.Pause never = grind_qf
+
+-- ## What is said at the next node
+
+abbrev is_lane_in : List Lane → Lane → Bool
+is_lane_in [] _ = false
+is_lane_in (h ∷ rest) l = (eqb h.reg l.reg && eqb h.place l.place) || is_lane_in rest l
+
+abbrev bytes_in : (have want : List Byte) → Bool
+bytes_in _ [] = true
+bytes_in have (b ∷ rest) = is_followed have b.place && bytes_in have rest
+
+abbrev lanes_in : (have want : List Lane) → Bool
+lanes_in _ [] = true
+lanes_in have (l ∷ rest) = is_lane_in have l && lanes_in have rest
+
+lane-at : (l : List Lane) (x : Lane) (c d : Core) → is_lane_in l x ≡ true → Same-lanes l c d → held c.vec c.high x.reg x.place ≡ held d.vec d.high x.reg x.place
+lane-at [] _ _ _ never _ = grind_qf
+lane-at (h ∷ rest) x c d is (this, more) = by_first (eqb h.reg x.reg && eqb h.place x.place) refl is λ later. lane-at rest x c d later more
+  where
+    by_first : (test : Bool) → (eqb h.reg x.reg && eqb h.place x.place) ≡ test → (test || is_lane_in rest x) ≡ true
+        → (is_lane_in rest x ≡ true → held c.vec c.high x.reg x.place ≡ held d.vec d.high x.reg x.place) → held c.vec c.high x.reg x.place ≡ held d.vec d.high x.reg x.place
+    by_first true here _ _ =
+        let (reg, place) = both (eqb h.reg x.reg) _ here in
+        let reg : h.reg ≡ x.reg = grind_qf in
+        let place : h.place ≡ x.place = grind_qf in
+        subst (λ r. held c.vec c.high r x.place ≡ held d.vec d.high r x.place) reg (subst (λ p. held c.vec c.high h.reg p ≡ held d.vec d.high h.reg p) place this)
+    by_first false _ later go_on = go_on later
+
+abbrev pub gives_followed : (have want : Followed) → Bool
+gives_followed have want = bytes_in have.bytes want.bytes && lanes_in have.lanes want.lanes
+
+pub followed-gives : (low : ℕ) (have want : Followed) (c d : Core) → gives_followed have want ≡ true → Same low have c d → Same low want c d
+followed-gives low have want c d is (bytes, lanes) =
+    let (b, l) = both (bytes_in have.bytes want.bytes) _ is in (each-byte want.bytes b, each-lane want.lanes l)
+  where
+    each-byte : (want' : List Byte) → bytes_in have.bytes want' ≡ true → Same-bytes low want' c.mem d.mem
+    each-byte [] _ = tt
+    each-byte (b ∷ rest) is = let (this, more) = both (is_followed have.bytes b.place) _ is in (same-at low c.mem d.mem have.bytes b.place this bytes, each-byte rest more)
+    each-lane : (want' : List Lane) → lanes_in have.lanes want' ≡ true → Same-lanes want' c d
+    each-lane [] _ = tt
+    each-lane (l ∷ rest) is = let (this, more) = both (is_lane_in have.lanes l) _ is in (lane-at have.lanes l c d this lanes, each-lane rest more)
+
+abbrev pub nothing_followed : Followed → Bool
+nothing_followed (record { bytes = []; lanes = [] }) = true
+nothing_followed _ = false
+
+pub nothing-same : (low : ℕ) (f : Followed) (c d : Core) → nothing_followed f ≡ true → Same low f c d
+nothing-same _ (record { bytes = []; lanes = [] }) _ _ _ = (tt, tt)
+nothing-same _ (record { bytes = _ ∷ _; lanes = _ }) _ _ never = grind_qf
+nothing-same _ (record { bytes = []; lanes = _ ∷ _ }) _ _ never = grind_qf
+
+-- ## An instruction
+
+abbrev pub then_followed : (told : List Extent) → Layout → Known → (Mem → (size place : ℕ) → Bool) → Followed → Inst → Followed
+then_followed told layout k off f inst = after_followed (byte_open told layout k) layout k (off_in_both layout k off) f inst
+
+pub then-same : (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
+    → low + layout.span < 2 ^ 64 → Alike base low outer layout Shared permissions k c d
+    → (told : List Extent) → Open Shared outer.one told
+    → (off : Mem → (size place : ℕ) → Bool)
+    → ((m : Mem) (size place : ℕ) → off m size place ≡ true → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place))
+    → Small c.mem → Small d.mem
+    → (f : Followed) (inst : Inst) (onto : ℕ) (s t : State) → exec inst onto c ≡ some s → exec inst onto d ≡ some t
+    → Same low f c d → Same low (then_followed told layout k off f inst) s.core t.core
+then-same base low outer layout Shared permissions k c d room alike told public_there off is_off small small' f inst onto s t ran ran' same =
+    let one = fits-one base low outer layout Shared permissions k c d room alike off is_off small in
+    let other = fits-other base low outer layout Shared permissions k c d room alike off is_off small' in
+    let (bytes, lanes) = kept-same low layout k (off_in_both layout k off) omega f c d one other inst onto s t ran ran' same in
+    (bytes, opened-so (byte_open told layout k) c d (byte-open base low outer layout Shared permissions k c d room alike told public_there) inst onto s t _ small small' ran ran' lanes)

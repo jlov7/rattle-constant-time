@@ -13,10 +13,16 @@ pub mod AppendReturned
 pub mod Bitwise
 pub mod Bounds
 pub mod Branch
+pub mod Bytewise
 pub mod Calls
 pub mod Carried
 pub mod Carrying
 pub mod Checker
+pub mod Client24
+pub mod Client40
+pub mod Client56
+pub mod Client8
+pub mod ClientExample
 pub mod Copied
 pub mod Counted
 pub mod Discharge
@@ -36,6 +42,7 @@ pub mod ExampleCode
 pub mod ExtractLanes
 pub mod ExtractLanesExample
 pub mod Followed
+pub mod Following
 pub mod Given
 pub mod GivenBytes
 pub mod Hash
@@ -80,6 +87,7 @@ pub mod Remaining
 pub mod Restart
 pub mod Resting
 pub mod Returned
+pub mod SameBytes
 pub mod Seen
 pub mod Server24
 pub mod Server40

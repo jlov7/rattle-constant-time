@@ -10,7 +10,7 @@ from Timing.Bitwise use bitwise
 from Timing.Known use Value, beyond, code, frame, home, kept, number, public, saved, secret
 from Timing.Parting use Part-ways
 from Timing.Checker use Certificate
-from Timing.Server8 use apart, certificate as certificate_8, given, lines, parting, reach, same_or_parted as same_8, table, told
+from Timing.Server8 use apart, certificate as certificate_8, given, lines, partings, reach, same_or_parted as same_8, table, told
 from Timing.Server24 use certificate as certificate_24, same_or_parted as same_24
 from Timing.Server40 use certificate as certificate_40, same_or_parted as same_40
 from Timing.Server56 use certificate as certificate_56, same_or_parted as same_56
@@ -65,22 +65,23 @@ pub same_or_parted : (side : Side) (base low : ℕ) (Shared : ℕ → Type 0) (s
     → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
     → Are-given s.core.gpr given s.core.mem
     → Small s.core.mem
+    → Small t.core.mem
     → Tabled base Shared table
     → (steps : ℕ)
     → (watched bitwise lines base steps s ≡ watched bitwise lines base steps t)
-      ⊎ ((p : Part-ways lines base parting steps s t) × (watched bitwise lines base p.at_step s ≡ watched bitwise lines base p.at_step t))
+      ⊎ ((p : Part-ways lines base partings steps s t) × (watched bitwise lines base p.at_step s ≡ watched bitwise lines base p.at_step t))
 same_or_parted at_8 =
-    λ base low Shared s t room placed same off public_there beside small given_there bytes tabled.
-    same_8 base low Shared s t room placed same off public_there beside small given_there bytes tt tabled
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_8 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
 same_or_parted at_24 =
-    λ base low Shared s t room placed same off public_there beside small given_there bytes tabled.
-    same_24 base low Shared s t room placed same off public_there beside small given_there bytes tt tabled
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_24 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
 same_or_parted at_40 =
-    λ base low Shared s t room placed same off public_there beside small given_there bytes tabled.
-    same_40 base low Shared s t room placed same off public_there beside small given_there bytes tt tabled
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_40 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
 same_or_parted at_56 =
-    λ base low Shared s t room placed same off public_there beside small given_there bytes tabled.
-    same_56 base low Shared s t room placed same off public_there beside small given_there bytes tt tabled
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_56 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
 
 -- One of the four is there for each stack pointer that keeps to the convention and has room below it.
 pub every_side : (top : ℕ) → top % 16 ≡ 8 → 44648 ≤ top
@@ -335,12 +336,12 @@ table_public a below = grind_qf
 -- So this is so for any two pairs of secrets, and whatever the client sent, also what the function turns down.
 pub theorem_applies : (side : Side) (sent one other : ℕ → ℕ) (steps : ℕ)
     → (watched bitwise lines 4096 steps (start side sent one) ≡ watched bitwise lines 4096 steps (start side sent other))
-      ⊎ ((p : Part-ways lines 4096 parting steps (start side sent one) (start side sent other))
+      ⊎ ((p : Part-ways lines 4096 partings steps (start side sent one) (start side sent other))
         × (watched bitwise lines 4096 p.at_step (start side sent one) ≡ watched bitwise lines 4096 p.at_step (start side sent other)))
 theorem_applies side sent one other =
     same_or_parted side 4096 low place (start side sent one) (start side sent other) (small_code side) (placed side sent one)
       (comparable side sent one other) (off_stack side) (is_public_there side) (is_beside side) (small_registers side) tt
-      (small side sent one) table_public
+      (small side sent one) (small side sent other) table_public
 
 -- ## A run
 

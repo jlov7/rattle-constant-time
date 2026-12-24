@@ -1,0 +1,495 @@
+-- Bytes that are the same in two runs, followed one by one through the stack and through copies of 32 bytes.
+--
+-- The checker says of a whole vector register that it is the same in both, or nothing. So where a copy takes public bytes and secret
+-- ones in one go, it loses the public ones. Here they are followed on their own. A list says which places, and what a byte is
+-- isn't known: `is` means nothing in these lists. It is only used in proofs, where it stands for what one of the two runs has there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use ℤ
+from Timing.Copied use
+    Copy, Lane, Lanes-are, Small, after_lanes, after_saved, bytes_of, digit, lanes-so, lanes_left, lanes_of, load-does, loads, others_than, read-back, saved-so, saves
+from Timing.Exact use Byte, Bytes-are, byte-apart, bytes_left, left-so, misses_byte, under-so, under_top
+from Timing.Known use Known, Layout, Value, frame, locate, value_of
+from Timing.Relation use both, found_value
+from Rattle.x64.specs.Exec use goto, pop, push
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, distance
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op, vector-Long as Long
+from Rattle.machine.types use Vreg
+from RattleLemmas.Instructions use read_all, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, write_all
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, load, set_flags, set_gpr, set_mask, set_vec, set_whole, store
+from RattleLemmas.Memory use update
+unfoldable from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Proofs.Memory use load_bytes-lt, update_same
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLemmas.Words use displace
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The same places
+
+abbrev pub Same-bytes : (low : ℕ) → List Byte → (m n : ℕ → ℕ) → Type 0
+Same-bytes _ [] _ _ = Unit {0}
+Same-bytes low (b ∷ rest) m n = (m (low + b.place) ≡ n (low + b.place)) × Same-bytes low rest m n
+
+-- What a run has at these places.
+abbrev pub as_there : (low : ℕ) → (ℕ → ℕ) → List Byte → List Byte
+as_there _ _ [] = []
+as_there low m (b ∷ rest) = record { place = b.place; is = m (low + b.place) } ∷ as_there low m rest
+
+abbrev pub Like-bytes : List Byte → List Byte → Type 0
+Like-bytes [] [] = Unit {0}
+Like-bytes (b ∷ rest) (b' ∷ rest') = (b.place ≡ b'.place) × Like-bytes rest rest'
+Like-bytes _ _ = ⊥
+
+pub there-like : (low : ℕ) (m : ℕ → ℕ) (l : List Byte) → Like-bytes l (as_there low m l)
+there-like _ _ [] = tt
+there-like low m (_ ∷ rest) = (refl, there-like low m rest)
+
+pub there-own : (low : ℕ) (m : ℕ → ℕ) (l : List Byte) → Bytes-are low (as_there low m l) m
+there-own _ _ [] = tt
+there-own low m (_ ∷ rest) = (refl, there-own low m rest)
+
+pub there-other : (low : ℕ) (m n : ℕ → ℕ) (l : List Byte) → Same-bytes low l m n → Bytes-are low (as_there low n l) m
+there-other _ _ _ [] _ = tt
+there-other low m n (_ ∷ rest) (this, more) = (this, there-other low m n rest more)
+
+-- Two runs that both have what a list says have the same at its places.
+pub both-have : (low : ℕ) (m n : ℕ → ℕ) (l l' : List Byte) → Like-bytes l l' → Bytes-are low l' m → Bytes-are low l' n → Same-bytes low l m n
+both-have _ _ _ [] [] _ _ _ = tt
+both-have low m n (b ∷ rest) (b' ∷ rest') (place, like) (one, ones) (other, others) =
+    (subst (λ p. m (low + p) ≡ n (low + p)) (sym place) (one ∙ sym other), both-have low m n rest rest' like ones others)
+both-have _ _ _ [] (_ ∷ _) never _ _ = absurd never
+both-have _ _ _ (_ ∷ _) [] never _ _ = absurd never
+
+-- ## What an instruction leaves alone
+
+mod _ (layout : Layout) (known : Known) (off : Mem → (size place : ℕ) → Bool) where
+  abbrev pub kept_by : List Dst → List Byte → List Byte
+  kept_by [] l = l
+  kept_by (to_mem m size ∷ rest) l = kept_by rest (bytes_left layout known off (locate layout known m) m size l)
+  kept_by (to_counted _ _ ∷ _) _ = []
+  kept_by (to_spread _ ∷ _) _ = []
+  kept_by (to_gpr _ ∷ rest) l = kept_by rest l
+  kept_by (to_vec _ ∷ rest) l = kept_by rest l
+  kept_by (to_whole _ ∷ rest) l = kept_by rest l
+  kept_by (to_mask _ ∷ rest) l = kept_by rest l
+
+  abbrev pub bytes_kept : Inst → List Byte → List Byte
+  bytes_kept (Inst.Op _ op) l = kept_by (meaning op).writes l
+  bytes_kept (Inst.Call _) l = under_top layout known off (value_of layout known rsp) l
+  bytes_kept (Inst.CallTo _) l = under_top layout known off (value_of layout known rsp) l
+  bytes_kept (Inst.Push _) l = under_top layout known off (value_of layout known rsp) l
+  bytes_kept (Inst.Sync _ _ _ _) _ = []
+  bytes_kept Inst.Ud2 _ = []
+  bytes_kept _ l = l
+
+mod _ (low : ℕ) (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) (c0 : Core)
+    (at_frame : (m : Mem) (k : ℕ) → locate layout known m ≡ frame k → address c0.gpr m ≡ low + k)
+    (is_off : (m : Mem) (size place : ℕ) → off m size place ≡ true
+      → (low + place < address c0.gpr m) ⊎ (address c0.gpr m + size ≤ low + place))
+    (room : low + layout.span ≤ 2 ^ 64)
+    (top : (k : ℕ) → value_of layout known rsp ≡ frame k → (c0.gpr rsp ≡ low + k) × (k ≤ layout.span)) where
+  kept-by : (rows : List Dst) (xs : List ℕ) (l : List Byte) (c d : Core) → write_all c0.gpr rows xs c ≡ some d
+      → Bytes-are low l c.mem → Bytes-are low (kept_by layout known off rows l) d.mem
+  kept-by [] _ l c d is are = subst (λ (e : Core). Bytes-are low l e.mem) (some-injective _ _ is) are
+  kept-by (_ ∷ _) [] _ _ _ never _ = grind_qf
+  kept-by (to_gpr r ∷ rest) (x ∷ xs) l c d is are = kept-by rest xs l (set_gpr c r x) d is are
+  kept-by (to_mask r ∷ rest) (x ∷ xs) l c d is are = kept-by rest xs l (set_mask c r x) d is are
+  kept-by (to_vec r ∷ rest) (x ∷ xs) l c d is are = kept-by rest xs l (set_vec c r x) d is are
+  kept-by (to_whole r ∷ rest) (x ∷ xs) l c d is are = kept-by rest xs l (set_whole c r x) d is are
+  kept-by (to_mem m size ∷ rest) (x ∷ xs) l c d is are =
+      by_bind (store c size (address c0.gpr m) x) _ is λ c1 stored is.
+        kept-by rest xs _ c1 d is
+          (subst (λ (e : Core). Bytes-are low (bytes_left layout known off (locate layout known m) m size l) e.mem) (found_value _ _ _ stored)
+            (left-so low layout known off c0 at_frame is_off (locate layout known m) m size (address c0.gpr m) x c.mem l
+              (byte-apart low layout known off c0 at_frame is_off m size) are))
+  kept-by (to_counted _ _ ∷ _) (_ ∷ _) _ _ _ _ _ = tt
+  kept-by (to_spread _ ∷ _) (_ ∷ _) _ _ _ _ _ = tt
+
+  pushed : (l : List Byte) (x : ℕ) (d : Core) → push c0 x ≡ some d → Bytes-are low l c0.mem
+      → Bytes-are low (under_top layout known off (value_of layout known rsp) l) d.mem
+  pushed l x d is are =
+      subst (λ (e : Core). Bytes-are low (under_top layout known off (value_of layout known rsp) l) e.mem) (found_value _ _ _ is)
+        (under-so low layout known off c0 at_frame is_off room top l x are)
+
+  went : (l : List Byte) (to : ℕ) (d : Core) (s : State) → goto to d ≡ some s → Bytes-are low l d.mem → Bytes-are low l s.core.mem
+  went l to d s is are = subst (λ (u : State). Bytes-are low l u.core.mem) (found_value _ _ _ is) are
+
+  there : (l : List Byte) (to : ℕ) (d : Core) (s : State) → some (at to d) ≡ some s → Bytes-are low l d.mem → Bytes-are low l s.core.mem
+  there l to d s is are = subst (λ (u : State). Bytes-are low l u.core.mem) (some-injective _ _ is) are
+
+  pub kept-so : (inst : Inst) (onto : ℕ) (s : State) (l : List Byte) → Bytes-are low l c0.mem
+      → exec inst onto c0 ≡ some s → Bytes-are low (bytes_kept layout known off inst l) s.core.mem
+  unfolding exec perform
+  kept-so (Inst.Op Coding.Plain op) onto s l are is =
+      by_bind (perform (meaning op) c0) _ is λ d ran is.
+        by_bind (read_all c0 (meaning op).reads) _ ran λ xs _ ran.
+          by_bind ((meaning op).run xs c0.flags) _ ran λ out _ ran.
+            subst (λ (u : State). Bytes-are low _ u.core.mem) (some-injective _ _ is) (kept-by (meaning op).writes out.0 l (set_flags c0 out.1) d ran are)
+  kept-so (Inst.Op Coding.Vex op) onto s l are is =
+      by_bind (perform (meaning op) c0) _ is λ d ran is.
+        by_bind (read_all c0 (meaning op).reads) _ ran λ xs _ ran.
+          by_bind ((meaning op).run xs c0.flags) _ ran λ out _ ran.
+            subst (λ (u : State). Bytes-are low _ u.core.mem) (some-injective _ _ is) (kept-by (meaning op).writes out.0 l (set_flags c0 out.1) d ran are)
+  kept-so (Inst.Jmp _) onto s l are is = went l _ c0 s is are
+  kept-so (Inst.Jcc k r) onto s l are is = by_bind (holds k c0.flags) _ is λ taken _ is. by_way taken is
+    where
+      by_way : (taken : Bool) → cond taken (goto (displace onto (distance r)) c0) (some (at onto c0)) ≡ some s → Bytes-are low l s.core.mem
+      by_way true is = went l _ c0 s is are
+      by_way false is = there l onto c0 s is are
+  kept-so (Inst.JmpTo _) onto s l are is = went l _ c0 s is are
+  kept-so (Inst.Call _) onto s l are is = by_bind (push c0 onto) _ is λ d ran is. went _ _ d s is (pushed l onto d ran are)
+  kept-so (Inst.CallTo _) onto s l are is = by_bind (push c0 onto) _ is λ d ran is. went _ _ d s is (pushed l onto d ran are)
+  kept-so (Inst.Push r) onto s l are is = by_bind (push c0 (c0.gpr r.n)) _ is λ d ran is. there _ onto d s is (pushed l _ d ran are)
+  kept-so Inst.Ret onto s l are is =
+      by_bind (pop c0) _ is λ one ran is.
+        by_bind (load c0 8 (c0.gpr rsp)) _ ran λ x _ ran.
+          went l _ one.1 s is (subst (λ (o : ℕ × Core). Bytes-are low l o.1.mem) (some-injective _ _ ran) are)
+  kept-so (Inst.Pop r) onto s l are is =
+      by_bind (pop c0) _ is λ one ran is.
+        by_bind (load c0 8 (c0.gpr rsp)) _ ran λ x _ ran.
+          there l onto _ s is (subst (λ (o : ℕ × Core). Bytes-are low l o.1.mem) (some-injective _ _ ran) are)
+  kept-so (Inst.LeaRip _ _) onto s l are is = there l onto _ s is are
+  kept-so Inst.Ud2 _ _ _ _ _ = tt
+  kept-so Inst.Vzeroupper onto s l are is = subst (λ (u : State). Bytes-are low l u.core.mem) (some-injective _ _ is) are
+  kept-so Inst.Pause onto s l are is = there l onto c0 s is are
+  kept-so (Inst.Sync _ _ _ _) _ _ _ _ _ = tt
+
+-- ## Vector registers
+
+abbrev pub held : (vec high : ℕ → ℕ) → (reg place : ℕ) → ℕ
+held vec high r p = ((vec r + 2 ^ 128 * high r) % 256 ^ 32) / 256 ^ p % 256
+
+abbrev pub Same-lanes : List Lane → (c d : Core) → Type 0
+Same-lanes [] _ _ = Unit {0}
+Same-lanes (l ∷ rest) c d = (held c.vec c.high l.reg l.place ≡ held d.vec d.high l.reg l.place) × Same-lanes rest c d
+
+abbrev pub as_held : Core → List Lane → List Lane
+as_held _ [] = []
+as_held c (l ∷ rest) = record { reg = l.reg; place = l.place; is = held c.vec c.high l.reg l.place } ∷ as_held c rest
+
+abbrev pub Like-lanes : List Lane → List Lane → Type 0
+Like-lanes [] [] = Unit {0}
+Like-lanes (l ∷ rest) (l' ∷ rest') = ((l.reg ≡ l'.reg) × (l.place ≡ l'.place)) × Like-lanes rest rest'
+Like-lanes _ _ = ⊥
+
+held-like : (c : Core) (l : List Lane) → Like-lanes l (as_held c l)
+held-like _ [] = tt
+held-like c (_ ∷ rest) = ((refl, refl), held-like c rest)
+
+held-own : (c : Core) (l : List Lane) → Lanes-are (as_held c l) c.vec c.high
+held-own _ [] = tt
+held-own c (_ ∷ rest) = (refl, held-own c rest)
+
+held-other : (c d : Core) (l : List Lane) → Same-lanes l c d → Lanes-are (as_held d l) c.vec c.high
+held-other _ _ [] _ = tt
+held-other c d (_ ∷ rest) (this, more) = (this, held-other c d rest more)
+
+both-hold : (c d : Core) (l l' : List Lane) → Like-lanes l l' → Lanes-are l' c.vec c.high → Lanes-are l' d.vec d.high → Same-lanes l c d
+both-hold _ _ [] [] _ _ _ = tt
+both-hold c d (l ∷ rest) (l' ∷ rest') ((reg, place), like) (one, ones) (other, others) =
+    (subst (λ r. held c.vec c.high r l.place ≡ held d.vec d.high r l.place) (sym reg)
+      (subst (λ p. held c.vec c.high l'.reg p ≡ held d.vec d.high l'.reg p) (sym place) (one ∙ sym other)),
+      both-hold c d rest rest' like ones others)
+both-hold _ _ [] (_ ∷ _) never _ _ = absurd never
+both-hold _ _ (_ ∷ _) [] never _ _ = absurd never
+
+-- ## What becomes of a list doesn't hang on what its bytes are
+
+like-bytes-if : (a b : Bool) (x y : Byte) (l l' : List Byte) → a ≡ b → x.place ≡ y.place → Like-bytes l l' → Like-bytes (cond a (x ∷ l) l) (cond b (y ∷ l') l')
+like-bytes-if true true _ _ _ _ _ place like = (place, like)
+like-bytes-if false false _ _ _ _ _ _ like = like
+like-bytes-if true false _ _ _ _ never _ _ = grind_qf
+like-bytes-if false true _ _ _ _ never _ _ = grind_qf
+
+like-lanes-if : (a b : Bool) (x y : Lane) (l l' : List Lane) → a ≡ b → (x.reg ≡ y.reg) × (x.place ≡ y.place) → Like-lanes l l'
+    → Like-lanes (cond a (x ∷ l) l) (cond b (y ∷ l') l')
+like-lanes-if true true _ _ _ _ _ same like = (same, like)
+like-lanes-if false false _ _ _ _ _ _ like = like
+like-lanes-if true false _ _ _ _ never _ _ = grind_qf
+like-lanes-if false true _ _ _ _ never _ _ = grind_qf
+
+like-others : (r : ℕ) (l l' : List Lane) → Like-lanes l l' → Like-lanes (others_than r l) (others_than r l')
+like-others _ [] [] _ = tt
+like-others r (l ∷ rest) (l' ∷ rest') ((reg, place), like) = by_key (eqb l.reg r) (eqb l'.reg r) (ap (λ n. eqb n r) reg) (like-others r rest rest' like)
+  where
+    by_key : (a b : Bool) → a ≡ b → Like-lanes (others_than r rest) (others_than r rest')
+        → Like-lanes (cond a (others_than r rest) (l ∷ others_than r rest)) (cond b (others_than r rest') (l' ∷ others_than r rest'))
+    by_key true true _ later = later
+    by_key false false _ later = ((reg, place), later)
+    by_key true false never _ = grind_qf
+    by_key false true never _ = grind_qf
+like-others _ [] (_ ∷ _) never = absurd never
+like-others _ (_ ∷ _) [] never = absurd never
+
+like-lanes-of : (r k : ℕ) (b b' : List Byte) (l l' : List Lane) → Like-bytes b b' → Like-lanes l l' → Like-lanes (lanes_of r k b l) (lanes_of r k b' l')
+like-lanes-of _ _ [] [] _ _ _ like = like
+like-lanes-of r k (b ∷ rest) (b' ∷ rest') l l' (place, more) like =
+    like-lanes-if _ _ _ _ _ _ (ap (λ n. leb k n && ltb n (k + 32)) place) (refl, ap (λ n. n - k) place) (like-lanes-of r k rest rest' l l' more like)
+like-lanes-of _ _ [] (_ ∷ _) _ _ never _ = absurd never
+like-lanes-of _ _ (_ ∷ _) [] _ _ never _ = absurd never
+
+like-bytes-of : (r k : ℕ) (l l' : List Lane) (b b' : List Byte) → Like-lanes l l' → Like-bytes b b' → Like-bytes (bytes_of r k l b) (bytes_of r k l' b')
+like-bytes-of _ _ [] [] _ _ _ like = like
+like-bytes-of r k (h ∷ rest) (h' ∷ rest') b b' ((reg, place), more) like =
+    like-bytes-if _ _ _ _ _ _ (ap (λ n. eqb n r && ltb h.place 32) reg ∙ ap (λ n. eqb h'.reg r && ltb n 32) place) (ap (λ n. k + n) place)
+      (like-bytes-of r k rest rest' b b' more like)
+like-bytes-of _ _ [] (_ ∷ _) _ _ never _ = absurd never
+like-bytes-of _ _ (_ ∷ _) [] _ _ never _ = absurd never
+
+like-lanes-left : (rows : List Dst) (l l' : List Lane) → Like-lanes l l' → Like-lanes (lanes_left rows l) (lanes_left rows l')
+like-lanes-left [] _ _ like = like
+like-lanes-left (to_vec r ∷ rest) l l' like = like-lanes-left rest _ _ (like-others r l l' like)
+like-lanes-left (to_whole r ∷ rest) l l' like = like-lanes-left rest _ _ (like-others r l l' like)
+like-lanes-left (to_gpr _ ∷ rest) l l' like = like-lanes-left rest l l' like
+like-lanes-left (to_mask _ ∷ rest) l l' like = like-lanes-left rest l l' like
+like-lanes-left (to_mem _ _ ∷ rest) l l' like = like-lanes-left rest l l' like
+like-lanes-left (to_counted _ _ ∷ _) _ _ _ = tt
+like-lanes-left (to_spread _ ∷ _) _ _ _ = tt
+
+abbrev pub only_bytes : List Byte → List Lane → Copy
+only_bytes bytes lanes = record { base = record { regs = []; bytes = bytes; flags = none }; lanes = lanes }
+
+mod _ (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) where
+  like-left : (v : Value) (m : Mem) (size : ℕ) (l l' : List Byte) → Like-bytes l l' → Like-bytes (bytes_left layout known off v m size l) (bytes_left layout known off v m size l')
+  like-left _ _ _ [] [] _ = tt
+  like-left v m size (b ∷ rest) (b' ∷ rest') (place, like) =
+      like-bytes-if _ _ _ _ _ _ (ap (misses_byte layout known off v m size) place) place (like-left v m size rest rest' like)
+  like-left _ _ _ [] (_ ∷ _) never = absurd never
+  like-left _ _ _ (_ ∷ _) [] never = absurd never
+
+  like-under : (v : Value) (l l' : List Byte) → Like-bytes l l' → Like-bytes (under_top layout known off v l) (under_top layout known off v l')
+  like-under (frame k) l l' like = by_deep (leb 8 k)
+    where
+      by_deep : (test : Bool) → Like-bytes (cond test (bytes_left layout known off (frame (k - 8)) (Mem.Base (record { n = rsp }) (ℤ.pos 0)) 8 l) [])
+          (cond test (bytes_left layout known off (frame (k - 8)) (Mem.Base (record { n = rsp }) (ℤ.pos 0)) 8 l') [])
+      by_deep true = like-left (frame (k - 8)) (Mem.Base (record { n = rsp }) (ℤ.pos 0)) 8 l l' like
+      by_deep false = tt
+  like-under _ _ _ _ = tt
+
+  like-kept-by : (rows : List Dst) (l l' : List Byte) → Like-bytes l l' → Like-bytes (kept_by layout known off rows l) (kept_by layout known off rows l')
+  like-kept-by [] _ _ like = like
+  like-kept-by (to_mem m size ∷ rest) l l' like = like-kept-by rest _ _ (like-left (locate layout known m) m size l l' like)
+  like-kept-by (to_counted _ _ ∷ _) _ _ _ = tt
+  like-kept-by (to_spread _ ∷ _) _ _ _ = tt
+  like-kept-by (to_gpr _ ∷ rest) l l' like = like-kept-by rest l l' like
+  like-kept-by (to_vec _ ∷ rest) l l' like = like-kept-by rest l l' like
+  like-kept-by (to_whole _ ∷ rest) l l' like = like-kept-by rest l l' like
+  like-kept-by (to_mask _ ∷ rest) l l' like = like-kept-by rest l l' like
+
+  like-kept : (inst : Inst) (l l' : List Byte) → Like-bytes l l' → Like-bytes (bytes_kept layout known off inst l) (bytes_kept layout known off inst l')
+  like-kept (Inst.Op _ op) l l' like = like-kept-by (meaning op).writes l l' like
+  like-kept (Inst.Call _) l l' like = like-under (value_of layout known rsp) l l' like
+  like-kept (Inst.CallTo _) l l' like = like-under (value_of layout known rsp) l l' like
+  like-kept (Inst.Push _) l l' like = like-under (value_of layout known rsp) l l' like
+  like-kept (Inst.Sync _ _ _ _) _ _ _ = tt
+  like-kept Inst.Ud2 _ _ _ = tt
+  like-kept (Inst.Jmp _) _ _ like = like
+  like-kept (Inst.Jcc _ _) _ _ like = like
+  like-kept (Inst.JmpTo _) _ _ like = like
+  like-kept Inst.Ret _ _ like = like
+  like-kept (Inst.Pop _) _ _ like = like
+  like-kept (Inst.LeaRip _ _) _ _ like = like
+  like-kept Inst.Vzeroupper _ _ like = like
+  like-kept Inst.Pause _ _ like = like
+
+  like-loads : (v : Value) (r : ℕ) (b b' : List Byte) (l l' : List Lane) → Like-bytes b b' → Like-lanes l l' → Like-lanes (loads v r b l) (loads v r b' l')
+  like-loads (frame k) r b b' l l' bytes like = like-lanes-of r k b b' l l' bytes like
+  like-loads _ _ _ _ _ _ _ like = like
+
+  like-saves : (v : Value) (r : ℕ) (l l' : List Lane) (b b' : List Byte) → Like-lanes l l' → Like-bytes b b' → Like-bytes (saves v r l b) (saves v r l' b')
+  like-saves (frame k) r l l' b b' lanes like = like-bytes-of r k l l' b b' lanes like
+  like-saves _ _ _ _ _ _ _ like = like
+
+  like-after : (inst : Inst) (b b' : List Byte) (l l' : List Lane) → Like-bytes b b' → Like-lanes l l'
+      → Like-lanes (after_lanes layout known off (only_bytes b l) inst) (after_lanes layout known off (only_bytes b' l') inst)
+  like-after (Inst.Op Coding.Plain op) _ _ l l' _ like = like-lanes-left (meaning op).writes l l' like
+  like-after (Inst.Op Coding.Vex (Op.Long (Long.Load d m))) b b' l l' bytes like =
+      like-loads (locate layout known m) d.n b b' _ _ bytes (like-others d.n l l' like)
+  like-after (Inst.Op Coding.Vex op) _ _ l l' _ like = like-lanes-left (meaning op).writes l l' like
+  like-after (Inst.Sync _ _ _ _) _ _ _ _ _ _ = tt
+  like-after Inst.Vzeroupper _ _ _ _ _ _ = tt
+  like-after (Inst.Jmp _) _ _ _ _ _ like = like
+  like-after (Inst.Jcc _ _) _ _ _ _ _ like = like
+  like-after (Inst.JmpTo _) _ _ _ _ _ like = like
+  like-after (Inst.Call _) _ _ _ _ _ like = like
+  like-after (Inst.CallTo _) _ _ _ _ _ like = like
+  like-after (Inst.Push _) _ _ _ _ _ like = like
+  like-after Inst.Ret _ _ _ _ _ like = like
+  like-after (Inst.Pop _) _ _ _ _ _ like = like
+  like-after (Inst.LeaRip _ _) _ _ _ _ _ like = like
+  like-after Inst.Ud2 _ _ _ _ _ like = like
+  like-after Inst.Pause _ _ _ _ _ like = like
+
+  like-saved : (inst : Inst) (b b' : List Byte) (l l' : List Lane) (now now' : List Byte) → Like-lanes l l' → Like-bytes now now'
+      → Like-bytes (after_saved layout known off (only_bytes b l) inst now) (after_saved layout known off (only_bytes b' l') inst now')
+  like-saved (Inst.Op Coding.Vex (Op.Long (Long.Store m x))) _ _ l l' now now' lanes like = like-saves (locate layout known m) x.n l l' now now' lanes like
+  like-saved _ _ _ _ _ _ _ _ like = like
+
+-- ## An instruction, in both runs
+
+pub record Followed : Type 0 where
+  pub bytes : List Byte
+  pub lanes : List Lane
+
+-- What a run has to have for the lemmas about it, which the checker's proof gives.
+pub record Fits (low : ℕ) (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) (c : Core) : Type 0 where
+  pub at_frame : (m : Mem) (k : ℕ) → locate layout known m ≡ frame k → address c.gpr m ≡ low + k
+  pub is_off : (m : Mem) (size place : ℕ) → off m size place ≡ true → (low + place < address c.gpr m) ⊎ (address c.gpr m + size ≤ low + place)
+  pub top : (k : ℕ) → value_of layout known rsp ≡ frame k → (c.gpr rsp ≡ low + k) × (k ≤ layout.span)
+  pub small : Small c.mem
+
+abbrev pub Same : (low : ℕ) → Followed → (c d : Core) → Type 0
+Same low f c d = Same-bytes low f.bytes c.mem d.mem × Same-lanes f.lanes c d
+
+mod _ (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) where
+  abbrev pub after_kept : Followed → Inst → Followed
+  after_kept f inst = record {
+    bytes = after_saved layout known off (only_bytes f.bytes f.lanes) inst (bytes_kept layout known off inst f.bytes);
+    lanes = after_lanes layout known off (only_bytes f.bytes f.lanes) inst;
+  }
+
+mod _ (low : ℕ) (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) (room : low + layout.span ≤ 2 ^ 64) where
+  -- What one run has afterwards, of what a list says that it had.
+  one-run : (c : Core) → Fits low layout known off c → (bytes : List Byte) (lanes : List Lane) (inst : Inst) (onto : ℕ) (s : State)
+      → Bytes-are low bytes c.mem → Lanes-are lanes c.vec c.high → exec inst onto c ≡ some s
+      → Bytes-are low (after_saved layout known off (only_bytes bytes lanes) inst (bytes_kept layout known off inst bytes)) s.core.mem
+        × Lanes-are (after_lanes layout known off (only_bytes bytes lanes) inst) s.core.vec s.core.high
+  one-run c fits bytes lanes inst onto s are held is =
+      (saved-so low layout known off c fits.at_frame fits.small (only_bytes bytes lanes) inst onto s _ held is
+          (kept-so low layout known off c fits.at_frame fits.is_off room fits.top inst onto s bytes are is),
+        lanes-so low layout known off c fits.at_frame fits.small (only_bytes bytes lanes) inst onto s are held is)
+
+  pub kept-same : (f : Followed) (c d : Core) → Fits low layout known off c → Fits low layout known off d
+      → (inst : Inst) (onto : ℕ) (s t : State) → exec inst onto c ≡ some s → exec inst onto d ≡ some t
+      → Same low f c d → Same low (after_kept layout known off f inst) s.core t.core
+  kept-same f c d one other inst onto s t ran ran' (bytes, lanes) =
+      let b : List Byte = as_there low d.mem f.bytes in
+      let l : List Lane = as_held d f.lanes in
+      let like-b : Like-bytes f.bytes b = there-like low d.mem f.bytes in
+      let like-l : Like-lanes f.lanes l = held-like d f.lanes in
+      let (here, inside) = one-run c one b l inst onto s (there-other low c.mem d.mem f.bytes bytes) (held-other c d f.lanes lanes) ran in
+      let (here', inside') = one-run d other b l inst onto t (there-own low d.mem f.bytes) (held-own d f.lanes) ran' in
+      (both-have low s.core.mem t.core.mem _ _
+          (like-saved layout known off inst f.bytes b f.lanes l _ _ like-l (like-kept layout known off inst f.bytes b like-b)) here here',
+        both-hold s.core t.core _ _ (like-after layout known off inst f.bytes b f.lanes l like-b like-l) inside inside')
+
+-- ## Bytes that are the same for another reason
+
+-- The checker may know of some bytes on its own that they are the same: those that are told to be public, or that it stored as public.
+-- `public_too m i` says so of the byte `i` after where `m` points. A load may take some of these and some that are followed.
+
+abbrev pub is_followed : List Byte → ℕ → Bool
+is_followed [] _ = false
+is_followed (b ∷ rest) p = eqb b.place p || is_followed rest p
+
+abbrev pub followed_at : List Byte → Value → ℕ → Bool
+followed_at l (frame k) i = is_followed l (k + i)
+followed_at _ _ _ = false
+
+pub same-at : (low : ℕ) (m n : ℕ → ℕ) (l : List Byte) (p : ℕ) → is_followed l p ≡ true → Same-bytes low l m n → m (low + p) ≡ n (low + p)
+same-at _ _ _ [] _ never _ = grind_qf
+same-at low m n (b ∷ rest) p is (this, more) = by_first (eqb b.place p) refl is λ later. same-at low m n rest p later more
+  where
+    by_first : (test : Bool) → eqb b.place p ≡ test → (test || is_followed rest p) ≡ true
+        → (is_followed rest p ≡ true → m (low + p) ≡ n (low + p)) → m (low + p) ≡ n (low + p)
+    by_first true here _ _ = let e : b.place ≡ p = grind_qf in subst (λ q. m (low + q) ≡ n (low + q)) e this
+    by_first false _ later go_on = go_on later
+
+mod _ (public_too : Mem → ℕ → Bool) where
+  -- The bytes from `i` on, `left` of them.
+  abbrev pub opened_lanes : (m : Mem) (r i left : ℕ) → List Lane → List Lane
+  opened_lanes _ _ _ zero l = l
+  opened_lanes m r i (suc left) l = cond (public_too m i) (record { reg = r; place = i; is = 0 } ∷ opened_lanes m r (suc i) left l) (opened_lanes m r (suc i) left l)
+
+  abbrev pub opened : Inst → List Lane → List Lane
+  opened (Inst.Op Coding.Vex (Op.Long (Long.Load d m))) l = opened_lanes m d.n 0 32 l
+  opened _ l = l
+
+  mod _ (layout : Layout) (known : Known) where
+    abbrev pub all_same : List Byte → Mem → (i left : ℕ) → Bool
+    all_same _ _ _ zero = true
+    all_same l m i (suc left) = (followed_at l (locate layout known m) i || public_too m i) && all_same l m (suc i) left
+
+  abbrev pub after_followed : (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) → Followed → Inst → Followed
+  after_followed layout known off f inst =
+      let next = after_kept layout known off f inst in
+      record { bytes = next.bytes; lanes = opened inst next.lanes }
+
+  mod _ (c d : Core) (is_open : (m : Mem) (i : ℕ) → public_too m i ≡ true → c.mem (address c.gpr m + i) ≡ d.mem (address d.gpr m + i)) where
+    opened-same : (r : Vreg) (m : Mem) (e e' : Core) → Small c.mem → Small d.mem
+        → perform (meaning (Op.Long (Long.Load r m))) c ≡ some e → perform (meaning (Op.Long (Long.Load r m))) d ≡ some e'
+        → (i left : ℕ) (l : List Lane) → i + left ≡ 32 → Same-lanes l e e' → Same-lanes (opened_lanes m r.n i left l) e e'
+    opened-same r m e e' small small' ran ran' = by_left
+      where
+        there-in : (c e : Core) → Small c.mem → perform (meaning (Op.Long (Long.Load r m))) c ≡ some e → (i : ℕ) → i < 32
+            → held e.vec e.high r.n i ≡ c.mem (address c.gpr m + i)
+        there-in c e small ran i inside =
+            let (v, h, _) = load-does r m c e ran in
+            let x : ℕ = load_bytes c.mem 32 (address c.gpr m) in
+            let whole : (e.vec r.n + 2 ^ 128 * e.high r.n) % 256 ^ 32 ≡ x =
+              rw (v, h, update_same c.vec r.n (x % 2 ^ 128), update_same c.high r.n (x / 2 ^ 128)) (read-back x (load_bytes-lt c.mem small 32 (address c.gpr m))) in
+            ap (λ n. n / 256 ^ i % 256) whole ∙ digit c.mem 32 (address c.gpr m) i small inside
+        by_left : (i left : ℕ) (l : List Lane) → i + left ≡ 32 → Same-lanes l e e' → Same-lanes (opened_lanes m r.n i left l) e e'
+        by_left _ zero _ _ same = same
+        by_left i (suc left) l count same = by_open (public_too m i) refl (by_left (suc i) left l omega same)
+          where
+            by_open : (test : Bool) → public_too m i ≡ test → Same-lanes (opened_lanes m r.n (suc i) left l) e e'
+                → Same-lanes (cond test (record { reg = r.n; place = i; is = 0 } ∷ opened_lanes m r.n (suc i) left l) (opened_lanes m r.n (suc i) left l)) e e'
+            by_open false _ later = later
+            by_open true is later = (there-in c e small ran i omega ∙ is_open m i is ∙ sym (there-in d e' small' ran' i omega), later)
+
+    pub opened-so : (inst : Inst) (onto : ℕ) (s t : State) (l : List Lane) → Small c.mem → Small d.mem
+        → exec inst onto c ≡ some s → exec inst onto d ≡ some t → Same-lanes l s.core t.core → Same-lanes (opened inst l) s.core t.core
+    unfolding exec
+    opened-so (Inst.Op Coding.Vex (Op.Long (Long.Load r m))) onto s t l small small' is is' same =
+        by_bind (perform (meaning (Op.Long (Long.Load r m))) c) _ is λ e ran is.
+          by_bind (perform (meaning (Op.Long (Long.Load r m))) d) _ is' λ e' ran' is'.
+            let one : at onto e ≡ s = some-injective _ _ is in
+            let other : at onto e' ≡ t = some-injective _ _ is' in
+            subst (λ (u : State). Same-lanes (opened_lanes m r.n 0 32 l) u.core t.core) one
+              (subst (λ (u : State). Same-lanes (opened_lanes m r.n 0 32 l) e u.core) other
+                (opened-same r m e e' small small' ran ran' 0 32 l refl
+                  (subst (λ (u : State). Same-lanes l e u.core) (sym other) (subst (λ (u : State). Same-lanes l u.core t.core) (sym one) same))))
+    opened-so _ _ _ _ _ _ _ _ _ same = same
+
+    -- A load of bytes that are all followed or open gives the same in both.
+    pub same-load : (low : ℕ) (layout : Layout) (known : Known) (l : List Byte)
+        → ((m : Mem) (k : ℕ) → locate layout known m ≡ frame k → (address c.gpr m ≡ low + k) × (address d.gpr m ≡ low + k))
+        → Same-bytes low l c.mem d.mem → (m : Mem) (size : ℕ) → all_same layout known l m 0 size ≡ true
+        → (i : ℕ) → i < size → c.mem (address c.gpr m + i) ≡ d.mem (address d.gpr m + i)
+    same-load low layout known l at_frame same m size is i inside = by_count 0 size is i omega omega
+      where
+        at-one : (j : ℕ) (v : Value) → locate layout known m ≡ v → (followed_at l v j || public_too m j) ≡ true → c.mem (address c.gpr m + j) ≡ d.mem (address d.gpr m + j)
+        at-one j (frame k) here is = by_way (is_followed l (k + j)) refl is
+          where
+            by_way : (test : Bool) → is_followed l (k + j) ≡ test → (test || public_too m j) ≡ true → c.mem (address c.gpr m + j) ≡ d.mem (address d.gpr m + j)
+            by_way true found _ =
+                let (one, other) = at_frame m k here in
+                let e : address c.gpr m + j ≡ low + (k + j) = omega in
+                let e' : address d.gpr m + j ≡ low + (k + j) = omega in
+                ap c.mem e ∙ same-at low c.mem d.mem l (k + j) found same ∙ sym (ap d.mem e')
+            by_way false _ is = is_open m j is
+        at-one j _ _ is = is_open m j is
+        by_count : (from left : ℕ) → all_same layout known l m from left ≡ true → (i : ℕ) → from ≤ i → i < from + left
+            → c.mem (address c.gpr m + i) ≡ d.mem (address d.gpr m + i)
+        by_count from zero _ i above below = absurd omega
+        by_count from (suc left) is i above below =
+            let (this, more) = both (followed_at l (locate layout known m) from || public_too m from) _ is in
+            by_here (eqb i from) refl this λ apart. by_count (suc from) left more i omega omega
+          where
+            by_here : (test : Bool) → eqb i from ≡ test → (followed_at l (locate layout known m) from || public_too m from) ≡ true
+                → (i ≢ from → c.mem (address c.gpr m + i) ≡ d.mem (address d.gpr m + i)) → c.mem (address c.gpr m + i) ≡ d.mem (address d.gpr m + i)
+            by_here true here this _ =
+                let e : from ≡ i = grind_qf in
+                subst (λ j. c.mem (address c.gpr m + j) ≡ d.mem (address d.gpr m + j)) e (at-one from (locate layout known m) refl this)
+            by_here false other _ go_on = go_on grind_qf
