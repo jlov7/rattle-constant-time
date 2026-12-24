@@ -1,4 +1,4 @@
--- mlkem::encapsulate_ex for a key of ML-KEM-768, for calls where the stack pointer leaves 8 when divided by 64
+-- mlkem::encapsulate_ex, for calls where the stack pointer leaves 8 when divided by 64
 
 from Prim.Native.Nat use ℕ, ◌-◌
 from Timing.Bitwise use bitwise, bitwise-is-careful
@@ -9154,7 +9154,6 @@ seen = (fork 45295 (b true true true true true)
             (fork 81584 (b true true true true true)
              (fork 57694 (b true true true true true) leaf leaf)
              leaf)))))))))))
-
 
 -- The steps of the run, worked out from `stages`. AnTT checks what comes out as if it had been written here.
 abbrev run : Tree Node

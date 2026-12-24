@@ -11,7 +11,7 @@
 //   v, h     whether the lower and upper halves of each vector register are the same
 //   fl, un   whether the flags are, and whether all but the carry are
 //   xf       the five flags as digits (cf pf zf sf of), where they are known
-//   pub, ex  the bytes of the stack that are the same, as [from, to], and the places of eight bytes of which more is known
+//   pub, ex  the bytes of the stack that are the same, as [from, to], and the places ({at, value}, or {at, size, value} if not of eight bytes) of which more is known
 // These are the values of proof/src/Known.antt. Places on the stack count from the stack pointer on entry.
 import { decode } from './decode.mjs';
 
@@ -25,22 +25,49 @@ export const EXITS = /^_(overflow|panic|report)$|^core::panicking::/;
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const join = (a, b) => (!a || !b ? null : same(a, b) ? a : {});
+const wide = e => e.size ?? 8;
+const piece = (n, from, size) => cut(BigInt(n) >> BigInt(8 * from), 8 * size);
+// What is still known of a place after a store to [a, b). Of a number, the bytes that it misses.
+export const missed = (e, a, b) => {
+  const end = e.at + wide(e);
+  if (end <= a || e.at >= b) return [e];
+  if (e.value.n === undefined) return [];
+  const of = (from, to) =>
+    from < to ? [{ at: from, size: to - from, value: { n: String(piece(e.value.n, from - e.at, to - from)) } }] : [];
+  return [...of(e.at, a), ...of(b, end)];
+};
+// The same place in parts: what such a store misses, and what it goes over.
+export const split = (e, [a, b] = []) => {
+  const from = Math.max(e.at, a),
+    to = Math.min(e.at + wide(e), b);
+  if (e.value.n === undefined || !(from < to) || (from === e.at && to === e.at + wide(e))) return [e];
+  return [...missed(e, a, b), { at: from, size: to - from, value: { n: String(piece(e.value.n, from - e.at, to - from)) } }];
+};
 const named = value => value && Object.keys(value).length > 0;
 const moved = (value, by) => {
   if (value.f !== undefined) return { f: value.f + by };
-  if (value.arg !== undefined && by >= 0) return { arg: value.arg, by: value.by + by };
+  if (value.arg !== undefined && value.by + by >= 0) return { arg: value.arg, by: value.by + by, off: true };
+  if (value.n !== undefined) return { n: String(cut(BigInt(value.n) + BigInt(by), 64)) };
   return {};
 };
 
 // The address that an operand stands for. Null if it is secret.
-export function address(state, mem) {
-  const base = mem.base === null ? {} : state.g[mem.base],
-    index = mem.index === null ? undefined : state.g[mem.index];
-  if (!base || index === null) return null;
-  return index === undefined ? moved(base, Number(mem.disp)) : {};
+export function address(state, mem, exactly = false) {
+  const base = mem.base === null ? null : state.g[mem.base],
+    index = mem.index === null ? null : state.g[mem.index];
+  if (mem.base !== null && !base) return null;
+  if (mem.index !== null && !index) return null;
+  const disp = BigInt(mem.disp);
+  if (index === null) return base === null ? { n: String(BigInt.asUintN(64, disp)) } : moved(base, Number(disp));
+  if (!exactly || index.n === undefined) return {};
+  const more = BigInt(index.n) * BigInt(mem.scale ?? 1) + disp;
+  if (base === null) return { n: String(BigInt.asUintN(64, more)) };
+  // Such an index may stand for a negative one, so the sum wraps around.
+  if (base.f !== undefined) return { f: Number(BigInt.asIntN(64, BigInt(base.f) + more)) };
+  if (base.arg !== undefined) return { arg: base.arg, by: Number(BigInt.asUintN(64, BigInt(base.by) + more)), off: true };
+  return base.n === undefined ? {} : { n: String(BigInt.asUintN(64, BigInt(base.n) + more)) };
 }
 
-// ## Bytes, as a list of [from, to] in order and apart
 const within = (list, a, b) => list.some(([x, y]) => x <= a && b <= y);
 const without = (list, a, b) =>
   list
@@ -59,19 +86,20 @@ const common = (l, m) => l.flatMap(([a, b]) => m.map(([x, y]) => [Math.max(a, x)
 
 // ## Instructions
 
-// Whether the time of an instruction is taken not to depend on its operands: `listed` in proof/src/Steady.antt.
-function steady(x) {
+// Whether the time of an instruction is taken not to depend on its operands: `listed` in proof/src/Steady.antt, or `bitwise` in
+// proof/src/Bitwise.antt.
+export function steady(x, bitwise = false) {
   const t = x.text;
   if (x.divides || x.float || x.sync) return false;
+  if (!bitwise && /PackedOp\.(Orps|Andps|Andnps)\b/.test(t)) return false;
   if (/ThreeOp\.(Pdep|Pext|Sarx)/.test(t)) return false;
-  if (/PackedOp\.(Orps|Andps|Andnps)\b/.test(t)) return false;
   if (/^Inst\.Op Coding\.\w+ \(Op\.(Bits|Fma|MixLanes) /.test(t)) return false;
   if (/Long\.(Mix|WidenFloats)/.test(t) || /Signs Width\.W(32|64)/.test(t)) return false;
   return !/LaneOp\.(MinSigned|MaxSigned) Width\.W32/.test(t);
 }
 
 // Whether what is written depends on the flags, and what happens to them.
-function flags(x) {
+export function flags(x) {
   const t = x.text;
   if (x.sync) return ['free', x.sync === 'Swap' ? 'keeps' : 'sets'];
   switch (x.name) {
@@ -115,13 +143,22 @@ const zeroes = x => {
 };
 
 // What an operation gives on known numbers, and the flags after it. The checker computes this with Rattle's own model.
-const WIDTH = { S32: 32, S64: 64, W32: 32, W64: 64, I32: 32, I64: 64 };
+const WIDTH = { S8: 8, S16: 16, W8: 8, W16: 16, S32: 32, S64: 64, W32: 32, W64: 64, I8: 8, I16: 16, I32: 32, I64: 64 };
 const cut = (value, width) => BigInt.asUintN(width, value);
-function counted(x, values) {
+function counted(x, values, before, exactly) {
   const t = x.text,
     name = x.name;
   if (name === 'Const') return { n: cut(BigInt(t.match(/ (\d+)\)*$/)[1]), 64) };
-  if (!/^(Mov|Movzx|Store|Alu|AluImm|Test|TestImm)$/.test(name) || /AluOp\.(Adc|Sbb)/.test(t)) return {};
+  if (
+    !(
+      exactly
+        ? /^(Mov|Movzx|Store|Alu|AluImm|Test|TestImm|Shift|Unary|Lea|StoreImm|AluTo)$/
+        : /^(Mov|Movzx|Store|Alu|AluImm|Test|TestImm)$/
+    ).test(name) ||
+    /AluOp\.(Adc|Sbb)/.test(t) ||
+    (!exactly && /(Size|Width)\.[SW](8|16)\b|Imm\.I(8|16)\b/.test(t))
+  )
+    return {};
   if (values.some(v => v?.n === undefined)) return {};
   const v = values.map(v => BigInt(v.n));
   if (name === 'Movzx') return { n: cut(v[0], Number(t.match(/Narrow\.N(\d+)/)[1])) };
@@ -129,7 +166,33 @@ function counted(x, values) {
     constant = written && (written[2] === 'negsuc' ? -BigInt(written[3]) - 1n : BigInt(written[3]));
   const width = WIDTH[written && name !== 'Mov' ? 'I' + written[1] : t.match(/(?:Size|Width)\.([SW]\d+)/)?.[1]];
   if (!width) return {};
-  if (name === 'Mov' || name === 'Store') return { n: cut(v[0], width) };
+  if (name === 'Mov' || name === 'Store' || name === 'Lea') return { n: cut(v[0], width) };
+  if (name === 'StoreImm') return { n: cut(constant, width) };
+  const flagsOf = (carry, result, over) => {
+    const ones = [...(result & 255n).toString(2)].filter(d => d === '1').length;
+    return [carry, ones % 2 ? 0 : 1, result === 0n ? 1 : 0, (result >> BigInt(width - 1)) & 1n, over].join('');
+  };
+  if (name === 'Shift') {
+    const [, kind, by] = t.match(/ShiftOp\.(\w+) .* (\d+)\)*$/) ?? [],
+      n = BigInt(Number(by) % width),
+      low = cut(v[0], width),
+      right = kind === 'Shr';
+    if (!right && kind !== 'Shl') return {};
+    const result = right ? low >> n : cut(low << n, width);
+    if (!n) return { n: result };
+    const carry = (low >> (right ? n - 1n : BigInt(width) - n)) & 1n,
+      top = v => (v >> BigInt(width - 1)) & 1n;
+    return { n: result, flags: flagsOf(carry, result, n === 1n ? top(low) ^ top(result) : '-') };
+  }
+  if (name === 'Unary') {
+    const up = /UnaryOp\.Inc/.test(t);
+    if (!up && !/UnaryOp\.Dec/.test(t)) return {};
+    const low = cut(v[0], width),
+      half = 1n << BigInt(width - 1),
+      result = cut(up ? low + 1n : low - 1n, width),
+      over = up ? result === half : low === half;
+    return { n: result, flags: before ? flagsOf(before[0], result, over ? 1 : 0) : undefined };
+  }
 
   const op = name.startsWith('Test') ? 'And' : t.match(/AluOp\.(\w+)/)[1],
     adds = op === 'Add',
@@ -146,6 +209,25 @@ function counted(x, values) {
     flags: [carry, ones % 2 ? 0 : 1, result === 0n ? 1 : 0, top(result), over ? 1 : 0].join(''),
   };
 }
+// Which of the five flags a condition looks at. After a shift the overflow flag is open ('-').
+const LOOKS = {
+  O: [4],
+  B: [0],
+  E: [2],
+  Be: [0, 2],
+  S: [3],
+  P: [1],
+  L: [3, 4],
+  Le: [2, 3, 4],
+  No: [4],
+  Ae: [0],
+  Ne: [2],
+  A: [0, 2],
+  Ns: [3],
+  Np: [1],
+  Ge: [3, 4],
+  G: [2, 3, 4],
+};
 const HOLDS = {
   O: ([, , , , o]) => o === '1',
   B: ([c]) => c === '1',
@@ -156,6 +238,40 @@ const HOLDS = {
   L: ([, , , s, o]) => s !== o,
   Le: ([, , z, s, o]) => z === '1' || s !== o,
 };
+// More that can be known where a function is followed exactly.
+function exact(x, values, before, tilt) {
+  const t = x.text;
+  // Where a place on the stack lies in its 32 bytes, as the stack pointer's own place in 64 is known.
+  if (x.name === 'AluImm' && /AluOp\.And .*Imm\.I32 31\)/.test(t) && values[0]?.f !== undefined)
+    return { n: BigInt((((tilt + values[0].f) % 32) + 32) % 32) };
+  if (x.name === 'Cmov') {
+    const cc = t.match(/Cond\.(\w+)/)[1];
+    if (!before || !LOOKS[cc].every(i => before[i] !== '-') || values.some(v => v?.n === undefined)) return null;
+    const v = BigInt(values[HOLDS[cc](before) ? 1 : 0].n);
+    return { n: /Size\.S32/.test(t) ? cut(v, 32) : v };
+  }
+  // Two places by the same start.
+  if (x.name === 'Alu' && /AluOp\.Sub Width\.W64/.test(t) && values[0] && values[1]) {
+    const [p, q] = values;
+    if (p.f !== undefined && q.f !== undefined) return { n: cut(BigInt(p.f - q.f), 64) };
+    if (p.arg !== undefined && p.arg === q.arg) return { n: cut(BigInt(p.by - q.by), 64) };
+  }
+  if (values.some(v => v?.n === undefined)) return null;
+  const v = values.map(v => BigInt(v.n)),
+    width = WIDTH[t.match(/(?:Size|Width)\.([SW]\d+)/)?.[1]];
+  if (x.name === 'Imul') return { n: cut(v[0] * v[1], width) };
+  if (x.name === 'ImulImm') {
+    const [, sign, digits] = t.match(/\((pos|negsuc) (\d+)\)\)*$/);
+    return { n: cut(v[0] * (sign === 'pos' ? BigInt(digits) : -BigInt(digits) - 1n), width) };
+  }
+  if (x.name === 'Three' && /Shlx|Shrx/.test(t)) {
+    const k = v[1] & BigInt(width - 1),
+      a = cut(v[0], width);
+    return { n: /Shlx/.test(t) ? cut(a << k, width) : a >> k };
+  }
+  if (x.name === 'Unary' && /UnaryOp\.Not/.test(t)) return { n: cut(~v[0], width) };
+  return null;
+}
 for (const [is, not] of Object.entries({ O: 'No', B: 'Ae', E: 'Ne', Be: 'A', S: 'Ns', P: 'Np', L: 'Ge', Le: 'G' }))
   HOLDS[not] = flags => !HOLDS[is](flags);
 
@@ -168,11 +284,35 @@ for (const [is, not] of Object.entries({ O: 'No', B: 'Ae', E: 'Ne', Be: 'A', S: 
 //   isCalled, asked    whether this is itself a function that is called, and which results its callers need to be the same
 //   inline, small      calls to follow into, by node, and the size up to which one is added when following says more
 //   tilt               what the stack pointer leaves on entry when divided by 64, for a function that rounds it
+//   exactly            whether loops are followed turn by turn, for turns.mjs. The rest are only for that:
+//   unrolled           whether this is so for a function, by name. In others a loop stays a loop
+//   numbers, given     what registers hold, and what a load through a parameter reads: (register, place, size) => number or null
+//   dead               what is read again from a place on, by an earlier run. What isn't is forgotten
+//   peek               is given the nodes, by key
 //   keep               the `needs` of an earlier run. What isn't in them isn't said, which makes a smaller certificate.
 export function analyse(
   functions,
   entry,
-  { registers, stack, released, summary, isCalled, asked = new Set(), inline, small = 0, tilt = 8, limit, until, keep = null },
+  {
+    registers,
+    stack,
+    released,
+    summary,
+    isCalled,
+    asked = new Set(),
+    inline,
+    exactly = false,
+    unrolled = () => false,
+    small = 0,
+    tilt = 8,
+    limit,
+    until,
+    keep = null,
+    numbers = new Map(),
+    given = null,
+    peek = null,
+    dead = null,
+  },
 ) {
   const start = entry.address,
     nodes = new Map(), // by the calls that are under way and the address
@@ -208,9 +348,45 @@ export function analyse(
     wrote.set(register, [Math.min(from, a), Math.max(to, b)]);
   };
 
+  const written = new Map();
+  const writtenBy = pc => {
+    const f = functions.find(f => pc >= f.address && pc < f.address + f.size);
+    if (!written.has(f)) {
+      const set = new Set();
+      for (let i = 0; i < f.size;) {
+        const x = instruction(f.address + i);
+        if (!x?.len) break;
+        for (const to of x.writes ?? []) if (to.k === 'g' && !SAVED.includes(to.n)) set.add(to.n);
+        i += x.len;
+      }
+      written.set(f, set);
+    }
+    return written.get(f);
+  };
+
   // A state that a node can be reached in. What is known there is what all of them have in common.
   const visit = (pc, context, s) => {
-    const key = context.join(',') + '@' + pc,
+    if (dead) {
+      const live = dead(pc, context);
+      if (live !== undefined) {
+        const is = r => (live.registers >> r) & 1;
+        s = { ...s, g: s.g.map((v, r) => (is(r) ? v : null)), k: s.k.map((v, r) => (is(r) ? v : null)) };
+        if (live.bytes)
+          s = { ...s, ex: s.ex.filter(e => live.bytes(e.at, e.at + wide(e))), sl: s.sl.filter(e => live.bytes(e.at, e.at + 8)) };
+        if (live.flags === false) s = { ...s, xf: null, fl: false, un: false };
+      }
+    }
+    // In a function that is unrolled, a place in the code has a node for each set of known numbers.
+    const all = unrolled(instruction(pc)?.fn ?? '', pc),
+      // Elsewhere, the registers that the function writes are left out: a loop's counter is among them.
+      own = all ? null : writtenBy(pc),
+      told =
+        '#' +
+        JSON.stringify([
+          s.g.map((v, r) => (own?.has(r) ? null : v?.f !== undefined ? 'f' + v.f : v?.n)),
+          s.ex.map(e => [e.at, wide(e), e.value.f !== undefined ? 'f' + e.value.f : e.value.n]),
+        ]);
+    const key = context.join(',') + '@' + pc + (exactly ? told : ''),
       node = nodes.get(key);
     if (!node) {
       nodes.set(key, { key, pc, context, s, next: [] });
@@ -240,8 +416,10 @@ export function analyse(
   const g = Array.from({ length: 16 }, (_, r) => {
     if (r === RSP) return { f: 0 };
     if (!registers.has(r)) return null;
+    if (numbers.has(r)) return { n: String(numbers.get(r)) };
     return PARAMETERS[r] ? { arg: r, by: 0 } : {};
   });
+  peek?.(nodes);
   if (stack.size) needs.high = 16 + 8 * Math.max(...stack);
   visit(start, [], {
     g,
@@ -279,9 +457,19 @@ export function analyse(
       places.forEach(p => leaks.get(id).places.add(p));
     };
     const secretsOf = mem => [mem.base, mem.index].filter(r => r !== null && !s.g[r]).map(r => 'g' + r);
+    // Bytes that are a part of a known number.
+    const part = (at, size) => {
+      if (!exactly) return null;
+      const e = s.ex.find(e => e.value.n !== undefined && e.at <= at && at + size <= e.at + wide(e));
+      if (!e) return null;
+      needs.ex.add(e.at);
+      needs.bytes = plus(needs.bytes, at, at + size);
+      return { n: String(piece(e.value.n, at - e.at, size)) };
+    };
     // Eight bytes of the stack: what is known of them, and which register had them on entry.
     const slot = at => {
-      const e = s.ex.find(e => e.at === at);
+      const e = s.ex.find(e => e.at === at && wide(e) === 8);
+      if (!e && part(at, 8)) return part(at, 8);
       if (!e && !within(s.pub, at, at + 8)) return null;
       if (e) needs.ex.add(at);
       needs.bytes = plus(needs.bytes, at, at + 8);
@@ -293,25 +481,32 @@ export function analyse(
       return e?.r ?? null;
     };
     const load = (mem, size) => {
-      const p = address(s, mem);
+      const p = address(s, mem, exactly);
       if (!p) {
         leak('address', secretsOf(mem));
         return null;
       }
       if (p.f !== undefined) {
         needs.high = Math.max(needs.high, p.f + size);
-        const whole = size === 8 ? slot(p.f) : null;
+        const whole = size === 8 ? slot(p.f) : part(p.f, size);
         if (whole) return whole;
         if (within(s.pub, p.f, p.f + size)) {
           needs.bytes = plus(needs.bytes, p.f, p.f + size);
           return {};
         }
       }
+      if (given && p.arg !== undefined) {
+        const v = given(p.arg, p.by, size);
+        if (v !== null) {
+          n.reads = v;
+          return { n: String(v) };
+        }
+      }
       return released.has(n.key) ? {} : null;
     };
     const forget = (a, b) => {
       out.pub = without(out.pub, a, b);
-      out.ex = out.ex.filter(e => e.at + 8 <= a || e.at >= b);
+      out.ex = exactly ? out.ex.flatMap(e => missed(e, a, b)) : out.ex.filter(e => e.at + 8 <= a || e.at >= b);
       out.sl = out.sl.filter(e => e.at + 8 <= a || e.at >= b);
     };
     const store = (p, size, value, r = null) => {
@@ -330,7 +525,13 @@ export function analyse(
       const inOrder = (p, q) => p.at - q.at;
       if (size === 8 && r !== null && (!keep || keep.sl.has(a))) out.sl = [...out.sl, { at: a, r }].sort(inOrder);
       if (value) for (const [from, to] of keep ? common([[a, b]], keep.bytes) : [[a, b]]) out.pub = plus(out.pub, from, to);
-      if (size === 8 && named(value) && (!keep || keep.ex.has(a))) out.ex = [...out.ex, { at: a, value }].sort(inOrder);
+      const fits = exactly && size <= 8 && value?.n !== undefined && BigInt(value.n) < 1n << BigInt(8 * size);
+      if (
+        (size === 8 || fits) &&
+        named(value) &&
+        (!keep || (exactly ? [...keep.ex].some(at => a <= at && at < a + size) : keep.ex.has(a)))
+      )
+        out.ex = [...out.ex, size === 8 ? { at: a, value } : { at: a, size, value }].sort(inOrder);
     };
 
     if (/^(push|pop|call|ret)$/.test(x.flow) && top === undefined) return fail('it loses track of the stack pointer');
@@ -341,16 +542,16 @@ export function analyse(
           if (read.k === 'v') return s.v[read.n] ? {} : null;
           if (read.k === 'w') return s.v[read.n] && s.h[read.n] ? {} : null;
           if (read.k === 'm') return load(read.mem, read.size);
-          const p = address(s, read.mem);
+          const p = address(s, read.mem, exactly);
           if (!p && x.name === 'Prefetch') leak('address', secretsOf(read.mem));
           return p;
         });
         const [use, then] = flags(x),
           flagged = use === 'free' || s.fl,
           all = values.every(Boolean);
-        if (!steady(x) && !(all && flagged)) leak('time', ['reads']);
+        if (!steady(x, exactly) && !(all && flagged)) leak('time', ['reads']);
         const known = flagged && (all || zeroes(x)),
-          ran = known ? counted(x, values) : {};
+          ran = known ? ((exactly ? exact(x, values, s.xf, tilt) : null) ?? counted(x, values, s.xf, exactly)) : {};
         const value = known ? result(x, values, ran, () => (needs.tilt = tilt)) : null;
 
         let r = null; // the register whose first value this moves
@@ -358,7 +559,7 @@ export function analyse(
           const [from] = x.reads;
           if (from?.k === 'g') r = s.k[from.n];
           else if (from?.k === 'm' && from.size === 8 && !released.has(n.key)) {
-            const p = address(s, from.mem);
+            const p = address(s, from.mem, exactly);
             if (p?.f !== undefined) r = firstAt(p.f);
           }
         }
@@ -371,13 +572,13 @@ export function analyse(
             if (x.coding === 'Vex') out.h[to.n] = true;
           } else if (to.k === 'w') out.v[to.n] = out.h[to.n] = known;
           else {
-            const p = address(s, to.mem);
+            const p = address(s, to.mem, exactly);
             if (p) store(p, to.size, value, r);
             else leak('address', secretsOf(to.mem));
           }
         }
         if (x.sync) out.xf = null;
-        else if (then !== 'keeps') out.xf = then === 'sets' ? (ran.flags ?? null) : null;
+        else if (then !== 'keeps') out.xf = ran.flags ?? null;
         if (then === 'sets') out.fl = out.un = known;
         else if (then === 'mixes') {
           out.fl = s.fl && known;
@@ -390,7 +591,7 @@ export function analyse(
         go(after + x.by);
         break;
       case 'jcc': {
-        if (s.xf && HOLDS[x.cc]) {
+        if (s.xf && HOLDS[x.cc] && LOOKS[x.cc].every(i => s.xf[i] !== '-')) {
           go(HOLDS[x.cc](s.xf) ? after + x.by : after);
           break;
         }
@@ -470,6 +671,12 @@ export function analyse(
         if (back !== undefined) {
           if (there?.c !== back - start) return fail('it loses track of a return address');
           out.g[RSP] = { f: top + 8 };
+          if (dead) {
+            out.ex = out.ex.filter(e => e.at >= top + 8);
+            out.sl = out.sl.filter(e => e.at >= top + 8);
+            out.pub = common(out.pub, [[top + 8, 1 << 30]]);
+            out.xf = null;
+          }
           go(back, n.context.slice(0, -1));
           break;
         }
@@ -491,6 +698,7 @@ export function analyse(
   }
   return {
     start,
+    exactly,
     nodes: [...nodes.values()],
     leaks: [...leaks.values()],
     needs,
@@ -582,7 +790,7 @@ function trace(run, lost, apart) {
       else {
         for (const r of [read.mem.base, read.mem.index]) if (r !== null) want(n, 'g' + r);
         if (read.k !== 'm') continue;
-        const p = address(n.s, read.mem);
+        const p = address(n.s, read.mem, run.exactly);
         if (run.released.has(n.key)) continue;
         if (!p) found.blind.add(n.key);
         else if (p.f === undefined || lost.has(n.key)) found.released.add(n.key);
@@ -627,7 +835,7 @@ function trace(run, lost, apart) {
       } else if (x.flow === undefined && kind === 's') {
         let covered = false;
         for (const to of x.writes.filter(to => to.k === 'm')) {
-          const p = address(b.s, to.mem);
+          const p = address(b.s, to.mem, run.exactly);
           if (p?.f === undefined || p.f + to.size <= at || p.f >= at + size) continue;
           reads(b);
           covered ||= p.f <= at && p.f + to.size >= at + size;
