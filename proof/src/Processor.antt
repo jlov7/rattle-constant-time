@@ -3,7 +3,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌%◌, ◌^◌
 from Timing.Bounds use Facts
-from Timing.Carried use all_carried, vouched-with-copies
+from Timing.Carried use all_carried, all_carried_along, vouched-along, vouched-with-copies
 from Timing.Checker use Certificate, check
 from Timing.Copied use Copy, Small
 from Timing.LabelCheck use Labels, flags_settled
@@ -12,6 +12,7 @@ from Timing.Ordinary use IsVersion3
 from Timing.GivenBytes use Given
 from Timing.Numbered use all_numbered, vouched-with-numbers
 from Timing.Opened use Beside, Open
+from Timing.Parting use Part-ways, Same-way, same-or-part
 from Timing.Pointed use OffStack, Reach, all_pointed, reached_by, vouched-for
 from Timing.Unwritten use Are-given
 from Timing.Counted use Count, Rule
@@ -45,6 +46,7 @@ from X86.Base.Bits use toNat
 from native.List use length
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -483,3 +485,98 @@ mod _ (machine : Host) (image : Image) (readable writable : ℕ → Bool) where
           })
           same off public_there beside small are bytes begin tabled count)
         goes_one goes_other
+
+  -- A shorter run is where a longer one begins.
+  cut : (k count : ℕ) {first last : Cpu Registers} → k < count → (whole : Steps count first last)
+      → (mid : Cpu Registers) × (short : Steps k first mid) × ((l : List ℕ) → Begins l (went short) → Begins l (went whole))
+  cut _ zero less _ = grind_qf
+  cut zero (suc _) {first} _ (steps {cpu} step rest) = (first, stays, only_one)
+    where
+      only_one : (l : List ℕ) → Begins l [ toNat cpu.registers.rip ] → Begins l (toNat cpu.registers.rip ∷ went rest)
+      only_one [] _ = tt
+      only_one (_ ∷ []) (is, _) = (is, tt)
+      only_one (_ ∷ (_ ∷ _)) (_, never) = absurd never
+  cut (suc k) (suc n) less (steps {cpu} step rest) =
+      let (mid, short, on) = cut k n omega rest in (mid, steps step short, longer_too short on)
+    where
+      longer_too : {later mid : Cpu Registers} (short : Steps k later mid) → ((l : List ℕ) → Begins l (went short) → Begins l (went rest))
+          → (l : List ℕ) → Begins l (toNat cpu.registers.rip ∷ went short) → Begins l (toNat cpu.registers.rip ∷ went rest)
+      longer_too _ _ [] _ = tt
+      longer_too _ on (_ ∷ l) (is, more) = (is, on l more)
+
+  -- The same, for code that has one branch where the two may part, as in `same-or-parted`. If they do, this is so up to there.
+  pub real-calls-that-may-part : (steady : Op → Bool) (code : Code) (it : Certificate) (labels : Labels) (text : Text)
+      (reach told apart : Reach) (given : List Given)
+      (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (place : ℕ) (begins : List Byte)
+      → Careful steady
+      → check steady code it ≡ true
+      → flags_settled labels code it ≡ true
+      → are_inside it.main.layout code ≡ true
+      → are_real it.main.layout.size code ≡ true
+      → spelled text code ≡ true
+      → all_carried_along steady it reach told apart given copies rest table ranges (some place) begins code ≡ true
+      → IsVersion3 machine
+      → (base low : ℕ) (Shared : ℕ → Type 0)
+      → HasText image base text
+      → base + it.main.layout.size < 2 ^ 47
+      → low + it.main.layout.span < 2 ^ 64
+      → (it.main.layout.aligned ≡ true → low % 64 ≡ 0)
+      → ((a : ℕ) → Shared a →
+        Elsewhere base low Shared it.main.layout a
+        × (it.main.layout.frozen ≡ true → can_write (permissions image (plain readable writable) a) ≡ false))
+      → (one other : Cpu Registers)
+      → Comparable base low Shared it.main.layout code it.main.start it.main.parameters it.main.arguments (state_of one) (state_of other)
+      → OffStack base low Shared it.main.layout (state_of one).core.gpr (reached_by reach 0)
+      → Open Shared (state_of one).core.gpr (reached_by told 0)
+      → Beside Shared (state_of one).core.gpr (reached_by apart 0)
+      → ((r : ℕ) → (state_of one).core.gpr r < 2 ^ 64)
+      → Are-given (state_of one).core.gpr given (state_of one).core.mem
+      → Small (state_of one).core.mem
+      → Bytes-are low begins (state_of one).core.mem
+      → Tabled base Shared table
+      → (count : ℕ) {end_one end_other : Cpu Registers}
+      → (goes_one : Steps count one end_one) (goes_other : Steps count other end_other)
+      → let seen = λ (n : ℕ). watched steady code base n (state_of one) in
+        ((seen count ≡ watched steady code base count (state_of other))
+          × Begins (addresses (seen count).events) (went goes_one)
+          × Begins (addresses (seen count).events) (went goes_other))
+        ⊎ ((p : Part-ways code base place count (state_of one) (state_of other))
+          × (seen p.at_step ≡ watched steady code base p.at_step (state_of other))
+          × Begins (addresses (seen p.at_step).events) (went goes_one)
+          × Begins (addresses (seen p.at_step).events) (went goes_other))
+  real-calls-that-may-part steady code it labels text reach told apart given copies rest table ranges place begins careful checked settled inside real spells carried version
+        base low Shared loaded room fits aligned shared one other same off public_there beside small are bytes begin tabled count goes_one goes_other =
+      by_way (same-or-part code base place count (state_of one) (state_of other))
+    where
+      both_look : (n : ℕ) → Same-way code base place n (state_of one) (state_of other) → {end_one end_other : Cpu Registers}
+          → (goes_one : Steps n one end_one) (goes_other : Steps n other end_other)
+          → (watched steady code base n (state_of one) ≡ watched steady code base n (state_of other))
+            × Begins (addresses (watched steady code base n (state_of one)).events) (went goes_one)
+            × Begins (addresses (watched steady code base n (state_of one)).events) (went goes_other)
+      both_look n goes goes_one goes_other =
+          real-calls-look-the-same steady code it labels text careful checked settled inside real spells version base low Shared loaded room
+            fits aligned shared one other same n
+            (vouched-along steady code it reach told apart given copies rest table ranges (some place) begins checked carried base low Shared (state_of one) (state_of other) room
+              (record {
+                room = fits;
+                code_room = omega room;
+                off_stack = λ a is. (shared a is).0;
+                frozen = λ holds a is. (shared a is).1 holds;
+                aligned = aligned;
+              })
+              same off public_there beside small are bytes begin tabled n goes)
+            goes_one goes_other
+      by_way : Same-way code base place count (state_of one) (state_of other) ⊎ Part-ways code base place count (state_of one) (state_of other)
+          → ((watched steady code base count (state_of one) ≡ watched steady code base count (state_of other))
+              × Begins (addresses (watched steady code base count (state_of one)).events) (went goes_one)
+              × Begins (addresses (watched steady code base count (state_of one)).events) (went goes_other))
+            ⊎ ((p : Part-ways code base place count (state_of one) (state_of other))
+              × (watched steady code base p.at_step (state_of one) ≡ watched steady code base p.at_step (state_of other))
+              × Begins (addresses (watched steady code base p.at_step (state_of one)).events) (went goes_one)
+              × Begins (addresses (watched steady code base p.at_step (state_of one)).events) (went goes_other))
+      by_way (inl goes) = inl (both_look count goes goes_one goes_other)
+      by_way (inr p) =
+          let (_, short_one, on_one) = cut p.at_step count p.before goes_one in
+          let (_, short_other, on_other) = cut p.at_step count p.before goes_other in
+          let (alike, begins_one, begins_other) = both_look p.at_step p.alike short_one short_other in
+          inr (p, alike, on_one _ begins_one, on_other _ begins_other)

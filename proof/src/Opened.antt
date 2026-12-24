@@ -290,7 +290,7 @@ mod _ (base : ℕ) (Shared : ℕ → Type 0) where
       by_first false _ is later = later is
 
   -- The same of a value that is known to be a parameter, or so far above one.
-  given-clear : (P : ℕ → Type 0) (low : ℕ) (layout : Layout) (outer : Entered) (extents : List Extent) (v : Value) (a b from size : ℕ)
+  pub given-clear : (P : ℕ → Type 0) (low : ℕ) (layout : Layout) (outer : Entered) (extents : List Extent) (v : Value) (a b from size : ℕ)
       → All P outer.one extents
       → Agrees base low outer layout v a b
       → is_given extents v from size ≡ true
@@ -330,7 +330,7 @@ mod _ (base : ℕ) (Shared : ℕ → Type 0) where
           (given-clear P low layout outer these (locate layout k m) (address c.gpr m) (address d.gpr m) 0 size all
             (locate-agrees base low outer layout room Shared permissions k c d alike m) is 0 offset omega omega)
 
-    through : (P : ℕ → Type 0) (these : List Extent) → All P outer.one these
+    pub through : (P : ℕ → Type 0) (these : List Extent) → All P outer.one these
         → (m : Mem) (size : ℕ)
         → goes_through these layout k m size ≡ true
         → (offset : ℕ) → offset < size

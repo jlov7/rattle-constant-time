@@ -1,0 +1,192 @@
+-- As scripts/frame-copies.antt, for a function with one branch on something that isn't public, where two calls may part. The data are
+-- also where that branch is (`parting`). What is proved is that two calls look the same, or do so up to that branch and part there.
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Timing.Bitwise use bitwise, bitwise-is-careful
+from Timing.Checker use Certificate, Node, Part, check
+from Timing.Followed use all_followed
+from Timing.GivenBytes use Given
+from Timing.Bounds use Bound, Test, against, anything, exactly, less_than, parameter, untested
+from Timing.Carried use all_carried_along, same-or-parted
+from Timing.Carrying use Grown, Stage, carried_on, may_part, no_copy
+from Timing.Copied use Copy, Lane as Known-lane, Small
+from Timing.Exact use Byte, Bytes-are
+from Timing.Spilled use Spill
+from Timing.Within use Range, Table, Tabled, Twin, no_range
+from Timing.Known use Known, Layout, Slot, Value, beyond, code, frame, home, kept, number, public, saved, secret
+from Timing.Watched use Code, Line, Tree, fork, leaf
+from Timing.Text use Text, spelled
+from Rattle.machine.types use Float, FloatUn, Reg as the-Reg, Scale, Size, Vreg, Width
+unfoldable from Rattle.parts.specs.Lay use lay_disp, lay_head, lay_rm, lay_vex, little
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.Flags use Flags
+from Rattle.x64.types use
+    AluOp, BitOp, BitsOp, Coding, Cond, FloatOp, Imm, Inst, Mem-Type as Mem, Narrow, Op-Type as Op, Rel, Rm,
+    ShiftOp, SyncOp, ThreeOp, UnaryOp, WideOp, Xm, vector-FloatLaneOp as FloatLaneOp, vector-Lane as Lane,
+    vector-LaneOp as LaneOp, vector-Long as Long, vector-Mix as Mix, vector-PackedOp as PackedOp,
+    vector-Whole as Whole
+from RattleIntegers.Integer use negsuc, pos
+from Timing.Together use are_inside
+from Timing.Opened use Beside, Open
+from Timing.Pointed use OffStack, Reach, reached_by
+from Timing.Unroll use labels_by_place
+from Timing.Unwritten use Are-given
+from Timing.Statement use Comparable, Placed
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Timing.Watched use watched
+from Rattle.x64.specs.State use State
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.LinesCheck use are_real
+from Timing.Seen use Seen
+from Timing.Statement use Elsewhere
+from Timing.Lines use HasText
+from Timing.Ordinary use IsVersion3
+from Timing.Parting use Part-ways
+from Timing.Processor use Begins, Steps, real-calls-that-may-part, state_of, went
+from Timing.Addresses use addresses
+from Rattle.x86_processor.specs.Instruction use Host, Registers
+from Rattle.x86_processor.specs.Internal.Permissions use permissions
+from RattleFunction.Processor use Cpu, Image, plain as with_rights
+from RattleLemmas.Memory use can_write
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev r : ℕ → the-Reg
+r n = record { n = n }
+abbrev x : ℕ → Vreg
+x n = record { n = n }
+abbrev line : Inst → ℕ → Line
+line inst next = record { inst = inst; next = next }
+abbrev slot : ℕ → ℕ → Value → Slot
+slot at size value = record { at = at; size = size; value = value }
+abbrev known : List Value → List Bool → List Bool → (flags uncarried : Bool) → Option Flags → List Slot → Known
+known values vectors highs flags uncarried exact slots = record {
+  values = values;
+  vectors = vectors;
+  highs = highs;
+  flags = flags;
+  uncarried = uncarried;
+  exact = exact;
+  slots = slots;
+}
+abbrev is : (c p z s o : Bool) → Option Flags
+is c p z s o = some (record { cf = some c; pf = some p; zf = some z; sf = some s; of = some o })
+abbrev b : (c p z s o : Bool) → Seen
+b c p z s o = record { cf = c; pf = p; zf = z; sf = s; of = o }
+abbrev byte : ℕ → ℕ → Byte
+byte place is = record { place = place; is = is }
+abbrev lane : ℕ → ℕ → ℕ → Known-lane
+lane reg place is = record { reg = reg; place = place; is = is }
+-- Bytes in the function's own part of the stack, and in vector registers, that hold a known number.
+abbrev copy : List Byte → List Known-lane → Copy
+copy bytes lanes = record { base = record { regs = []; bytes = bytes; flags = none }; lanes = lanes }
+abbrev spill : ℕ → Bound → Spill
+spill place what = record { place = place; what = what }
+-- What is known of indexes, by register, and of those that are saved on the stack.
+abbrev range : List Bound → Test → List Spill → Option Twin → Range
+range regs test spills twin = record { facts = record { regs = regs; least = []; test = test }; spills = spills; twin = twin }
+-- So many nodes, one for each step, from this place on. The last leads to the nodes that are named.
+abbrev stage : ℕ → ℕ → List ℕ → Known → Copy → Range → Stage
+stage count at ahead known copy range = record { count = count; at = at; ahead = ahead; known = known; copy = copy; range = range }
+
+pub as_compiled : spelled text lines ≡ true
+unfolding little lay_head lay_vex lay_disp lay_rm
+as_compiled = refl
+
+-- The steps of the run, worked out from `stages`. AnTT checks what comes out as if it had been written here.
+abbrev grown : Grown
+grown = carried_on bitwise lines layout given (reached_by reach 0) (reached_by told 0) table 19 (known [] [] [] false false none []) stages
+
+abbrev run : Tree Node
+run = may_part parting grown.nodes
+
+abbrev settled : Labels
+settled = labels_by_place seen run
+
+-- There is a node at every instruction in `lines`, so what `scripts/audit.py` says of how much the proof goes over is so.
+pub followed : all_followed run lines ≡ true
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Wide.low_half X86.Base.Bits.slice X86.Base.Bits.zext X86.Arith.Scalar.Sign-product X86.Std.BitVec.mul X86.Arith.Scalar.Sign-extend X86.Base.Bits.sext X86.Std.BitVec.signExtend X86.Std.BitVec.ofInt X86.Std.BitVec.toInt Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Wide.spills X86.Arith.Scalar.Sign-overflows
+followed = refl
+
+pub accepted : check bitwise lines certificate ≡ true
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Wide.low_half X86.Base.Bits.slice X86.Base.Bits.zext X86.Arith.Scalar.Sign-product X86.Std.BitVec.mul X86.Arith.Scalar.Sign-extend X86.Base.Bits.sext X86.Std.BitVec.signExtend X86.Std.BitVec.ofInt X86.Std.BitVec.toInt Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Wide.spills X86.Arith.Scalar.Sign-overflows
+accepted = refl
+
+pub no_open_flag : flags_settled settled lines certificate ≡ true
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Wide.low_half X86.Base.Bits.slice X86.Base.Bits.zext X86.Arith.Scalar.Sign-product X86.Std.BitVec.mul X86.Arith.Scalar.Sign-extend X86.Base.Bits.sext X86.Std.BitVec.signExtend X86.Std.BitVec.ofInt X86.Std.BitVec.toInt Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Wide.spills X86.Arith.Scalar.Sign-overflows
+no_open_flag = refl
+
+pub real_lines : are_real certificate.main.layout.size lines ≡ true
+real_lines = refl
+
+pub inside : are_inside certificate.main.layout lines ≡ true
+inside = refl
+
+pub carried : all_carried_along bitwise certificate reach told apart given grown.copies no_copy table grown.ranges (some parting) begins lines ≡ true
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Wide.low_half X86.Base.Bits.slice X86.Base.Bits.zext X86.Arith.Scalar.Sign-product X86.Std.BitVec.mul X86.Arith.Scalar.Sign-extend X86.Base.Bits.sext X86.Std.BitVec.signExtend X86.Std.BitVec.ofInt X86.Std.BitVec.toInt Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Wide.spills X86.Arith.Scalar.Sign-overflows
+carried = refl
+
+-- Whatever the secrets are, two calls that can be compared look the same, for any number of steps, or they look the same up to a step at
+-- which both are at the branch at `parting` and go different ways. That is if the bytes in `reach` are
+-- off the function's own part of the stack, those in `told` and in the table are public, those in `apart` aren't, those in `given` and
+-- `begins` are what it says, and every cell of memory holds a byte.
+pub same_or_parted : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → OffStack base low Shared certificate.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Are-given s.core.gpr given s.core.mem
+    → Small s.core.mem
+    → Bytes-are low begins s.core.mem
+    → Tabled base Shared table
+    → (steps : ℕ)
+    → (watched bitwise lines base steps s ≡ watched bitwise lines base steps t)
+      ⊎ ((p : Part-ways lines base parting steps s t) × (watched bitwise lines base p.at_step s ≡ watched bitwise lines base p.at_step t))
+same_or_parted = same-or-parted bitwise lines certificate settled reach told apart given grown.copies no_copy table grown.ranges parting begins
+      bitwise-is-careful accepted no_open_flag inside carried
+
+-- On a processor with the features that Rattle asks for, and a program that has these bytes, with any fixed rights to memory:
+-- two calls go through the same instructions, whatever the secrets are, for as long as `exec` has a result, or up to where they part.
+pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ → Bool)
+    → IsVersion3 machine
+    → (base low : ℕ) (Shared : ℕ → Type 0)
+    → HasText image base text
+    → base + certificate.main.layout.size < 2 ^ 47
+    → low + certificate.main.layout.span < 2 ^ 64
+    → (certificate.main.layout.aligned ≡ true → low % 64 ≡ 0)
+    → ((a : ℕ) → Shared a →
+      Elsewhere base low Shared certificate.main.layout a
+      × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
+    → (one other : Cpu Registers)
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters certificate.main.arguments
+      (state_of machine image readable writable one) (state_of machine image readable writable other)
+    → OffStack base low Shared certificate.main.layout (state_of machine image readable writable one).core.gpr (reached_by reach 0)
+    → Open Shared (state_of machine image readable writable one).core.gpr (reached_by told 0)
+    → Beside Shared (state_of machine image readable writable one).core.gpr (reached_by apart 0)
+    → ((r : ℕ) → (state_of machine image readable writable one).core.gpr r < 2 ^ 64)
+    → Are-given (state_of machine image readable writable one).core.gpr given (state_of machine image readable writable one).core.mem
+    → Small (state_of machine image readable writable one).core.mem
+    → Bytes-are low begins (state_of machine image readable writable one).core.mem
+    → Tabled base Shared table
+    → (count : ℕ) {end_one end_other : Cpu Registers}
+    → (goes_one : Steps machine image readable writable count one end_one) (goes_other : Steps machine image readable writable count other end_other)
+    → let seen = λ (n : ℕ). watched bitwise lines base n (state_of machine image readable writable one) in
+      ((seen count ≡ watched bitwise lines base count (state_of machine image readable writable other))
+        × Begins (addresses (seen count).events) (went machine image readable writable goes_one)
+        × Begins (addresses (seen count).events) (went machine image readable writable goes_other))
+      ⊎ ((p : Part-ways lines base parting count (state_of machine image readable writable one) (state_of machine image readable writable other))
+        × (seen p.at_step ≡ watched bitwise lines base p.at_step (state_of machine image readable writable other))
+        × Begins (addresses (seen p.at_step).events) (went machine image readable writable goes_one)
+        × Begins (addresses (seen p.at_step).events) (went machine image readable writable goes_other))
+on_the_processor machine image readable writable version base low Shared loaded room fits aligned shared one other same off public_there beside small are
+      bytes begin tabled count goes_one goes_other =
+    real-calls-that-may-part machine image readable writable bitwise lines certificate settled text reach told apart given grown.copies no_copy table grown.ranges parting begins
+      bitwise-is-careful accepted no_open_flag inside real_lines as_compiled carried version base low Shared loaded room fits aligned shared one other same
+      off public_there beside small are bytes begin tabled count goes_one goes_other

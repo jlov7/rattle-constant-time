@@ -9,6 +9,8 @@ from Timing.Copied use Copy, Lane, after_copy
 from Timing.Exact use Byte, bytes_from
 from Timing.GivenBytes use Given, given_by
 from Timing.Known use Ahead, Known, Layout, Marks, Stretch, Value, follow, frame, locate
+from Timing.Bounds use Facts
+from Timing.Outward use goes_out
 from Timing.Pointed use Extent, goes_through
 from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
 from Timing.Within use Range, Table, in_table, misses_at, no_range, says_nothing, then_range, within
@@ -124,8 +126,8 @@ mod _ (steady : Op → Bool) (lines : Code) (layout : Layout) (given : List Give
 
   -- ## The run
 
-  abbrev through : Known → Mem → (size : ℕ) → Bool
-  through = goes_through written layout
+  abbrev through : Known → Facts → Mem → (size : ℕ) → Bool
+  through = goes_out written layout
 
   -- What the stage began with and is still there.
   abbrev still : (now : Copy) → Copy → Copy
@@ -203,3 +205,9 @@ mod _ (steady : Op → Bool) (lines : Code) (layout : Layout) (given : List Give
 
   abbrev pub carried_on : (height : ℕ) → (nowhere : Known) → List Stage → Grown
   carried_on height nowhere stages = grown height (begun 0 nowhere stages)
+
+-- With the claim that two runs go the same way at one branch, which is a case of its own in `same-or-parted`.
+abbrev pub may_part : (place : ℕ) → Tree Node → Tree Node
+may_part _ leaf = leaf
+may_part place (fork name node less more) =
+    fork name (cond (eqb node.at place) (record node { marks = record node.marks { released = true } }) node) (may_part place less) (may_part place more)

@@ -177,30 +177,32 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate)
 
   -- ## Along the run
 
-  -- What each line claims follows from what is known there, and from something else that is so of the first run and stays so.
-  mod _ (Kept : Position → State → Type 0)
-      (keeps : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+  -- What each line claims follows from what is known there, and from something else that is so of both runs, for
+  -- as many steps as are left, and stays so.
+  mod _ (Kept : (left : ℕ) → Position → (s t : State) → Type 0)
+      (keeps : (n : ℕ) (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
           → look_up lines meet.node.at ≡ some line
           → (to : Position) (s' t' : State)
           → exec line.inst (base + line.next) s.core ≡ some s'
+          → exec line.inst (base + line.next) t.core ≡ some t'
           → Leads it at meet.part meet.node to
           → Meet to s' t'
-          → Kept at s
-          → Kept to s')
-      (settled : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → Kept (suc n) at s t
+          → Kept n to s' t')
+      (settled : (n : ℕ) (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
           → look_up lines meet.node.at ≡ some line
-          → Kept at s
+          → Kept (suc n) at s t
           → (meet.node.marks.never ≢ true)
             × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
             × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)) where
-    pub discharged-with : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Kept at s → Fair n at s t
-    discharged-with zero _ _ _ _ _ = tt
-    discharged-with (suc n) at s t meet is_kept =
+    pub discharged-along : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Kept n at s t → Fair n at s t
+    discharged-along zero _ _ _ _ _ = tt
+    discharged-along (suc n) at s t meet is_kept =
         subst (λ o. VouchedPart steady base Shared lines it (Fair n) at o s t) (sym meet.is_part)
           (subst (λ o. VouchedNode steady base Shared lines it (Fair n) at part o s t) (sym meet.is_there)
             (subst (λ o. VouchedLine steady base Shared lines it (Fair n) at part node o s t)
               (sym (here_is steady lines it certified base Shared permissions care node.at s.pc meet.places.0))
-              (by_line (discharged-with n) (look_up lines node.at) refl)))
+              (by_line (discharged-along n) (look_up lines node.at) refl)))
       where
         part : Part
         part = meet.part
@@ -219,13 +221,13 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate)
             → node.calls ≡ some callee
             → part_at it callee ≡ some g
             → (low' : ℕ) × ((u.core.gpr rsp ≡ low' + g.layout.depth) × (to ≡ into at part node callee g low'))
-        by_line : ((at : Position) (s t : State) → Meet at s t → Kept at s → Fair n at s t)
+        by_line : ((at : Position) (s t : State) → Meet at s t → Kept n at s t → Fair n at s t)
             → (line : Option Line)
             → look_up lines node.at ≡ line
             → VouchedLine steady base Shared lines it (Fair n) at part node line s t
         by_line _ none _ = tt
         by_line on (some line) is_line =
-            let (reached, marked, sparing) = settled at s t meet line is_line is_kept in
+            let (reached, marked, sparing) = settled n at s t meet line is_line is_kept in
             let here =
               followed steady lines it certified base Shared permissions care part node (λ no_line. some-ne-none _ (sym is_line ∙ no_line)) reached
                 (node-holds steady lines it certified base Shared permissions care part at.name node holds meet.is_there) in
@@ -300,7 +302,7 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate)
             by_onward there inst goes s' t' on (meets_at to leads meet' later) =
                 by_leads there inst goes to s' t' leads meet' (on to leads meet') later node.calls refl
             by_onward _ _ _ s' t' _ (is_away _ away) = away_next node.calls s' t' away
-            by_ran : ((at : Position) (s t : State) → Meet at s t → Kept at s → Fair n at s t)
+            by_ran : ((at : Position) (s t : State) → Meet at s t → Kept n at s t → Fair n at s t)
                 → (here : Followed steady lines it certified base Shared permissions care part node)
                 → here.line ≡ line
                 → AsMarked base at.low Shared part.layout node.marks s.core t.core line.inst
@@ -324,7 +326,27 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate)
                     s' t' (ran s s' left) (ran t t' right) (asked node.calls refl s' t') in
                 by_onward here.there here.line.inst
                   (λ none_called. subst (λ o. goes_on steady lines it part node here.line.inst o here.there ≡ true) none_called here.goes) s' t'
-                  (λ to leads meet'. on to s' t' meet' (keeps at s t meet line is_line to s' t' left leads meet' is_kept)) onward
+                  (λ to leads meet'. on to s' t' meet' (keeps n at s t meet line is_line to s' t' left right leads meet' is_kept)) onward
+
+  -- The same, if that is so of the first run whatever the steps that are left.
+  mod _ (Kept : Position → State → Type 0)
+      (keeps : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → (to : Position) (s' t' : State)
+          → exec line.inst (base + line.next) s.core ≡ some s'
+          → Leads it at meet.part meet.node to
+          → Meet to s' t'
+          → Kept at s
+          → Kept to s')
+      (settled : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+          → look_up lines meet.node.at ≡ some line
+          → Kept at s
+          → (meet.node.marks.never ≢ true)
+            × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+            × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)) where
+    pub discharged-with : (n : ℕ) (at : Position) (s t : State) → Meet at s t → Kept at s → Fair n at s t
+    discharged-with =
+        discharged-along (λ _ at s _. Kept at s) (λ _ at s t meet line is_line to s' t' left _. keeps at s t meet line is_line to s' t' left) λ _. settled
 
   -- The same, with nothing else.
   pub discharged : ((at : Position) (s t : State) (meet : Meet at s t) (line : Line)

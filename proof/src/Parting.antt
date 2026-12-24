@@ -1,0 +1,159 @@
+-- Two runs that go the same way at one branch, or part there.
+--
+-- A function may tell its caller something of a secret, such as that a result was refused, and branch on it before that. Then two
+-- runs look the same until one of them takes that branch and the other doesn't. Which of the two it is can be worked out, so it
+-- is part of what is proved and nothing that a caller has to know.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Timing.Returned use gets_to
+from Timing.Watched use Code, Line, line_at
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Flags use holds
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Cond, Inst
+from RattleLanguage.Options use ◌>>=◌
+from native.Bool use eqb
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub is_branch : Inst → Bool
+is_branch (Inst.Jcc _ _) = true
+is_branch _ = false
+
+-- Whether a branch is taken is the same in both.
+abbrev pub Goes-alike : Inst → (c d : Core) → Type 0
+Goes-alike (Inst.Jcc cc _) c d = holds cc c.flags ≡ holds cc d.flags
+Goes-alike _ _ _ = Unit {0}
+
+mod _ (lines : Code) (base place : ℕ) where
+  abbrev pub Both-on : (State → State → Type 0) → (one other : Option State) → Type 0
+  Both-on Later (some s) (some t) = Later s t
+  Both-on _ _ _ = Unit {0}
+
+  abbrev pub Same-line : (State → State → Type 0) → Option Line → (s t : State) → Type 0
+  Same-line _ none _ _ = Unit {0}
+  Same-line Later (some line) s t =
+      (s.pc ≡ base + place → Goes-alike line.inst s.core t.core)
+      × Both-on Later (exec line.inst (base + line.next) s.core) (exec line.inst (base + line.next) t.core)
+
+  -- For so many steps, or until they are at different places, they go the same way whenever they are at that one.
+  abbrev pub Same-way : (steps : ℕ) → (s t : State) → Type 0
+  Same-way zero _ _ = Unit {0}
+  Same-way (suc n) s t = s.pc ≡ t.pc → Same-line (Same-way n) (line_at lines base s.pc) s t
+
+  -- After so many steps both are at that place, and from there they go different ways.
+  pub record Parted (steps : ℕ) (s t : State) : Type 0 where
+    pub one : State
+    pub other : State
+    pub gets_one : gets_to lines base steps s ≡ some one
+    pub gets_other : gets_to lines base steps t ≡ some other
+    pub one_there : one.pc ≡ base + place
+    pub other_there : other.pc ≡ base + place
+    pub line : Line
+    pub is_line : line_at lines base one.pc ≡ some line
+    pub differ : ¬ Goes-alike line.inst one.core other.core
+
+  -- Up to where they part they go the same way.
+  pub record Part-ways (steps : ℕ) (s t : State) : Type 0 where
+    pub at_step : ℕ
+    pub before : at_step < steps
+    pub alike : Same-way at_step s t
+    pub parted : Parted at_step s t
+
+  same-answer : (a b : Option Bool) → (a ≡ b) ⊎ ¬ (a ≡ b)
+  same-answer none none = inl refl
+  same-answer (some true) (some true) = inl refl
+  same-answer (some false) (some false) = inl refl
+  same-answer none (some _) = inr λ never. grind_qf
+  same-answer (some _) none = inr λ never. grind_qf
+  same-answer (some true) (some false) = inr λ never. grind_qf
+  same-answer (some false) (some true) = inr λ never. grind_qf
+
+  alike-or-not : (i : Inst) (c d : Core) → Goes-alike i c d ⊎ ¬ Goes-alike i c d
+  alike-or-not (Inst.Jcc cc _) c d = same-answer (holds cc c.flags) (holds cc d.flags)
+  alike-or-not _ _ _ = inl tt
+
+  same-number : (a b : ℕ) → (a ≡ b) ⊎ ¬ (a ≡ b)
+  same-number a b = by_test (eqb a b) refl
+    where
+      by_test : (test : Bool) → eqb a b ≡ test → (a ≡ b) ⊎ ¬ (a ≡ b)
+      by_test true is = inl grind_qf
+      by_test false is = inr λ never. grind_qf
+
+  one-more : (k : ℕ) (s next last : State) (line : Line) → line_at lines base s.pc ≡ some line
+      → exec line.inst (base + line.next) s.core ≡ some next → gets_to lines base k next ≡ some last → gets_to lines base (suc k) s ≡ some last
+  one-more k s next last line is_line ran more =
+      ap (λ o. o >>= λ line. exec line.inst (base + line.next) s.core >>= λ next. gets_to lines base k next) is_line
+      ∙ ap (λ o. o >>= λ next. gets_to lines base k next) ran
+      ∙ more
+
+  -- One or the other, and which can be worked out.
+  pub same-or-part : (steps : ℕ) (s t : State) → Same-way steps s t ⊎ Part-ways steps s t
+  same-or-part zero _ _ = inl tt
+  same-or-part (suc n) s t = by_place (same-or-part n) (same-number s.pc t.pc)
+    where
+      by_place : ((s t : State) → Same-way n s t ⊎ Part-ways n s t) → (s.pc ≡ t.pc) ⊎ ¬ (s.pc ≡ t.pc) → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+      by_place _ (inr apart) = inl λ same. absurd (apart same)
+      by_place on (inl same) = by_line (line_at lines base s.pc) refl
+        where
+          by_line : (o : Option Line) → line_at lines base s.pc ≡ o → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+          by_line none is = inl λ _. subst (λ o. Same-line (Same-way n) o s t) (sym is) tt
+          by_line (some line) is = by_here (same-number s.pc (base + place))
+            where
+              onward : (s.pc ≡ base + place → Goes-alike line.inst s.core t.core) → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+              onward goes = by_ran _ _ refl refl
+                where
+                  whole : Both-on (Same-way n) (exec line.inst (base + line.next) s.core) (exec line.inst (base + line.next) t.core) → Same-way (suc n) s t
+                  whole later = λ _. subst (λ o. Same-line (Same-way n) o s t) (sym is) (goes, later)
+                  by_ran : (left right : Option State) → exec line.inst (base + line.next) s.core ≡ left → exec line.inst (base + line.next) t.core ≡ right
+                      → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+                  by_ran (some s') (some t') left right = by_later (on s' t')
+                    where
+                      by_later : Same-way n s' t' ⊎ Part-ways n s' t' → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+                      by_later (inl later) = inl (whole (subst (λ o. Both-on (Same-way n) o (exec line.inst (base + line.next) t.core)) (sym left) (subst (λ o. Both-on (Same-way n) (some s') o) (sym right) later)))
+                      by_later (inr p) =
+                          inr (record {
+                            at_step = suc p.at_step;
+                            before = omega only (p.before);
+                            alike = λ _. subst (λ o. Same-line (Same-way p.at_step) o s t) (sym is)
+                              (goes, subst (λ o. Both-on (Same-way p.at_step) o (exec line.inst (base + line.next) t.core)) (sym left) (subst (λ o. Both-on (Same-way p.at_step) (some s') o) (sym right) p.alike));
+                            parted = record {
+                              one = p.parted.one;
+                              other = p.parted.other;
+                              gets_one = one-more p.at_step s s' p.parted.one line is left p.parted.gets_one;
+                              gets_other = one-more p.at_step t t' p.parted.other line (ap (line_at lines base) (sym same) ∙ is) right p.parted.gets_other;
+                              one_there = p.parted.one_there;
+                              other_there = p.parted.other_there;
+                              line = p.parted.line;
+                              is_line = p.parted.is_line;
+                              differ = p.parted.differ;
+                            };
+                          })
+                  by_ran none right left _ = inl (whole (subst (λ o. Both-on (Same-way n) o (exec line.inst (base + line.next) t.core)) (sym left) tt))
+                  by_ran (some s') none left right =
+                      inl (whole (subst (λ o. Both-on (Same-way n) o (exec line.inst (base + line.next) t.core)) (sym left) (subst (λ o. Both-on (Same-way n) (some s') o) (sym right) tt)))
+              by_here : (s.pc ≡ base + place) ⊎ ¬ (s.pc ≡ base + place) → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+              by_here (inr away) = onward λ here. absurd (away here)
+              by_here (inl here) = by_goes (alike-or-not line.inst s.core t.core)
+                where
+                  by_goes : Goes-alike line.inst s.core t.core ⊎ ¬ Goes-alike line.inst s.core t.core → Same-way (suc n) s t ⊎ Part-ways (suc n) s t
+                  by_goes (inl goes) = onward λ _. goes
+                  by_goes (inr differ) =
+                      inr (record {
+                        at_step = 0;
+                        before = omega;
+                        alike = tt;
+                        parted = record {
+                          one = s;
+                          other = t;
+                          gets_one = refl;
+                          gets_other = refl;
+                          one_there = here;
+                          other_there = sym same ∙ here;
+                          line = line;
+                          is_line = is;
+                          differ = differ;
+                        };
+                      })

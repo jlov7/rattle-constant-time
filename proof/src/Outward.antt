@@ -1,0 +1,64 @@
+-- Stores through a parameter at an index that is only known to be below a number.
+--
+-- The whole stretch that the index can reach has to be among the bytes that the certificate says are written through that
+-- parameter. Then it doesn't matter which of them a store goes to.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Bounds use Bound, Bounded, Facts, Holds, bound, less_than
+from Timing.Known use Known, Layout, value_of
+from Timing.Opened use All, given-clear, through
+from Timing.Pointed use Extent, goes_through, is_given
+from Timing.Relation use Alike, Entered
+from Rattle.machine.specs.Sizes use factor
+from Rattle.x64.specs.State use Core, address
+from Rattle.machine.types use Scale
+from Rattle.x64.types use Mem-Type as Mem
+from RattleIntegers.Integer use pos
+from RattleLemmas.Memory use Permission
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, []
+from std.Path use refl, subst, ◌≡◌
+
+mod _ (these : List Extent) (layout : Layout) where
+  -- From the first place that the index can give to the end of the last.
+  abbrev pub steps_from : Known → (base : ℕ) → (index : Bound) → Scale → (offset size : ℕ) → Bool
+  steps_from k b (less_than (suc n)) s z size = is_given these (value_of layout k b) z (n * factor s + size)
+  steps_from _ _ _ _ _ _ = false
+
+  abbrev pub steps_out : Known → Facts → Mem → (size : ℕ) → Bool
+  steps_out k f (Mem.Indexed b i s (pos z)) size = steps_from k b.n (bound f i.n) s z size
+  steps_out _ _ _ _ = false
+
+  abbrev pub goes_out : Known → Facts → Mem → (size : ℕ) → Bool
+  goes_out k f m size = goes_through these layout k m size || steps_out k f m size
+
+up-to : (s : Scale) (i n : ℕ) → i < suc n → i * factor s ≤ n * factor s
+up-to Scale.X1 _ _ less = omega
+up-to Scale.X2 _ _ less = omega
+up-to Scale.X4 _ _ less = omega
+up-to Scale.X8 _ _ less = omega
+
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (room : low + layout.span < 2 ^ 64) (outer : Entered) (permissions : ℕ → Permission)
+    (k : Known) (c d : Core) (alike : Alike base low outer layout Shared permissions k c d) (first : ℕ → ℕ) (f : Facts) (holds : Holds first f c)
+    (P : ℕ → Type 0) (these : List Extent) (all : All P outer.one these) where
+  steps-out : (m : Mem) (size : ℕ) → steps_out these layout k f m size ≡ true → (offset : ℕ) → offset < size → P (address c.gpr m + offset)
+  steps-out (Mem.Indexed b i s (pos z)) size is offset inside = by_index (bound f i.n) (holds.regs i.n) is
+    where
+      by_index : (index : Bound) → Bounded first index (c.gpr i.n) → steps_from these layout k b.n index s z size ≡ true
+          → P (address c.gpr (Mem.Indexed b i s (pos z)) + offset)
+      by_index (less_than (suc n)) (below, _) is =
+          let far = up-to s (c.gpr i.n) n below in
+          let e : (c.gpr b.n + (z + c.gpr i.n * factor s)) % 2 ^ 64 + offset ≡ address c.gpr (Mem.Indexed b i s (pos z)) + offset = omega in
+          subst P e
+            (given-clear base Shared P low layout outer these (value_of layout k b.n) (c.gpr b.n) (d.gpr b.n) z (n * factor s + size) all (alike.values b.n) is
+              (z + c.gpr i.n * factor s) offset omega omega)
+      by_index (less_than zero) _ never = grind_qf
+      by_index _ _ never = grind_qf
+  steps-out _ _ never _ _ = grind_qf
+
+  pub goes-out : (m : Mem) (size : ℕ) → goes_out these layout k f m size ≡ true → (offset : ℕ) → offset < size → P (address c.gpr m + offset)
+  goes-out m size is offset inside = by_way (goes_through these layout k m size) refl is
+    where
+      by_way : (one : Bool) → goes_through these layout k m size ≡ one → (one || steps_out these layout k f m size) ≡ true → P (address c.gpr m + offset)
+      by_way true is _ = through base Shared low layout room [] outer [] [] [] permissions k c d tt tt tt alike P these all m size is offset inside
+      by_way false _ is = steps-out m size is offset inside
