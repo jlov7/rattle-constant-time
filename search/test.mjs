@@ -45,4 +45,29 @@ assert.match(back.why, /what is read from memory/);
 const shift = [0xb8, 4, 0, 0, 0, 0xc1, 0xe8, 2];
 const open = run([0x48, 0x85, 0xff, 0x74, 10, ...shift, 0xeb, 8, ...shift, ...BRANCH]);
 assert.match(open.why, /only some of the flags/);
-console.log('What the checker would lose track of is refused.');
+
+// The rest was found by comparing with AnTT on random programs. How many ways the code goes at a branch after it, or why not.
+const LEA = [0x48, 0x8d]; // lea, 64 bits
+const APART = [...LEA, 0x4c, 0x24, 0xe8, 0x48, 0x2b, 0xc1, 0x48, 0x83, 0xf8]; // lea rcx, [rsp-24]; sub rax, rcx; cmp rax, ...
+const FIVE = [0xb8, 5, 0, 0, 0]; // mov eax, 5
+for (const [what, code, answer, jump = 0x74] of [
+  ['lea rax, [rdi+8]; sub rax, rdi; cmp rax, 8', [...LEA, 0x47, 8, 0x48, 0x2b, 0xc7, 0x48, 0x83, 0xf8, 8], 2],
+  ['lea rax, [rsp-8], which is 16 above rsp-24', [...LEA, 0x44, 0x24, 0xf8, ...APART, 16], 1],
+  ["lea rax, [rsp+100], above the function's own part of the stack", [...LEA, 0x44, 0x24, 100, ...APART, 124], 2],
+  ['mov [rsp+16], rax, above it too', [...FIVE, 0x83, 0xf8, 5, 0x48, 0x89, 0x44, 0x24, 16], /not at a place that is known/],
+  ['neg eax', [...FIVE, 0xf7, 0xd8], 1],
+  ['cmp eax, 5; rol eax, 3, which leaves the zero flag', [...FIVE, 0x83, 0xf8, 5, 0xc1, 0xc0, 3], 1],
+  ['imul eax, eax, 4, and jo', [...FIVE, 0x6b, 0xc0, 4], 1, 0x70],
+  ['not eax', [...FIVE, 0xf7, 0xd0], /has no words for/],
+  ['sar eax, 1', [...FIVE, 0xc1, 0xf8, 1], /has no words for/],
+  ['cmp eax, 5; adc eax, 1', [...FIVE, 0x83, 0xf8, 5, 0x83, 0xd0, 1], /has no words for/],
+  ['lea rax, [rsp]; and eax, 31; cmp eax, 8', [...LEA, 0x04, 0x24, 0x83, 0xe0, 31, 0x83, 0xf8, 8], /how the stack is aligned/],
+]) {
+  const { why, sides } = run([...code, jump, 1, 0xc3, 0xc3]);
+  if (typeof answer !== 'number') assert.match(why ?? 'found', answer, what);
+  else {
+    assert.equal(why, undefined, what);
+    for (const side of sides) assert.equal([...side.lines.keys()].filter(pc => pc >= code.length + 2).length, answer, what);
+  }
+}
+console.log('Numbers, flags and places on the stack are known where the checker knows them.');

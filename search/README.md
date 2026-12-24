@@ -67,6 +67,10 @@ That doesn't show that the function leaks. The tool says what stood in the way:
 - **It loses track of the stack pointer**, usually because the function sets it from another register.
 - **It calls itself**, directly or through others.
 - **It has an instruction or a jump that isn't handled**, such as a jump through a table.
+- **It works out a number in a way that a certificate has no words for**, if you said sizes: `not`, `sar`, or adding or subtracting with a carry, on a number that is known.
+- **Which instructions it runs depends on how the stack is aligned**, if you said sizes. The four certificates share one list of instructions.
+
+It can also go wrong the other way: the tool finds a certificate and `verify.py` refuses it. The tool has its own copy of the checker's rules, and I compared the two on several thousand small random programs with known sizes. The one difference left that I know of is a load from the stack that spans two values stored apart, which the checker takes to be secret. A refused certificate proves nothing, and says nothing about the function.
 
 Some instructions aren't on Intel's list of steady ones (see [`Steady.antt`](../proof/src/Steady.antt)). If one works on a value, that value has to be the same in both calls.
 

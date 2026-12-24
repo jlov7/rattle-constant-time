@@ -178,22 +178,25 @@ function counted(x, values, before, exactly) {
   if (name === 'Shift') {
     const [, kind, by] = t.match(/ShiftOp\.(\w+) .* (\d+)\)*$/) ?? [],
       n = BigInt(Number(by) % width),
-      low = cut(v[0], width),
-      right = kind === 'Shr';
-    if (!right && kind !== 'Shl') return {};
-    const result = right ? low >> n : cut(low << n, width);
-    if (!n) return { n: result };
-    const carry = (low >> (right ? n - 1n : BigInt(width) - n)) & 1n,
-      top = v => (v >> BigInt(width - 1)) & 1n;
-    return { n: result, flags: flagsOf(carry, result, n === 1n ? top(low) ^ top(result) : '-') };
+      left = BigInt(width) - n,
+      low = cut(v[0], width);
+    if (!n) return { n: low, flags: before };
+    const result = cut(kind === 'Shl' ? low << n : kind === 'Rol' ? (low << n) | (low >> left) : low >> n, width);
+    const carry = kind === 'Rol' ? result & 1n : (low >> (kind === 'Shl' ? left : n - 1n)) & 1n,
+      top = v => (v >> BigInt(width - 1)) & 1n,
+      over = n === 1n ? top(low) ^ top(result) : '-';
+    // A rotation leaves the other flags.
+    return { n: result, flags: kind === 'Rol' ? before && `${carry}${before.slice(1, 4)}${over}` : flagsOf(carry, result, over) };
   }
   if (name === 'Unary') {
-    const up = /UnaryOp\.Inc/.test(t);
-    if (!up && !/UnaryOp\.Dec/.test(t)) return {};
+    const kind = t.match(/UnaryOp\.(\w+)/)[1],
+      up = kind === 'Inc';
+    if (!/Inc|Dec|Neg/.test(kind)) return {};
     const low = cut(v[0], width),
       half = 1n << BigInt(width - 1),
-      result = cut(up ? low + 1n : low - 1n, width),
+      result = cut(kind === 'Neg' ? -low : up ? low + 1n : low - 1n, width),
       over = up ? result === half : low === half;
+    if (kind === 'Neg') return { n: put(v[0], result, width), flags: flagsOf(low ? 1 : 0, result, over ? 1 : 0) };
     return { n: put(v[0], result, width), flags: before ? flagsOf(before[0], result, over ? 1 : 0) : undefined };
   }
 
@@ -241,6 +244,11 @@ const HOLDS = {
   L: ([, , , s, o]) => s !== o,
   Le: ([, , z, s, o]) => z === '1' || s !== o,
 };
+// What AnTT can't work out on known numbers, as a certificate doesn't let it look up how: `not`, `sar`, and with a known carry `adc`
+// and `sbb`.
+const stuck = (x, values, before) =>
+  (/UnaryOp\.Not|ShiftOp\.Sar/.test(x.text) || (/AluOp\.(Adc|Sbb)/.test(x.text) && /[01]/.test(before?.[0]))) &&
+  values.every(v => v?.n !== undefined);
 // More that can be known where a function is followed exactly.
 function exact(x, values, before, tilt) {
   const t = x.text;
@@ -253,26 +261,26 @@ function exact(x, values, before, tilt) {
     const v = BigInt(values[HOLDS[cc](before) ? 1 : 0].n);
     return { n: /Size\.S32/.test(t) ? cut(v, 32) : v };
   }
-  // Two places by the same start.
+  // Two places on the stack. The checker has no such rule for places by the same parameter.
   if (x.name === 'Alu' && /AluOp\.Sub Width\.W64/.test(t) && values[0] && values[1]) {
     const [p, q] = values;
     if (p.f !== undefined && q.f !== undefined) return { n: cut(BigInt(p.f - q.f), 64) };
-    if (p.arg !== undefined && p.arg === q.arg) return { n: cut(BigInt(p.by - q.by), 64) };
   }
   if (values.some(v => v?.n === undefined)) return null;
   const v = values.map(v => BigInt(v.n)),
     width = WIDTH[t.match(/(?:Size|Width)\.([SW]\d+)/)?.[1]];
-  if (x.name === 'Imul') return { n: cut(v[0] * v[1], width) };
-  if (x.name === 'ImulImm') {
-    const [, sign, digits] = t.match(/\((pos|negsuc) (\d+)\)\)*$/);
-    return { n: cut(v[0] * (sign === 'pos' ? BigInt(digits) : -BigInt(digits) - 1n), width) };
+  if (x.name === 'Imul' || x.name === 'ImulImm') {
+    const [, sign, digits] = t.match(/\((pos|negsuc) (\d+)\)\)*$/) ?? [],
+      by = x.name === 'Imul' ? v[1] : sign === 'pos' ? BigInt(digits) : -BigInt(digits) - 1n;
+    const whole = BigInt.asIntN(width, v[0]) * BigInt.asIntN(width, by),
+      over = whole === BigInt.asIntN(width, whole) ? 0 : 1;
+    return { n: cut(whole, width), flags: `${over}---${over}` };
   }
   if (x.name === 'Three' && /Shlx|Shrx/.test(t)) {
     const k = v[1] & BigInt(width - 1),
       a = cut(v[0], width);
     return { n: /Shlx/.test(t) ? cut(a << k, width) : a >> k };
   }
-  if (x.name === 'Unary' && /UnaryOp\.Not/.test(t)) return { n: put(v[0], cut(~v[0], width), width) };
   return null;
 }
 for (const [is, not] of Object.entries({ O: 'No', B: 'Ae', E: 'Ne', Be: 'A', S: 'Ns', P: 'Np', L: 'Ge', Le: 'G' }))
@@ -552,10 +560,13 @@ export function analyse(
         const [use, then] = flags(x),
           flagged = use === 'free' || s.fl,
           all = values.every(Boolean);
-        if (!steady(x, exactly) && !(all && flagged)) leak('time', ['reads']);
+        if (exactly && stuck(x, values, s.xf)) return fail('it works out a number in a way that a certificate has no words for');
         const known = flagged && (all || zeroes(x)),
           ran = known ? ((exactly ? exact(x, values, s.xf, tilt) : null) ?? counted(x, values, s.xf, exactly)) : {};
-        const value = known ? result(x, values, ran, () => (needs.tilt = tilt)) : null;
+        let value = known ? result(x, values, ran, () => (needs.tilt = tilt)) : null;
+        // The checker loses track of a place above the function's own part of the stack. That part goes down to all others.
+        if (exactly && value?.f > 8) value = {};
+        else if (exactly && value?.f < needs.low) needs.low = value.f;
 
         let r = null; // the register whose first value this moves
         if ((x.name === 'Mov' && /Size\.S64/.test(x.text)) || (x.name === 'Store' && /Width\.W64/.test(x.text))) {

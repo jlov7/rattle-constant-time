@@ -208,6 +208,13 @@ export function follow(functions, entry, { numbers, bytes, loops }) {
     if (why) return { why, loads: [] };
     sides.push(side);
   }
+  // The certificates say of the same code that the proof goes over all of it.
+  const code = new Set(sides.flatMap(side => [...side.lines.keys()]));
+  if (sides.some(side => side.lines.size < code.size))
+    return {
+      why: 'which instructions it runs depends on how the stack is aligned, which certificates of this kind have no words for',
+      loads: [],
+    };
   return { entry, numbers, bytes, registers: options.registers, sides };
 }
 
@@ -217,13 +224,14 @@ function clash(wrote, bytes) {
   return over && `it may write over the byte at ${PARAMETERS[over[0]]}+${over[1]}, so a certificate can't say what that holds`;
 }
 
-// A store that the theorem has no words for: through a pointer that isn't a parameter, or below where one points.
+// A store that the theorem has no words for: through a pointer that isn't a parameter, below where one points, or above the
+// function's own part of the stack.
 function strays(n) {
-  if (!n.off) return false;
+  if (n.x.flow !== undefined || n.x.exit) return false;
   return n.x.writes.some(to => {
     if (to.k !== 'm') return false;
     const p = address(n.s, to.mem, true);
-    return p?.f === undefined && (p?.arg === undefined || p.by < 0 || p.by >= 2 ** 63);
+    return p?.f === undefined ? p?.arg === undefined || p.by < 0 || p.by >= 2 ** 63 : p.f + to.size > 8;
   });
 }
 
