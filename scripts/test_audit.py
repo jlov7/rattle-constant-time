@@ -275,6 +275,72 @@ NUMBERS_OTHER = [
     ("the result may be public", r"\napart = .*\n", r"\napart = leaf\n"),
 ]
 
+# And these for one that also copies such numbers. The caller says no bytes of what is public here, but does of its stack.
+COPIES_NOT_THERE = {
+    "ask for a byte that isn't said to be public",
+    "ask for a byte by a register that there isn't",
+    "ask for a byte by another register",
+    "ask for a byte at an address that Rattle keeps",
+    "ask for a byte above 255",
+    "ask that a byte is two things",
+    "ask for a number that no register holds",
+    "ask that an address is a number",
+    "work out the nodes in another way",
+    "use the theorem without the bytes",
+}
+# What the caller leaves on the stack is counted from the bottom, so another depth would ask for something that isn't the caller's.
+COPIES_NO_OTHER = {
+    "another depth of stack",
+    "a parameter on the stack is public",
+    "a key of another size",
+    "another length of the ciphertext",
+    "any length of the ciphertext",
+    "more has to be public",
+}
+LAST = r"(\nbegins = \[ .*byte )(\d+) 0 \]"
+COPIES_REFUSED = [
+    *(change for change in NUMBERS_REFUSED if change[0] not in COPIES_NOT_THERE),
+    ("ask that the same bytes are public and not", r"(\napart = \(fork 0 \[ )", r"\1record { register = 6; from = 5; to = 6 }, "),
+    ("ask for a number that no register holds", r"(parameters = .*?number )1184", rf"\g<1>{2**64}"),
+    ("ask that the key's address is a number", r"(parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1number 5"),
+    ("work out the nodes in another way", r"grown = carried_on bitwise lines", r"grown = carried_on (λ _. true) lines"),
+    ("use other copies", r"grown\.copies no_copy table", r"leaf no_copy table"),
+    ("use the theorem without the copies", r"same-with-copies bitwise", r"same-with-numbers bitwise"),
+    ("hide that memory has to hold bytes", r"    → Small s\.core\.mem\n", r""),
+    ("hide what the caller has to leave on the stack", r"    → Bytes-are low begins s\.core\.mem\n", r""),
+    ("hide that the table has to be public", r"    → Tabled base Shared table\n", r""),
+    ("leave out what the caller leaves on the stack", r"abbrev pub begins : .*\nbegins = .*\n", r""),
+    ("leave out the table", r"abbrev pub table : .*\ntable = .*\n", r""),
+    ("compute the table", r"\ntable = (.*)\n", r"\ntable = (λ x. x) (\1)\n"),
+    ("compute what is on the stack", r"\nbegins = (.*)\n", r"\nbegins = (λ x. x) \1\n"),
+    ("ask for another return address", LAST, lambda m: f"{m[1]}{int(m[2]) - 8} 0 ]"),
+    ("ask for what is below the parameters", LAST, lambda m: f"{m[1]}{int(m[2]) - 16} 0 ]"),
+    ("ask for what is above its part of the stack", LAST, lambda m: f"{m[1]}{int(m[2]) + 1} 0 ]"),
+    ("ask that a byte on the stack is two things", LAST, lambda m: f"{m[1]}{int(m[2]) - 1} 1 ]"),
+    ("ask for a byte above 255 on the stack", LAST, r"\1\2 256 ]"),
+    ("give a table of nothing", r"(\ntable = .*?length = )192", r"\g<1>0"),
+    (
+        "leave no room for the table",
+        r"(?s)\ntold = .*?\n\n(.*?\napart = .*?register = 9; from = 0; to = )1088",
+        rf"\ntold = leaf\n\n\g<1>{2**47 - 42264 - 32}",
+    ),
+    ("put the table outside the program", r"(\ntable = record \{ place = )", r"\g<1>99"),
+    ("give a part of a list another type", r"\nabbrev s1 : List Value\n", r"\nabbrev s1 : List Node\n"),
+    ("define a part of a list twice", r"(\nabbrev s1 : .*\ns1 = .*)", r"\1\1"),
+    ("give a name of the theorem to data", r"\nabbrev c1 : Copy\nc1 = ", r"\nabbrev no_copy : Copy\nno_copy = "),
+    ("give `less_than` another meaning", r"\nabbrev c1 : Copy\n", r"\nabbrev less_than : ℕ → Bound\nless_than _ = anything\n\nabbrev c1 : Copy\n"),
+]
+COPIES_OTHER = [
+    *(change for change in NUMBERS_OTHER if change[0] not in COPIES_NO_OTHER),
+    ("less has to be public", r"(\ntold = .*?to = )1184", r"\g<1>1183"),
+    ("a key of another length", r"(parameters = .*?number )1184", r"\g<1>1568"),
+    ("a number where the random bytes' address is", r"(parameters = \[ \w+, )public", r"\1number 5"),
+    ("another table", r"(\ntable = .*?length = )192", r"\g<1>184"),
+    ("room for another length", r"(\nbegins = \[ byte \d+ )64", r"\g<1>32"),
+    ("nothing about the room", r"\nbegins = .*\n", r"\nbegins = []\n"),
+    ("the parameter on the stack may differ", r"arguments = \[ true \]", r"arguments = [ false ]"),
+]
+
 # And these for one of them each.
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
@@ -307,6 +373,10 @@ def main() -> None:
         everywhere = REFUSED
         if expected.given:
             everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], NUMBERS_REFUSED, NUMBERS_OTHER + ASKED_OTHER.get(name, [])
+        others = OTHER_CLAIMS
+        if expected.begins:
+            everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], COPIES_REFUSED, COPIES_OTHER
+            others = [change for change in OTHER_CLAIMS if change[0] not in COPIES_NO_OTHER]
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]
@@ -326,7 +396,7 @@ def main() -> None:
             continue
         if expected.tilt:
             refused = [*refused, ("put the stack where no caller has it", r"(layout = record \{ depth = )\d+", rf"\g<1>{expected.below + 1}")]
-        for changes, is_refused in ((everywhere + refused, True), (OTHER_CLAIMS + other, False)):
+        for changes, is_refused in ((everywhere + refused, True), (others + other, False)):
             for what, pattern, new in changes:
                 if "exits" in pattern and not expected.exits:
                     continue

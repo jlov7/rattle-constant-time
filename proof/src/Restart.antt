@@ -4,7 +4,7 @@
 -- after another, has several lengths. Each is followed from where a register, or what was saved on the stack, holds all of it.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from Timing.Bounds use Bound, Bounded, Facts, Holds, anything, bound, exactly, parameter, past, short, under, untested
+from Timing.Bounds use Bound, Bounded, Facts, Holds, anything, bound, exactly, less_than, parameter, past, short, under, untested
 from Timing.Given use facts-give, gives, gives_spills, spills-give
 from Timing.Known use Known, Layout, Value, beyond, code, frame, home, kept, number, public, saved, secret, value_of
 from Timing.Ranged use Standing, gone, rest_is
@@ -78,6 +78,7 @@ mod _ (first : ℕ → ℕ) (small : (r : ℕ) → first r < 2 ^ 64) (constants 
   length-is (past _ _) _ is _ = absurd (never is)
   length-is (short _ _) _ is _ = absurd (never is)
   length-is (under _ _) _ is _ = absurd (never is)
+  length-is (less_than _) _ is _ = absurd (never is)
 
   number-is : (v : Value) (a : ℕ) → is_number l v ≡ true → ((n : ℕ) → v ≡ number n → a ≡ n) → ((e : ℕ) → e < 16 → v ≡ kept e → a ≡ first e) → a ≡ first l
   number-is (number n) a is so _ =

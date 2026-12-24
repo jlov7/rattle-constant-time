@@ -14,7 +14,10 @@ pub mod Bitwise
 pub mod Bounds
 pub mod Branch
 pub mod Calls
+pub mod Carried
+pub mod Carrying
 pub mod Checker
+pub mod Copied
 pub mod Counted
 pub mod Discharge
 pub mod Ed448Key24
@@ -54,6 +57,11 @@ pub mod MlKemEncaps56
 pub mod MlKemEncaps8
 pub mod MlKemEncapsExample
 pub mod MlKemExample
+pub mod MlKemSend24
+pub mod MlKemSend40
+pub mod MlKemSend56
+pub mod MlKemSend8
+pub mod MlKemSendExample
 pub mod Moves
 pub mod Numbered
 pub mod Opened
@@ -86,5 +94,6 @@ pub mod Untouched
 pub mod Unwritten
 pub mod Watched
 pub mod Weaken
+pub mod Within
 pub mod Writing
 pub mod X25519

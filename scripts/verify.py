@@ -55,6 +55,7 @@ MODULES = {
     "Ed448SignExample": ("every_side", "signing with Ed448 is constant-time, for each way that the stack can lie"),
     "MlKemExample": ("every_side", "ML-KEM-768 decapsulation is constant-time, for each way that the stack can lie"),
     "MlKemEncapsExample": ("every_side", "ML-KEM-768 encapsulation is constant-time, for each way that the stack can lie"),
+    "MlKemSendExample": ("every_side", "the sender's whole ML-KEM-768 operation is constant-time, for each way that the stack can lie"),
 }
 # What is false, where, the change, and the declaration that AnTT then has to refuse.
 FalseClaim = tuple[str, str, str | Callable[[re.Match[str]], str], str]
@@ -128,6 +129,16 @@ ENCAPS = [
     STEADY,
     ("the random bytes' address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
 ]
+SEND = [
+    FIRST_BYTE,
+    ("the last byte of the key that was sent may be secret", r"(^told = .*?to = )1184", r"\g<1>1183", "accepted"),
+    ("it writes 1,087 bytes of ciphertext, not 1,088", r"(^reach = .*?to = )1088", r"\g<1>1087", "carried"),
+    ("there is room for 1,089 bytes of ciphertext", r"(^begins = \[ byte \d+ )64", r"\g<1>65", "carried"),
+    ("the last of Keccak's constants may be secret", r"(^table = .*?length = )192", r"\g<1>184", "accepted"),
+    ("an index is below 255, not 256", r"(?s)(\A.*)less_than 256", r"\1less_than 255", "carried"),
+    STEADY,
+    ("the random bytes' address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){1})public", r"\1secret", "accepted"),
+]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
@@ -142,6 +153,7 @@ CERTIFICATES = {
     "Ed448Sign8": (12320, "Ed448 signature", SIGN),
     "MlKem8": (17040, "ML-KEM decapsulation", KEM),
     "MlKemEncaps8": (45008, "ML-KEM encapsulation", ENCAPS),
+    "MlKemSend8": (44672, "ML-KEM, the sender", SEND),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 
@@ -160,7 +172,7 @@ def expect(ok: bool, what: str, detail: str = "") -> None:
 def check(project: Path, module: str) -> tuple[bool, str]:
     """Whether AnTT accepts all of a module. An empty or unfinished check doesn't count."""
     # Without --no-cache, AnTT takes what an earlier run checked on trust.
-    ok, said = antt(project, "check", "--no-cache", *(SIDE_BY_SIDE if module in ("MlKemExample", "MlKemEncapsExample") else ()), *STEPS, f"src/{module}.antt")
+    ok, said = antt(project, "check", "--no-cache", *(SIDE_BY_SIDE if module.startswith("MlKem") and module.endswith("Example") else ()), *STEPS, f"src/{module}.antt")
     source = (project / f"src/{module}.antt").read_text()
     counts = re.search(rf"{module}\.antt: (\d+) declaration\(s\) admitted, 0 rejected, 0 with holes", said)
     declared = len(re.findall(r"^(?:abbrev )?(?:pub )?(?:data )?[\w'-]+ : ", source, re.M))

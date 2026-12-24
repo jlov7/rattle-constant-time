@@ -17,7 +17,7 @@
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Bounds use
-    Bound, Bounded, Facts, Holds, Way, anything, bound, either, exactly, less, not_less, other, parameter, past, same, short, under, untested
+    Bound, Bounded, Facts, Holds, Way, anything, bound, either, exactly, less_than, less, not_less, other, parameter, past, same, short, under, untested
 from Timing.Branch use branch-goes, way_to
 from Timing.Known use Ahead, Known, Layout, Marks, Value, follow, frame, locate, value_of
 from Timing.Relation use both, found_value
@@ -681,6 +681,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
         by_bound (short _ _) _ never = grind_qf
         by_bound (under _ _) _ never = grind_qf
         by_bound (exactly _) _ never = grind_qf
+        by_bound (less_than _) _ never = grind_qf
         by_bound (past _ _) _ never = grind_qf
     at-place _ _ _ (Mem.Base _ (negsuc _)) _ _ never = grind_qf
     at-place _ _ _ (Mem.Indexed _ _ _ _) _ _ never = grind_qf
@@ -743,6 +744,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
       summed-holds (over Scale.X1 _) (parameter _) _ _ _ _ _ _ = tt
       summed-holds (over Scale.X1 _) (short _ _) _ _ _ _ _ _ = tt
       summed-holds (over Scale.X1 _) (exactly _) _ _ _ _ _ _ = tt
+      summed-holds (over Scale.X1 _) (less_than _) _ _ _ _ _ _ = tt
       summed-holds (over Scale.X1 _) (past _ _) _ _ _ _ _ _ = tt
       summed-holds (over Scale.X2 _) _ _ _ _ _ _ _ = tt
       summed-holds (over Scale.X4 _) _ _ _ _ _ _ _ = tt
@@ -1225,6 +1227,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
       carried-holds (short _ _) _ _ = tt
       carried-holds (under _ _) _ _ = tt
       carried-holds (exactly _) _ _ = tt
+      carried-holds (less_than _) _ _ = tt
       carried-holds (past _ _) _ _ = tt
 
       mod _ (layout : Layout) (low : ℕ) (steady : Op → Bool) (marks : Marks) (held : Known) (fits_in : low + layout.span ≤ 2 ^ 64)
@@ -1515,6 +1518,7 @@ mod _ (rule : Rule) (first : ℕ → ℕ) (top : ℕ) where
       at-nought anything _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       at-nought (parameter _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       at-nought (past _ _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
+      at-nought (less_than _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       at-nought (short _ _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       at-nought (under _ _) _ _ _ _ is = let (_, never) = both at_zero _ is in grind_qf
       one-part : (b : Bound) (a : ℕ) (have want : Over) → Bounded g b a → gives_part at_zero b have want ≡ true → IsPart v have a → IsPart v want a

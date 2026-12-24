@@ -57,7 +57,7 @@ rattle-mlkem
   https://github.com/mikekelly/rattle-mlkem, commit b0bbcae2a159e01e3d719e0d696e0fb895dfe6e5
   Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
   mlkem/library.elf has it compiled in, and proof/src/MlKem8.antt, MlKem24.antt, MlKem40.antt and MlKem56.antt, and the four
-  MlKemEncaps files, have some of the same code as numbers.
+  MlKemEncaps and four MlKemSend files, have some of the same code as numbers.
 
 rattle-x25519mlkem768
   https://github.com/mikekelly/rattle-x25519mlkem768, commit ce6e014385665beda3cb3e07221e16e95f16a511
@@ -70,6 +70,7 @@ rattle-sha3
   Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
   sha3/library.elf is compiled from it, and proof/src/Hash.antt, proof/src/Append.antt, proof/src/AppendLanes.antt,
   proof/src/AppendByte.antt, proof/src/AppendBytes.antt and proof/src/ExtractLanes.antt have some of the same code as numbers.
+  So do the files for Ed448 and ML-KEM named above, as those libraries have it compiled in.
 
 Microsoft SymCrypt
   https://github.com/microsoft/SymCrypt, commit c2e575ace0ea4b6b7a4184c1f19b81d1d5b2b5be

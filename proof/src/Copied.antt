@@ -1,0 +1,462 @@
+-- Known bytes that are copied through a vector register, 32 at a time.
+--
+-- Exact follows known bytes of the function's own part of the stack and known registers, but says nothing of vector registers. Here
+-- a load of 32 bytes from there leaves the known ones among them in the register, and a store puts them where it writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Exact use Byte, Bytes-are, Exact, So-of, after_exact, exact-so
+from Timing.Known use Known, Layout, Value, frame, locate, value_of
+from Timing.Relation use both
+from Rattle.machine.types use Vreg
+from Rattle.x64.specs.Flags use Flags
+unfoldable from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, distance
+from Rattle.x64.specs.Flags use holds
+from Rattle.x64.specs.Exec use goto, pop, push
+unfoldable from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op, vector-Long as Long
+unfoldable from Rattle.x64.specs.Vectors use longer
+from RattleLemmas.Instructions use
+    mem, read_all, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, write, write_all
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use store_bytes, update
+unfoldable from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Processor use at, get_whole, load, set_flags, set_gpr, set_high, set_mask, set_vec, set_whole, store
+from RattleLemmas.Proofs.Memory use load_bytes-lt, store_bytes-lt, store_bytes_inside, update_other, update_same
+from RattleLemmas.Proofs.Options use by_bind
+from Timing.Relation use found_value
+from RattleLemmas.Words use displace
+from native.Bool use eqb, leb, ltb
+from native.Nat use div-div-eq-div-mul, mod-add-div, mod-eq_of_lt, pow-succ'
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Bytes of a number
+
+-- Every cell of the memory holds a byte. The processor's rules don't say so, and a load adds up what the cells hold.
+abbrev pub Small : (ℕ → ℕ) → Type 0
+Small m = (a : ℕ) → m a < 256
+
+pub digit : (m : ℕ → ℕ) (size a i : ℕ) → Small m → i < size → load_bytes m size a / 256 ^ i % 256 ≡ m (a + i)
+unfolding load_bytes
+digit _ zero _ _ _ never = absurd (omega only never)
+digit m (suc size) a zero small _ =
+    let here = small a in
+    let e : a + 0 ≡ a = omega in
+    rw e (grind_qf only here)
+digit m (suc size) a (suc i) small inside =
+    let here = small a in
+    let rest = load_bytes m size (suc a) in
+    let e : (m a + 256 * rest) / 256 ≡ rest = (omega only here) in
+    let place : suc a + i ≡ a + suc i = omega in
+    let later : rest / 256 ^ i % 256 ≡ m (suc a + i) = digit m size (suc a) i small omega in
+    rw (pow-succ' 256 i, ← div-div-eq-div-mul (m a + 256 * rest) 256 (256 ^ i), e, ← place) later
+
+-- ## What a register holds
+
+pub record Lane : Type 0 where
+  pub reg : ℕ
+  pub place : ℕ
+  pub is : ℕ
+
+abbrev pub Lanes-are : List Lane → (vec high : ℕ → ℕ) → Type 0
+Lanes-are [] _ _ = Unit {0}
+Lanes-are (l ∷ rest) vec high =
+    (((vec l.reg + 2 ^ 128 * high l.reg) % 256 ^ 32) / 256 ^ l.place % 256 ≡ l.is) × Lanes-are rest vec high
+
+abbrev pub others_than : ℕ → List Lane → List Lane
+others_than _ [] = []
+others_than r (l ∷ rest) = cond (eqb l.reg r) (others_than r rest) (l ∷ others_than r rest)
+
+other-key : (a b : ℕ) → eqb a b ≡ false → a ≢ b
+other-key _ _ is = grind_qf
+
+same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same-key _ _ is = grind_qf
+
+pub others-are : (r x y : ℕ) (vec high : ℕ → ℕ) (l : List Lane) → Lanes-are l vec high → Lanes-are (others_than r l) (update vec r x) (update high r y)
+others-are _ _ _ _ _ [] _ = tt
+others-are r x y vec high (l ∷ rest) (this, more) = by_key (eqb l.reg r) refl (others-are r x y vec high rest more)
+  where
+    by_key : (test : Bool) → eqb l.reg r ≡ test → Lanes-are (others_than r rest) (update vec r x) (update high r y)
+        → Lanes-are (cond test (others_than r rest) (l ∷ others_than r rest)) (update vec r x) (update high r y)
+    by_key true _ later = later
+    by_key false other later =
+        let other = other-key _ _ other in
+        (rw (update_other vec r x l.reg other, update_other high r y l.reg other) this, later)
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+is-ltb : (a b : ℕ) → ltb a b ≡ true → a < b
+is-ltb _ _ is = grind_qf
+
+-- The known bytes among the 32 that begin at `k`.
+abbrev pub lanes_of : (r k : ℕ) → List Byte → List Lane → List Lane
+lanes_of _ _ [] l = l
+lanes_of r k (b ∷ rest) l =
+    cond (leb k b.place && ltb b.place (k + 32)) (record { reg = r; place = b.place - k; is = b.is } ∷ lanes_of r k rest l) (lanes_of r k rest l)
+
+-- The bytes that a store of the register puts at `k` and on.
+abbrev pub bytes_of : (r k : ℕ) → List Lane → List Byte → List Byte
+bytes_of _ _ [] l = l
+bytes_of r k (h ∷ rest) l =
+    cond (eqb h.reg r && ltb h.place 32) (record { place = k + h.place; is = h.is } ∷ bytes_of r k rest l) (bytes_of r k rest l)
+
+pub loaded-are : (low r k : ℕ) (m vec high : ℕ → ℕ) (bytes : List Byte) (l : List Lane)
+    → Small m
+    → (vec r + 2 ^ 128 * high r) % 256 ^ 32 ≡ load_bytes m 32 (low + k)
+    → Bytes-are low bytes m
+    → Lanes-are l vec high
+    → Lanes-are (lanes_of r k bytes l) vec high
+loaded-are _ _ _ _ _ _ [] _ _ _ _ are = are
+loaded-are low r k m vec high (b ∷ rest) l small holds (this, more) are = by_place (leb k b.place && ltb b.place (k + 32)) refl (loaded-are low r k m vec high rest l small holds more are)
+  where
+    by_place : (test : Bool) → (leb k b.place && ltb b.place (k + 32)) ≡ test → Lanes-are (lanes_of r k rest l) vec high
+        → Lanes-are (cond test (record { reg = r; place = b.place - k; is = b.is } ∷ lanes_of r k rest l) (lanes_of r k rest l)) vec high
+    by_place false _ later = later
+    by_place true is later =
+        let (after, before) = both (leb k b.place) _ is in
+        let after = is-leb _ _ after in
+        let before = is-ltb _ _ before in
+        let inside : b.place - k < 32 = omega in
+        let e : low + k + (b.place - k) ≡ low + b.place = omega in
+        (ap (λ n. n / 256 ^ (b.place - k) % 256) holds ∙ digit m 32 (low + k) (b.place - k) small inside ∙ ap m e ∙ this, later)
+
+pub stored-are : (low r k : ℕ) (m vec high : ℕ → ℕ) (lanes : List Lane) (bytes : List Byte)
+    → Lanes-are lanes vec high
+    → Bytes-are low bytes (store_bytes m 32 (low + k) ((vec r + 2 ^ 128 * high r) % 256 ^ 32))
+    → Bytes-are low (bytes_of r k lanes bytes) (store_bytes m 32 (low + k) ((vec r + 2 ^ 128 * high r) % 256 ^ 32))
+stored-are _ _ _ _ _ _ [] _ _ are = are
+stored-are low r k m vec high (h ∷ rest) bytes (this, more) are = by_reg (eqb h.reg r && ltb h.place 32) refl (stored-are low r k m vec high rest bytes more are)
+  where
+    held : (ℕ → ℕ)
+    held = store_bytes m 32 (low + k) ((vec r + 2 ^ 128 * high r) % 256 ^ 32)
+    by_reg : (test : Bool) → (eqb h.reg r && ltb h.place 32) ≡ test → Bytes-are low (bytes_of r k rest bytes) held
+        → Bytes-are low (cond test (record { place = k + h.place; is = h.is } ∷ bytes_of r k rest bytes) (bytes_of r k rest bytes)) held
+    by_reg false _ later = later
+    by_reg true is later =
+        let (same, inside) = both (eqb h.reg r) _ is in
+        let same = same-key _ _ same in
+        let inside = is-ltb _ _ inside in
+        let e : low + (k + h.place) ≡ low + k + h.place = omega in
+        (ap held e ∙ store_bytes_inside m 32 (low + k) ((vec r + 2 ^ 128 * high r) % 256 ^ 32) h.place inside
+          ∙ subst (λ q. ((vec q + 2 ^ 128 * high q) % 256 ^ 32) / 256 ^ h.place % 256 ≡ h.is) same this, later)
+
+-- What is read back from a register that was loaded.
+pub read-back : (x : ℕ) → x < 256 ^ 32 → (x % 2 ^ 128 + 2 ^ 128 * (x / 2 ^ 128)) % 256 ^ 32 ≡ x
+read-back x small = ap (λ n. n % 256 ^ 32) (mod-add-div x (2 ^ 128)) ∙ mod-eq_of_lt small
+
+-- ## The rest of a row
+
+-- What is still known of the registers after these writes. Of a store of parts nothing is said.
+abbrev pub lanes_left : List Dst → List Lane → List Lane
+lanes_left [] l = l
+lanes_left (to_vec r ∷ rest) l = lanes_left rest (others_than r l)
+lanes_left (to_whole r ∷ rest) l = lanes_left rest (others_than r l)
+lanes_left (to_gpr _ ∷ rest) l = lanes_left rest l
+lanes_left (to_mask _ ∷ rest) l = lanes_left rest l
+lanes_left (to_mem _ _ ∷ rest) l = lanes_left rest l
+lanes_left (to_counted _ _ ∷ _) _ = []
+lanes_left (to_spread _ ∷ _) _ = []
+
+-- An instruction in the older coding leaves the high halves as they were.
+plain-other : (r x : ℕ) (vec high : ℕ → ℕ) (l : List Lane) → Lanes-are l vec high → Lanes-are (others_than r l) (update vec r x) high
+plain-other _ _ _ _ [] _ = tt
+plain-other r x vec high (l ∷ rest) (this, more) = by_key (eqb l.reg r) refl (plain-other r x vec high rest more)
+  where
+    by_key : (test : Bool) → eqb l.reg r ≡ test → Lanes-are (others_than r rest) (update vec r x) high
+        → Lanes-are (cond test (others_than r rest) (l ∷ others_than r rest)) (update vec r x) high
+    by_key true _ later = later
+    by_key false other later = (rw (update_other vec r x l.reg (other-key _ _ other)) this, later)
+
+pub plain-are : (before high : ℕ → ℕ) (rows : List Dst) (xs : List ℕ) (l : List Lane) (c d : Core)
+    → write_all before rows xs c ≡ some d → Lanes-are l c.vec high → Lanes-are (lanes_left rows l) d.vec high
+plain-are _ high [] _ l c d is are = subst (λ (e : Core). Lanes-are l e.vec high) (some-injective _ _ is) are
+plain-are _ _ (_ ∷ _) [] _ _ _ never _ = grind_qf
+plain-are before high (to_gpr r ∷ rest) (x ∷ xs) l c d is are = plain-are before high rest xs l (set_gpr c r x) d is are
+plain-are before high (to_mask r ∷ rest) (x ∷ xs) l c d is are = plain-are before high rest xs l (set_mask c r x) d is are
+plain-are before high (to_vec r ∷ rest) (x ∷ xs) l c d is are =
+    plain-are before high rest xs _ (set_vec c r x) d is (plain-other r x c.vec high l are)
+plain-are before high (to_whole r ∷ rest) (x ∷ xs) l c d is are =
+    plain-are before high rest xs _ (set_whole c r x) d is (plain-other r (x % 2 ^ 128) c.vec high l are)
+plain-are before high (to_mem m size ∷ rest) (x ∷ xs) l c d is are =
+    by_bind (store c size (address before m) x) _ is λ c1 stored is.
+      plain-are before high rest xs l c1 d is (subst (λ (e : Core). Lanes-are l e.vec high) (found_value _ _ _ stored) are)
+plain-are _ _ (to_counted _ _ ∷ _) (_ ∷ _) _ _ _ _ _ = tt
+plain-are _ _ (to_spread _ ∷ _) (_ ∷ _) _ _ _ _ _ = tt
+
+abbrev pub plain_writes : List Dst → Bool
+plain_writes [] = true
+plain_writes (to_counted _ _ ∷ _) = false
+plain_writes (to_spread _ ∷ _) = false
+plain_writes (_ ∷ rest) = plain_writes rest
+
+abbrev pub Lanes-of : List Lane → Core → Type 0
+Lanes-of l c = Lanes-are l c.vec c.high
+
+pub left-are : (before : ℕ → ℕ) (rows : List Dst) (xs : List ℕ) (l : List Lane) (c d : Core)
+    → write_all before rows xs c ≡ some d → Lanes-of l c → Lanes-of (lanes_left rows l) d
+left-are _ [] _ l c d is are = subst (Lanes-of l) (some-injective _ _ is) are
+left-are _ (_ ∷ _) [] _ _ _ never _ = grind_qf
+left-are before (to_gpr r ∷ rest) (x ∷ xs) l c d is are = left-are before rest xs l (set_gpr c r x) d is are
+left-are before (to_mask r ∷ rest) (x ∷ xs) l c d is are = left-are before rest xs l (set_mask c r x) d is are
+left-are before (to_vec r ∷ rest) (x ∷ xs) l c d is are =
+    left-are before rest xs _ (set_vec c r x) d is (others-are r x 0 c.vec c.high l are)
+left-are before (to_whole r ∷ rest) (x ∷ xs) l c d is are =
+    left-are before rest xs _ (set_whole c r x) d is (others-are r (x % 2 ^ 128) (x / 2 ^ 128) c.vec c.high l are)
+left-are before (to_mem m size ∷ rest) (x ∷ xs) l c d is are =
+    by_bind (store c size (address before m) x) _ is λ c1 stored is.
+      left-are before rest xs l c1 d is (subst (Lanes-of l) (found_value _ _ _ stored) are)
+left-are _ (to_counted _ _ ∷ _) (_ ∷ _) _ _ _ _ _ = tt
+left-are _ (to_spread _ ∷ _) (_ ∷ _) _ _ _ _ _ = tt
+
+pub small-still : (before : ℕ → ℕ) (rows : List Dst) (xs : List ℕ) (c d : Core)
+    → plain_writes rows ≡ true → write_all before rows xs c ≡ some d → Small c.mem → Small d.mem
+small-still _ [] _ c d _ is small = subst (λ (e : Core). Small e.mem) (some-injective _ _ is) small
+small-still _ (_ ∷ _) [] _ _ _ never _ = grind_qf
+small-still before (to_gpr r ∷ rest) (x ∷ xs) c d plain is small = small-still before rest xs (set_gpr c r x) d plain is small
+small-still before (to_mask r ∷ rest) (x ∷ xs) c d plain is small = small-still before rest xs (set_mask c r x) d plain is small
+small-still before (to_vec r ∷ rest) (x ∷ xs) c d plain is small = small-still before rest xs (set_vec c r x) d plain is small
+small-still before (to_whole r ∷ rest) (x ∷ xs) c d plain is small = small-still before rest xs (set_whole c r x) d plain is small
+small-still before (to_mem m size ∷ rest) (x ∷ xs) c d plain is small =
+    by_bind (store c size (address before m) x) _ is λ c1 stored is.
+      small-still before rest xs c1 d plain is
+        (subst (λ (e : Core). Small e.mem) (found_value _ _ _ stored) (store_bytes-lt c.mem size (address before m) x small))
+small-still _ (to_counted _ _ ∷ _) (_ ∷ _) _ _ never _ _ = grind_qf
+small-still _ (to_spread _ ∷ _) (_ ∷ _) _ _ never _ _ = grind_qf
+
+-- ## The two copies
+
+pub load-does : (d : Vreg) (m : Mem) (c e : Core) → perform (meaning (Op.Long (Long.Load d m))) c ≡ some e
+    → (e.vec ≡ update c.vec d.n (load_bytes c.mem 32 (address c.gpr m) % 2 ^ 128))
+      × (e.high ≡ update c.high d.n (load_bytes c.mem 32 (address c.gpr m) / 2 ^ 128)) × (e.mem ≡ c.mem)
+unfolding perform longer meaning
+load-does d m c e is =
+    by_bind (read_all c (meaning (Op.Long (Long.Load d m))).reads) _ is λ xs reads is.
+      by_bind ((meaning (Op.Long (Long.Load d m))).run xs c.flags) _ is λ out ran is.
+        by_bind (read_all c [ mem m 32 ]) _ reads λ ys second reads.
+          by_bind (load c 32 (address c.gpr m)) _ second λ x found second.
+            by_reads xs x out (ap (λ l. address c.gpr m ∷ l) (some-injective _ _ second) ∙ some-injective _ _ reads) (found_value _ _ _ found) ran is
+  where
+    by_reads : (xs : List ℕ) (x : ℕ) (out : List ℕ × Flags) → (address c.gpr m ∷ (x ∷ [])) ≡ xs → load_bytes c.mem 32 (address c.gpr m) ≡ x
+        → (meaning (Op.Long (Long.Load d m))).run xs c.flags ≡ some out
+        → write_all c.gpr (meaning (Op.Long (Long.Load d m))).writes out.0 (set_flags c out.1) ≡ some e
+        → (e.vec ≡ update c.vec d.n (load_bytes c.mem 32 (address c.gpr m) % 2 ^ 128))
+          × (e.high ≡ update c.high d.n (load_bytes c.mem 32 (address c.gpr m) / 2 ^ 128)) × (e.mem ≡ c.mem)
+    by_reads xs x out e1 e2 ran is = grind_qf
+
+pub store-does : (m : Mem) (x : Vreg) (c e : Core) → perform (meaning (Op.Long (Long.Store m x))) c ≡ some e
+    → (e.vec ≡ c.vec) × (e.high ≡ c.high) × (e.mem ≡ store_bytes c.mem 32 (address c.gpr m) (get_whole c x.n 32))
+unfolding perform longer meaning
+store-does m x c e is =
+    by_bind (read_all c (meaning (Op.Long (Long.Store m x))).reads) _ is λ xs reads is.
+      by_bind ((meaning (Op.Long (Long.Store m x))).run xs c.flags) _ is λ out ran is.
+        by_reads xs out (some-injective _ _ reads) ran is
+  where
+    by_reads : (xs : List ℕ) (out : List ℕ × Flags) → (address c.gpr m ∷ (get_whole c x.n 32 ∷ [])) ≡ xs
+        → (meaning (Op.Long (Long.Store m x))).run xs c.flags ≡ some out
+        → write_all c.gpr (meaning (Op.Long (Long.Store m x))).writes out.0 (set_flags c out.1) ≡ some e
+        → (e.vec ≡ c.vec) × (e.high ≡ c.high) × (e.mem ≡ store_bytes c.mem 32 (address c.gpr m) (get_whole c x.n 32))
+    by_reads xs out e1 ran is = grind_qf
+
+-- ## An instruction
+
+pub record Copy : Type 0 where
+  pub base : Exact
+  pub lanes : List Lane
+
+abbrev pub loads : Value → (r : ℕ) → List Byte → List Lane → List Lane
+loads (frame k) r bytes l = lanes_of r k bytes l
+loads _ _ _ l = l
+
+abbrev pub saves : Value → (r : ℕ) → List Lane → List Byte → List Byte
+saves (frame k) r lanes l = bytes_of r k lanes l
+saves _ _ _ l = l
+
+mod _ (layout : Layout) (known : Known) (off : Mem → (size place : ℕ) → Bool) where
+  abbrev pub after_lanes : Copy → Inst → List Lane
+  after_lanes c (Inst.Op Coding.Vex (Op.Long (Long.Load d m))) = loads (locate layout known m) d.n c.base.bytes (others_than d.n c.lanes)
+  after_lanes c (Inst.Op _ op) = lanes_left (meaning op).writes c.lanes
+  after_lanes _ (Inst.Sync _ _ _ _) = []
+  after_lanes _ Inst.Vzeroupper = []
+  after_lanes c _ = c.lanes
+
+  abbrev pub after_saved : Copy → Inst → List Byte → List Byte
+  after_saved c (Inst.Op Coding.Vex (Op.Long (Long.Store m x))) l = saves (locate layout known m) x.n c.lanes l
+  after_saved _ _ l = l
+
+  abbrev pub after_copy : Copy → Inst → Copy
+  after_copy c inst =
+      let e = after_exact layout known off c.base inst in
+      record { base = record e { bytes = after_saved c inst e.bytes }; lanes = after_lanes c inst }
+
+mod _ (low : ℕ) (layout : Layout) (known : Known) (off : Mem → ℕ → ℕ → Bool) (c0 : Core)
+    (at_frame : (m : Mem) (k : ℕ) → locate layout known m ≡ frame k → address c0.gpr m ≡ low + k) (small : Small c0.mem) where
+  pushed-lanes : (l : List Lane) (x : ℕ) (d : Core) → push c0 x ≡ some d → Lanes-of l c0 → Lanes-of l d
+  pushed-lanes l x d is are = subst (Lanes-of l) (found_value _ _ _ is) are
+
+  went-lanes : (l : List Lane) (to : ℕ) (d : Core) (s : State) → goto to d ≡ some s → Lanes-of l d → Lanes-of l s.core
+  went-lanes l to d s is are = subst (λ (u : State). Lanes-of l u.core) (found_value _ _ _ is) are
+
+  there-lanes : (l : List Lane) (to : ℕ) (d : Core) (s : State) → some (at to d) ≡ some s → Lanes-of l d → Lanes-of l s.core
+  there-lanes l to d s is are = subst (λ (u : State). Lanes-of l u.core) (some-injective _ _ is) are
+
+  row-lanes : (l : List Lane) (op : Op) (d : Core) → perform (meaning op) c0 ≡ some d → Lanes-of l c0 → Lanes-of (lanes_left (meaning op).writes l) d
+  unfolding perform
+  row-lanes l op d is are =
+      by_bind (read_all c0 (meaning op).reads) _ is λ xs _ is.
+        by_bind ((meaning op).run xs c0.flags) _ is λ out _ is.
+          left-are c0.gpr (meaning op).writes out.0 l (set_flags c0 out.1) d is are
+
+  plain-lanes : (c : Copy) (op : Op) (onto : ℕ) (d : Core) (s : State) → perform (meaning op) c0 ≡ some d
+      → some (at onto (set_high d c0.high)) ≡ some s → Lanes-of c.lanes c0 → Lanes-of (lanes_left (meaning op).writes c.lanes) s.core
+  unfolding perform
+  plain-lanes c op onto d s ran is are =
+      by_bind (read_all c0 (meaning op).reads) _ ran λ xs _ ran.
+        by_bind ((meaning op).run xs c0.flags) _ ran λ out _ ran.
+          there-lanes _ onto _ s is (plain-are c0.gpr c0.high (meaning op).writes out.0 c.lanes (set_flags c0 out.1) d ran are)
+
+  loaded-lanes : (c : Copy) (d : Vreg) (m : Mem) (e : Core) → perform (meaning (Op.Long (Long.Load d m))) c0 ≡ some e
+      → Bytes-are low c.base.bytes c0.mem → Lanes-of c.lanes c0
+      → Lanes-of (loads (locate layout known m) d.n c.base.bytes (others_than d.n c.lanes)) e
+  loaded-lanes c d m e ran bytes are =
+      let (v, h, _) = load-does d m c0 e ran in
+      rw (v, h) (by_value (locate layout known m) refl)
+    where
+      x : ℕ
+      x = load_bytes c0.mem 32 (address c0.gpr m)
+      vec' : ℕ → ℕ
+      vec' = update c0.vec d.n (x % 2 ^ 128)
+      high' : ℕ → ℕ
+      high' = update c0.high d.n (x / 2 ^ 128)
+      rest : Lanes-are (others_than d.n c.lanes) vec' high'
+      rest = others-are d.n (x % 2 ^ 128) (x / 2 ^ 128) c0.vec c0.high c.lanes are
+      held : (vec' d.n + 2 ^ 128 * high' d.n) % 256 ^ 32 ≡ x
+      held = rw (update_same c0.vec d.n (x % 2 ^ 128), update_same c0.high d.n (x / 2 ^ 128)) (read-back x (load_bytes-lt c0.mem small 32 (address c0.gpr m)))
+      by_value : (v : Value) → locate layout known m ≡ v → Lanes-are (loads v d.n c.base.bytes (others_than d.n c.lanes)) vec' high'
+      by_value (frame k) here =
+          loaded-are low d.n k c0.mem vec' high' c.base.bytes _ small (held ∙ ap (load_bytes c0.mem 32) (at_frame m k here)) bytes rest
+      by_value _ _ = rest
+
+  pub lanes-so : (c : Copy) (inst : Inst) (onto : ℕ) (s : State) → Bytes-are low c.base.bytes c0.mem → Lanes-of c.lanes c0
+      → exec inst onto c0 ≡ some s → Lanes-of (after_lanes layout known off c inst) s.core
+  unfolding exec
+  lanes-so c (Inst.Op Coding.Plain op) onto s bytes are is =
+      by_bind (perform (meaning op) c0) _ is λ d ran is. plain-lanes c op onto d s ran is are
+  lanes-so c (Inst.Op Coding.Vex (Op.Long (Long.Load d m))) onto s bytes are is =
+      by_bind (perform (meaning (Op.Long (Long.Load d m))) c0) _ is λ e ran is. there-lanes _ onto e s is (loaded-lanes c d m e ran bytes are)
+  lanes-so c (Inst.Op Coding.Vex op) onto s bytes are is =
+      by_bind (perform (meaning op) c0) _ is λ d ran is. there-lanes _ onto d s is (row-lanes c.lanes op d ran are)
+  lanes-so c (Inst.Jmp _) onto s _ are is = went-lanes c.lanes _ c0 s is are
+  lanes-so c (Inst.Jcc k r) onto s _ are is = by_bind (holds k c0.flags) _ is λ taken _ is. by_way taken is
+    where
+      by_way : (taken : Bool) → cond taken (goto (displace onto (distance r)) c0) (some (at onto c0)) ≡ some s → Lanes-of c.lanes s.core
+      by_way true is = went-lanes c.lanes _ c0 s is are
+      by_way false is = there-lanes c.lanes onto c0 s is are
+  lanes-so c (Inst.JmpTo _) onto s _ are is = went-lanes c.lanes _ c0 s is are
+  lanes-so c (Inst.Call _) onto s _ are is = by_bind (push c0 onto) _ is λ d ran is. went-lanes c.lanes _ d s is (pushed-lanes c.lanes onto d ran are)
+  lanes-so c (Inst.CallTo _) onto s _ are is = by_bind (push c0 onto) _ is λ d ran is. went-lanes c.lanes _ d s is (pushed-lanes c.lanes onto d ran are)
+  lanes-so c (Inst.Push r) onto s _ are is = by_bind (push c0 (c0.gpr r.n)) _ is λ d ran is. there-lanes c.lanes onto d s is (pushed-lanes c.lanes _ d ran are)
+  lanes-so c Inst.Ret onto s _ are is =
+      by_bind (pop c0) _ is λ one ran is.
+        by_bind (load c0 8 (c0.gpr rsp)) _ ran λ x _ ran.
+          went-lanes c.lanes _ one.1 s is (subst (λ (o : ℕ × Core). Lanes-of c.lanes o.1) (some-injective _ _ ran) are)
+  lanes-so c (Inst.Pop r) onto s _ are is =
+      by_bind (pop c0) _ is λ one ran is.
+        by_bind (load c0 8 (c0.gpr rsp)) _ ran λ x _ ran.
+          there-lanes c.lanes onto _ s is (subst (λ (o : ℕ × Core). Lanes-of c.lanes (set_gpr o.1 r.n o.0)) (some-injective _ _ ran) are)
+  lanes-so c (Inst.LeaRip r z) onto s _ are is = there-lanes c.lanes onto _ s is are
+  lanes-so _ Inst.Ud2 _ _ _ _ never = grind_qf
+  lanes-so _ Inst.Vzeroupper _ _ _ _ _ = tt
+  lanes-so c Inst.Pause onto s _ are is = there-lanes c.lanes onto c0 s is are
+  lanes-so _ (Inst.Sync _ _ _ _) _ _ _ _ _ = tt
+
+  -- What a store of a whole register leaves on the stack, beside what Exact says.
+  saved-does : (c : Copy) (m : Mem) (x : Vreg) (e : Core) (l : List Byte) → perform (meaning (Op.Long (Long.Store m x))) c0 ≡ some e
+      → Lanes-of c.lanes c0 → Bytes-are low l e.mem → Bytes-are low (saves (locate layout known m) x.n c.lanes l) e.mem
+  saved-does c m x e l ran are bytes = by_value (locate layout known m) refl
+    where
+      by_value : (v : Value) → locate layout known m ≡ v → Bytes-are low (saves v x.n c.lanes l) e.mem
+      by_value (frame k) here =
+          let (_, _, held) = store-does m x c0 e ran in
+          let held : e.mem ≡ store_bytes c0.mem 32 (low + k) ((c0.vec x.n + 2 ^ 128 * c0.high x.n) % 256 ^ 32) =
+            held ∙ ap (λ a. store_bytes c0.mem 32 a ((c0.vec x.n + 2 ^ 128 * c0.high x.n) % 256 ^ 32)) (at_frame m k here) in
+          subst (Bytes-are low (bytes_of x.n k c.lanes l)) (sym held)
+            (stored-are low x.n k c0.mem c0.vec c0.high c.lanes l are (subst (Bytes-are low l) held bytes))
+      by_value _ _ = bytes
+
+  pub saved-so : (c : Copy) (inst : Inst) (onto : ℕ) (s : State) (l : List Byte) → Lanes-of c.lanes c0
+      → exec inst onto c0 ≡ some s → Bytes-are low l s.core.mem → Bytes-are low (after_saved layout known off c inst l) s.core.mem
+  unfolding exec
+  saved-so c (Inst.Op Coding.Vex (Op.Long (Long.Store m x))) onto s l are is bytes =
+      by_bind (perform (meaning (Op.Long (Long.Store m x))) c0) _ is λ e ran is.
+        let same : e.mem ≡ s.core.mem = ap (λ (u : State). u.core.mem) (some-injective _ _ is) in
+        subst (Bytes-are low (saves (locate layout known m) x.n c.lanes l)) same
+          (saved-does c m x e l ran are (subst (Bytes-are low l) (sym same) bytes))
+  saved-so _ _ _ _ _ _ _ bytes = bytes
+
+  pub copy-so : low + layout.span ≤ 2 ^ 64
+      → ((k : ℕ) → value_of layout known rsp ≡ frame k → (c0.gpr rsp ≡ low + k) × (k ≤ layout.span))
+      → ((m : Mem) (size place : ℕ) → off m size place ≡ true → (low + place < address c0.gpr m) ⊎ (address c0.gpr m + size ≤ low + place))
+      → (c : Copy) (inst : Inst) (onto : ℕ) (s : State) → So-of low c.base c0 × Lanes-of c.lanes c0
+      → exec inst onto c0 ≡ some s
+      → So-of low (after_copy layout known off c inst).base s.core × Lanes-of (after_copy layout known off c inst).lanes s.core
+  copy-so room top is_off c inst onto s (so, are) ran =
+      let next = exact-so low layout known off c0 at_frame is_off room top c.base inst onto s so ran in
+      (record { regs = next.regs; bytes = saved-so c inst onto s _ are ran next.bytes; flags = next.flags },
+        lanes-so c inst onto s so.bytes are ran)
+
+-- ## Memory goes on holding bytes
+
+small-push : (c : Core) (x : ℕ) (d : Core) → push c x ≡ some d → Small c.mem → Small d.mem
+small-push c x d is small =
+    subst (λ (e : Core). Small e.mem) (found_value _ _ _ is) (store_bytes-lt c.mem 8 ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) x small)
+
+abbrev pub plain_line : Inst → Bool
+plain_line (Inst.Op _ op) = plain_writes (meaning op).writes
+plain_line (Inst.Sync _ _ _ _) = false
+plain_line _ = true
+
+pub small-line : (inst : Inst) (onto : ℕ) (c : Core) (s : State) → plain_line inst ≡ true → exec inst onto c ≡ some s → Small c.mem → Small s.core.mem
+unfolding exec perform
+small-line (Inst.Op Coding.Plain op) onto c s plain is small =
+    by_bind (perform (meaning op) c) _ is λ d ran is.
+      by_bind (read_all c (meaning op).reads) _ ran λ xs _ ran.
+        by_bind ((meaning op).run xs c.flags) _ ran λ out _ ran.
+          subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) (small-still c.gpr (meaning op).writes out.0 (set_flags c out.1) d plain ran small)
+small-line (Inst.Op Coding.Vex op) onto c s plain is small =
+    by_bind (perform (meaning op) c) _ is λ d ran is.
+      by_bind (read_all c (meaning op).reads) _ ran λ xs _ ran.
+        by_bind ((meaning op).run xs c.flags) _ ran λ out _ ran.
+          subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) (small-still c.gpr (meaning op).writes out.0 (set_flags c out.1) d plain ran small)
+small-line (Inst.Jmp _) onto c s _ is small = subst (λ (u : State). Small u.core.mem) (found_value _ _ _ is) small
+small-line (Inst.Jcc k r) onto c s _ is small = by_bind (holds k c.flags) _ is λ taken _ is. by_way taken is
+  where
+    by_way : (taken : Bool) → cond taken (goto (displace onto (distance r)) c) (some (at onto c)) ≡ some s → Small s.core.mem
+    by_way true is = subst (λ (u : State). Small u.core.mem) (found_value _ _ _ is) small
+    by_way false is = subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) small
+small-line (Inst.JmpTo _) onto c s _ is small = subst (λ (u : State). Small u.core.mem) (found_value _ _ _ is) small
+small-line (Inst.Call _) onto c s _ is small =
+    by_bind (push c onto) _ is λ d ran is. subst (λ (u : State). Small u.core.mem) (found_value _ _ _ is) (small-push c onto d ran small)
+small-line (Inst.CallTo _) onto c s _ is small =
+    by_bind (push c onto) _ is λ d ran is. subst (λ (u : State). Small u.core.mem) (found_value _ _ _ is) (small-push c onto d ran small)
+small-line (Inst.Push r) onto c s _ is small =
+    by_bind (push c (c.gpr r.n)) _ is λ d ran is. subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) (small-push c _ d ran small)
+small-line Inst.Ret onto c s _ is small =
+    by_bind (pop c) _ is λ one ran is.
+      by_bind (load c 8 (c.gpr rsp)) _ ran λ x _ ran.
+        subst (λ (u : State). Small u.core.mem) (found_value _ _ _ is) (subst (λ (o : ℕ × Core). Small o.1.mem) (some-injective _ _ ran) small)
+small-line (Inst.Pop r) onto c s _ is small =
+    by_bind (pop c) _ is λ one ran is.
+      by_bind (load c 8 (c.gpr rsp)) _ ran λ x _ ran.
+        subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) (subst (λ (o : ℕ × Core). Small o.1.mem) (some-injective _ _ ran) small)
+small-line (Inst.LeaRip _ _) onto c s _ is small = subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) small
+small-line Inst.Ud2 _ _ _ _ never _ = grind_qf
+small-line Inst.Vzeroupper onto c s _ is small = subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) small
+small-line Inst.Pause onto c s _ is small = subst (λ (u : State). Small u.core.mem) (some-injective _ _ is) small
+small-line (Inst.Sync _ _ _ _) _ _ _ never _ _ = grind_qf

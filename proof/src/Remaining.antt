@@ -7,7 +7,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Bounds use
-    Bound, Bounded, Facts, Holds, Test, Tested, Way, Went, against, anything, bound, compared, either, exactly, gone, goes-off, leaves_line, less, not_less,
+    Bound, Bounded, Facts, Holds, Test, Tested, Way, Went, against, anything, bound, compared, either, exactly, less_than, gone, goes-off, leaves_line, less, not_less,
     other, sharpened, parameter, past, same, short, under, untested, way, went-by
 from Timing.Branch use branch-goes, way_to
 from Timing.Counted use is_parameter, leaned
@@ -250,6 +250,7 @@ mod _ (len : ℕ) (len_fits : len < 2 ^ 64) (taken : ℕ) (fits : taken < 2 ^ 64
   is-number _ (under _ _) _ _ never = grind_qf
   is-number _ (past _ _) _ _ never = grind_qf
   is-number _ (exactly _) _ _ never = grind_qf
+  is-number _ (less_than _) _ _ never = grind_qf
 
   lanes-are : (few : Option ℕ) (a : ℕ) → AtMost few → a ≡ left_of len taken / 8 → Bounded (numbers len taken) (lanes_of few) a
   lanes-are none _ _ is = is

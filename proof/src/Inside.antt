@@ -8,7 +8,7 @@
 -- and which branches no run takes.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Timing.Bounds use Bound, Bounded, Facts, Holds, anything, bound, exactly, parameter, past, short, under
+from Timing.Bounds use Bound, Bounded, Facts, Holds, anything, bound, exactly, less_than, parameter, past, short, under
 from Timing.Checker use Certificate, Node, Part, are_labels, at_entry, check, each_holds, is_node, others_hold, part_at, part_holds
 from Timing.Counted use
     Count, Counted, Rule, ahead_after, count-gives, gives_count, is_sound_rule, line-counts, lost_after, low_after, part_after, part_of, round_after,
@@ -451,6 +451,7 @@ mod _ (first : ℕ → ℕ) (small : (r : ℕ) → first r < 2 ^ 64) (layout : L
   tidy-holds (short _ _) _ is = is
   tidy-holds (under _ _) _ is = is
   tidy-holds (exactly _) _ is = is
+  tidy-holds (less_than _) _ is = is
 
   improved-holds : (known : Known) (f : Facts) (c : Core)
       → ((r : ℕ) → is_home h (value_of layout known r) ≡ true → c.gpr r ≡ first own)

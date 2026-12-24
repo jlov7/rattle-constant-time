@@ -7,7 +7,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Bounds use
-    Bound, Bounded, Facts, Holds, Test, Tested, against, anything, at_least, bound, compared, exactly, no_facts, parameter, past,
+    Bound, Bounded, Facts, Holds, Test, Tested, against, anything, at_least, bound, compared, exactly, less_than, no_facts, parameter, past,
     short, under, untested
 from Timing.Calls use Waits
 from Timing.Checker use
@@ -379,6 +379,7 @@ mod _ (first : ℕ → ℕ) where
           by_base _ _ (short _ _) _ _ never = grind_qf
           by_base _ _ (under _ _) _ _ never = grind_qf
           by_base _ _ (exactly _) _ _ never = grind_qf
+          by_base _ _ (less_than _) _ _ never = grind_qf
           by_base _ _ (past _ _) _ _ never = grind_qf
           by_index : (b i z : ℕ) (scale : Scale) (known index : Bound) → Bounded first known b → Bounded first index i
               → address c.gpr m ≡ (b + i * factor scale + z) % 2 ^ 64
@@ -402,11 +403,13 @@ mod _ (first : ℕ → ℕ) where
           by_index _ _ _ _ (short _ _) _ _ _ _ never = grind_qf
           by_index _ _ _ _ (under _ _) _ _ _ _ never = grind_qf
           by_index _ _ _ _ (exactly _) _ _ _ _ never = grind_qf
+          by_index _ _ _ _ (less_than _) _ _ _ _ never = grind_qf
           by_index _ _ _ _ (past _ _) _ _ _ _ never = grind_qf
           by_index _ _ _ _ (parameter _) anything _ _ _ never = grind_qf
           by_index _ _ _ _ (parameter _) (parameter _) _ _ _ never = grind_qf
           by_index _ _ _ _ (parameter _) (short _ _) _ _ _ never = grind_qf
           by_index _ _ _ _ (parameter _) (exactly _) _ _ _ never = grind_qf
+          by_index _ _ _ _ (parameter _) (less_than _) _ _ _ never = grind_qf
           by_index _ _ _ _ (parameter _) (past _ _) _ _ _ never = grind_qf
           by_place : (it : Mem) → it ≡ m → is_in f it size s ≡ true → P (address c.gpr m + offset)
           by_place (Mem.Base b (pos z)) e here = by_base (c.gpr b.n) z (bound f b.n) (so.regs b.n) (sym (ap (address c.gpr) e)) here
@@ -441,6 +444,7 @@ mod _ (first : ℕ → ℕ) where
             by_base (short _ _) _ _ never = grind_qf
             by_base (under _ _) _ _ never = grind_qf
             by_base (exactly _) _ _ never = grind_qf
+            by_base (less_than _) _ _ never = grind_qf
             by_base (past _ _) _ _ never = grind_qf
             by_index : (scale : Scale) (p : Over) (i reach : ℕ) → is_index scale p ≡ true
                 → (p ≡ part_of n i)
@@ -522,6 +526,7 @@ mod _ (first : ℕ → ℕ) where
     of-parameter _ (under _ _) _ _ never = grind_qf
     of-parameter _ (past _ _) _ _ never = grind_qf
     of-parameter _ (exactly _) _ _ never = grind_qf
+    of-parameter _ (less_than _) _ _ never = grind_qf
 
     one-or-other : (one other : Bool) → (one || other) ≡ true → (one ≡ true) ⊎ (other ≡ true)
     one-or-other true _ _ = inl refl
