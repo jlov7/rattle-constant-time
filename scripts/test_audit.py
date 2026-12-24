@@ -341,6 +341,52 @@ COPIES_OTHER = [
     ("the parameter on the stack may differ", r"arguments = \[ true \]", r"arguments = [ false ]"),
 ]
 
+# And these for one that also has a branch where two calls may part. Its caller says no numbers, and leaves nothing on the stack.
+PARTING_NOT_THERE = {
+    "ask for a number that no register holds",
+    "ask that the key's address is a number",
+    "ask that the same bytes are public and not",
+    "give ranges that don't fit into memory together",
+    "use the theorem without the copies",
+    "ask for another return address",
+    "ask for what is below the parameters",
+    "ask for what is above its part of the stack",
+    "ask that a byte on the stack is two things",
+    "ask for a byte above 255 on the stack",
+    "leave no room for the table",
+    "give a name of the theorem to data",
+    "give `less_than` another meaning",
+}
+PARTING_REFUSED = [
+    *(change for change in COPIES_REFUSED if change[0] not in PARTING_NOT_THERE),
+    ("ask that the same bytes are public and not", r"(\napart = \(fork 0 \[ )", r"\1record { register = 7; from = 5; to = 6 }, "),
+    ("ask for a number that no register holds", r"parameters = \[ secret", rf"parameters = [ number {2**64}"),
+    ("ask that the address of what is public is a number", r"(parameters = \[ (?:\w+, ){7})public", r"\1number 5"),
+    ("ask for a number on the stack that isn't the caller's", r"\nbegins = \[\]", r"\nbegins = [ byte 44624 1 ]"),
+    ("ask for another return address", r"\nbegins = \[\]", r"\nbegins = [ byte 44616 1 ]"),
+    ("leave no room for the table", r"(?s)\ntold = .*?\n\n(.*?\napart = .*?register = 1; from = 0; to = )1120", rf"\ntold = leaf\n\n\g<1>{2**47 - 44624 - 64}"),
+    ("give a name of the theorem to data", r"\nabbrev s1 : List Value\ns1 = ", r"\nabbrev no_copy : List Value\nno_copy = "),
+    ("give `less_than` another meaning", r"\nabbrev s1 : ", r"\nabbrev less_than : ℕ → Bound\nless_than _ = anything\n\nabbrev s1 : "),
+    ("leave out where two calls may part", r"abbrev pub parting : .*\nparting = .*\n", r""),
+    ("say twice where two calls may part", r"(\nabbrev pub parting : .*\nparting = .*\n)", r"\1\1"),
+    ("compute where two calls may part", r"\nparting = (.*)\n", r"\nparting = (λ x. x) \1\n"),
+    ("part where no instruction starts", r"(\nparting = )77801", r"\g<1>77802"),
+    ("part at an instruction that isn't a branch", r"(\nparting = )77801", lambda m: f"{m[1]}76656"),
+    ("part outside the program", r"(\nparting = )77801", r"\g<1>99999999"),
+    ("hide that two calls may part from the certificate's test", r"grown\.ranges \(some parting\) begins", r"grown.ranges none begins"),
+    ("hide that two calls may part from the statement", r"\n      ⊎ \(\(p : Part-ways lines base parting steps s t\).*\n", r"\n"),
+    ("say that they look the same after they part", r"(p\.at_step s ≡ watched bitwise lines base )p\.at_step t", r"\1steps t"),
+    ("let them part anywhere in the statement", r"Part-ways lines base parting steps", r"Part-ways lines base p.at_step steps"),
+    ("use the theorem without the branch", r"same-or-parted bitwise", r"same-with-copies bitwise"),
+    ("mark no branch", r"run = may_part parting grown\.nodes", r"run = grown.nodes"),
+]
+PARTING_NO_OTHER = {"a key of another length", "a number where the random bytes' address is", "room for another length", "nothing about the room", "the parameter on the stack may differ", "less has to be public"}
+PARTING_OTHER = [
+    *(change for change in COPIES_OTHER if change[0] not in PARTING_NO_OTHER),
+    ("less has to be public", r"(\ntold = .*?to = )1216", r"\g<1>1215"),
+    ("another branch", r"(\nparting = )77801", r"\g<1>77815"),
+]
+
 # And these for one of them each.
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
@@ -377,6 +423,8 @@ def main() -> None:
         if expected.begins:
             everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], COPIES_REFUSED, COPIES_OTHER
             others = [change for change in OTHER_CLAIMS if change[0] not in COPIES_NO_OTHER]
+        if expected.parting is not None:
+            everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], PARTING_REFUSED, PARTING_OTHER
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]

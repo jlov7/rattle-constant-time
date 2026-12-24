@@ -67,6 +67,8 @@ pub mod Numbered
 pub mod Opened
 pub mod Ordinary
 pub mod Outcomes
+pub mod Outward
+pub mod Parting
 pub mod Pointed
 pub mod Processor
 pub mod PublicKey
@@ -79,6 +81,11 @@ pub mod Restart
 pub mod Resting
 pub mod Returned
 pub mod Seen
+pub mod Server24
+pub mod Server40
+pub mod Server56
+pub mod Server8
+pub mod ServerExample
 pub mod Settled
 pub mod Sound
 pub mod Spilled

@@ -94,7 +94,8 @@ abbrev pub misses_it : Option Stretch → (place length : ℕ) → Bool
 misses_it none _ _ = false
 misses_it (some g) place length = leb g.to place || leb (place + length) g.from
 
-mod _ (layout : Layout) (table : Table) (marks : Marks) (k : Known) (f : Facts) where
+-- `out` says of a store that it goes through a parameter, to where the marks say.
+mod _ (layout : Layout) (table : Table) (marks : Marks) (k : Known) (f : Facts) (out : Mem → (size : ℕ) → Bool) where
   abbrev pub reads_within : List Src → Bool
   reads_within [] = true
   reads_within (mem m size ∷ rest) = (not marks.constant || in_table layout table k f m size) && reads_within rest
@@ -102,7 +103,7 @@ mod _ (layout : Layout) (table : Table) (marks : Marks) (k : Known) (f : Facts) 
 
   abbrev pub writes_within : List Dst → Bool
   writes_within [] = true
-  writes_within (to_mem m size ∷ rest) = lies_in (within layout table k f m size) marks.stray && writes_within rest
+  writes_within (to_mem m size ∷ rest) = (lies_in (within layout table k f m size) marks.stray || out m size) && writes_within rest
   writes_within (_ ∷ rest) = writes_within rest
 
   -- What the marks of a line claim follows from what is known of its index.
@@ -113,10 +114,10 @@ mod _ (layout : Layout) (table : Table) (marks : Marks) (k : Known) (f : Facts) 
 -- ## What a line leaves
 
 -- `through` says of a store that it is off the function's part of the stack.
-mod _ (layout : Layout) (table : Table) (through : Known → Mem → (size : ℕ) → Bool) where
+mod _ (layout : Layout) (table : Table) (through : Known → Facts → Mem → (size : ℕ) → Bool) where
   abbrev pub misses_at : (length : ℕ) → Known → Facts → Mem → (size place : ℕ) → Bool
   misses_at length k f m size place =
-      (through k m size && leb (place + length) layout.span) || misses_it (within layout table k f m size) place length
+      (through k f m size && leb (place + length) layout.span) || misses_it (within layout table k f m size) place length
 
   abbrev pub is_table : Option ℕ → Bool
   is_table none = false
@@ -257,7 +258,10 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
     -- ## What the marks claim
 
     mod _ (d : Core) (marks : Marks) (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a)
-        (open_row : (m : Mem) (size : ℕ) → in_table layout table k f m size ≡ true → (offset : ℕ) → offset < size → Shared (address c.gpr m + offset)) where
+        (open_row : (m : Mem) (size : ℕ) → in_table layout table k f m size ≡ true → (offset : ℕ) → offset < size → Shared (address c.gpr m + offset))
+        (out : Mem → (size : ℕ) → Bool)
+        (is_out : (m : Mem) (size : ℕ) → out m size ≡ true → (offset : ℕ) → offset < size
+          → Elsewhere base low Shared layout (address c.gpr m + offset) × (marks.guarded ≡ true → ¬ Shared (address c.gpr m + offset))) where
       stays-in : (g : Option Stretch) (stray : Option Stretch) (m : Mem) (size : ℕ) → Lies g m size → lies_in g stray ≡ true
           → (offset : ℕ) → offset < size
           → StaysIn base low Shared layout stray (address c.gpr m + offset) × (Shared (address c.gpr m + offset) → ⊥)
@@ -276,14 +280,21 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
               let (from, to) = lies offset inside in
               inr (omega, omega)
 
-      writes-so : (to : List Dst) → writes_within layout table marks k f to ≡ true → WritesAsMarked base low Shared layout marks c d to
+      writes-so : (to : List Dst) → writes_within layout table marks k f out to ≡ true → WritesAsMarked base low Shared layout marks c d to
       writes-so [] _ = tt
       writes-so (to_mem m size ∷ rest) is =
-          let (this, more) = both (lies_in (within layout table k f m size) marks.stray) _ is in
-          (λ offset inside.
+          let (this, more) = both (lies_in (within layout table k f m size) marks.stray || out m size) _ is in
+          (λ offset inside. by_way (either (lies_in (within layout table k f m size) marks.stray) (out m size) this) offset inside, writes-so rest more)
+        where
+          by_stray : (a : ℕ) → Elsewhere base low Shared layout a → (stray : Option Stretch) → StaysIn base low Shared layout stray a
+          by_stray _ _ none = tt
+          by_stray _ off (some _) = inl off
+          by_way : (lies_in (within layout table k f m size) marks.stray ≡ true) ⊎ (out m size ≡ true) → (offset : ℕ) → offset < size
+              → StaysIn base low Shared layout marks.stray (address c.gpr m + offset) × (marks.guarded ≡ true → ¬ Shared (address c.gpr m + offset))
+          by_way (inl this) offset inside =
               let (stays, own) = stays-in (within layout table k f m size) marks.stray m size (within-so m size) this offset inside in
-              (stays, λ _ shared. own shared),
-            writes-so rest more)
+              (stays, λ _ shared. own shared)
+          by_way (inr this) offset inside = let (off, misses) = is_out m size this offset inside in (by_stray _ off marks.stray, misses)
       writes-so (to_gpr _ ∷ rest) is = (tt, writes-so rest is)
       writes-so (to_vec _ ∷ rest) is = (tt, writes-so rest is)
       writes-so (to_whole _ ∷ rest) is = (tt, writes-so rest is)
@@ -292,7 +303,7 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
       writes-so (to_spread _ ∷ rest) is = (tt, writes-so rest is)
 
       mod _ (kept : marks.released ≡ false) (no_figure : marks.reads ≡ none) where
-        reads-so : (from : List Src) → reads_within layout table marks k f from ≡ true → ReadsAsMarked base low Shared layout marks c d from
+        reads-so : (from : List Src) → reads_within layout table marks k f out from ≡ true → ReadsAsMarked base low Shared layout marks c d from
         reads-so [] _ = tt
         reads-so (mem m size ∷ rest) is =
             let (this, more) = both (not marks.constant || in_table layout table k f m size) _ is in
@@ -327,10 +338,10 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
       no-figure none _ = refl
       no-figure (some _) never = grind_qf
 
-      pub as-within : (inst : Inst) → only_loads marks ≡ true → is_within layout table marks k f inst ≡ true → AsMarked base low Shared layout marks c d inst
+      pub as-within : (inst : Inst) → only_loads marks ≡ true → is_within layout table marks k f out inst ≡ true → AsMarked base low Shared layout marks c d inst
       as-within (Inst.Op _ op) only is =
           let (figure, is) = both (not (is_some marks.reads)) _ is in
-          let (from, to) = both (reads_within layout table marks k f (meaning op).reads) _ is in
+          let (from, to) = both (reads_within layout table marks k f out (meaning op).reads) _ is in
           (reads-so (not-released only) (no-figure marks.reads figure) (meaning op).reads from, writes-so (meaning op).writes to)
       as-within (Inst.Sync _ _ _ _) _ never = grind_qf
       as-within (Inst.Jcc _ _) _ never = grind_qf
@@ -348,12 +359,12 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
 
     -- ## What a store misses
 
-    mod _ (through : Known → Mem → (size : ℕ) → Bool)
-        (is_through : (m : Mem) (size : ℕ) → through k m size ≡ true → (offset : ℕ) → offset < size → Elsewhere base low Shared layout (address c.gpr m + offset)) where
+    mod _ (through : Known → Facts → Mem → (size : ℕ) → Bool)
+        (is_through : (m : Mem) (size : ℕ) → through k f m size ≡ true → (offset : ℕ) → offset < size → Elsewhere base low Shared layout (address c.gpr m + offset)) where
       pub misses-so : (length : ℕ) (m : Mem) (size place : ℕ) → misses_at layout table through length k f m size place ≡ true
           → (offset : ℕ) → offset < size → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
       misses-so length m size place is offset inside =
-          by_side (either (through k m size && leb (place + length) layout.span) _ is)
+          by_side (either (through k f m size && leb (place + length) layout.span) _ is)
         where
           by_stretch : (g : Option Stretch) → Lies g m size → misses_it g place length ≡ true
               → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
@@ -364,18 +375,18 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
                   → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
               by_end (inl before) = let before = is-leb _ _ before in let (from, to) = lies offset inside in inl omega
               by_end (inr behind) = let behind = is-leb _ _ behind in let (from, to) = lies offset inside in inr omega
-          by_side : ((through k m size && leb (place + length) layout.span) ≡ true) ⊎ (misses_it (within layout table k f m size) place length ≡ true)
+          by_side : ((through k f m size && leb (place + length) layout.span) ≡ true) ⊎ (misses_it (within layout table k f m size) place length ≡ true)
               → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
           by_side (inr is) = by_stretch (within layout table k f m size) (within-so m size) is
           by_side (inl is) =
-              let (off, fits) = both (through k m size) _ is in
+              let (off, fits) = both (through k f m size) _ is in
               let fits = is-leb _ _ fits in
               by_elsewhere (is_through m size off offset inside)
             where
               by_elsewhere : Elsewhere base low Shared layout (address c.gpr m + offset)
                   → (address c.gpr m + offset < low + place) ⊎ (low + place + length ≤ address c.gpr m + offset)
               by_elsewhere (inl before) = inl omega
-              by_elsewhere (inr behind) = inr (let fits = is-leb _ _ (both (through k m size) _ is).1 in omega)
+              by_elsewhere (inr behind) = inr (let fits = is-leb _ _ (both (through k f m size) _ is).1 in omega)
 
       -- The same of one byte, as the store has a first and a last one.
       pub byte-missed : (m : Mem) (size place : ℕ) → misses_at layout table through 1 k f m size place ≡ true
@@ -398,7 +409,7 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
 
 -- ## Along a line
 
-mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Table) (through : Known → Mem → (size : ℕ) → Bool) where
+mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Table) (through : Known → Facts → Mem → (size : ℕ) → Bool) where
   abbrev first : ℕ → ℕ
   first = starts base table
 
@@ -487,8 +498,9 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (table : Tabl
       (at_frame : (m : Mem) (p : ℕ) → locate layout k m ≡ frame p → address c.gpr m ≡ low + p)
       (values : (r p : ℕ) → value_of layout k r ≡ frame p → c.gpr r ≡ low + p)
       (top : (p : ℕ) → value_of layout k rsp ≡ frame p → (c.gpr rsp ≡ low + p) × (p ≤ layout.span))
-      (is_through : (m : Mem) (size : ℕ) → through k m size ≡ true → (offset : ℕ) → offset < size → Elsewhere base low Shared layout (address c.gpr m + offset))
-      (r : Range) (holds : RangeIs r c) (inst : Inst) (next to : ℕ) (there : List Ahead) (s : State)
+      (r : Range)
+      (is_through : (m : Mem) (size : ℕ) → through k r.facts m size ≡ true → (offset : ℕ) → offset < size → Elsewhere base low Shared layout (address c.gpr m + offset))
+      (holds : RangeIs r c) (inst : Inst) (next to : ℕ) (there : List Ahead) (s : State)
       (follows : follow layout steady marks inst next k ≡ some there) (ran : exec inst (base + next) c ≡ some s) (at_to : s.pc ≡ base + to) where
     missed : (m : Mem) (size place : ℕ) → place + 8 ≤ layout.span → misses_at layout table through 8 k r.facts m size place ≡ true
         → (offset : ℕ) → offset < size → (address c.gpr m + offset < low + place) ⊎ (low + place + 8 ≤ address c.gpr m + offset)

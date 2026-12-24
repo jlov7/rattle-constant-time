@@ -5,7 +5,7 @@
 -- once. An instruction that isn't in the list below leaves nothing known of what it writes. What a comparison says is known
 -- after the branch that follows it.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌/◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use assign
 from Timing.Relation use both
 from Timing.Writing use assign-other, assign-same
@@ -19,7 +19,7 @@ from Rattle.x64.specs.Places use Dst, distance
 from Rattle.x64.specs.State use Core, State
 from Rattle.x64.specs.Values use alu_flags, alu_val
 from Rattle.x64.types use AluOp, Coding, Cond, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rel, Rm, UnaryOp
-from Rattle.x64_theory.specs.Lemmas.Alu use adc_is, add_is, alu_flags_cut, sub_is, xor_same
+from Rattle.x64_theory.specs.Lemmas.Alu use adc_is, add_is, alu_flags_cut, and_is, sub_is, xor_same
 from Rattle.x64_theory.specs.Lemmas.Conds use answer, holds_is
 from RattleIntegers.Integer use ℤ, negsuc, pos
 from RattleLanguage.Options use only_if, ◌>>=◌
@@ -33,9 +33,9 @@ from RattleLemmas.Processor use at, set_flags, set_gpr, set_high, store
 unfoldable from RattleLemmas.Processor use store_lanes
 from RattleLemmas.Proofs.Memory use update_other, update_same
 from RattleLemmas.Proofs.Options use by_bind
-from RattleLemmas.Widths use of_bool, w32, w64
+from RattleLemmas.Widths use of_bool, of_ℤ, w32, w64
 from RattleLemmas.Words use displace, low_part
-from native.Bits use bit_and_self
+from native.Bits use bit_and-le_right, bit_and_self
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
@@ -131,7 +131,14 @@ abbrev pub lowered : (least : ℕ) → Bound → ℕ → Bound
 lowered least (parameter e) n = cond (leb n least) (short e n) (past e (2 ^ 64 - n))
 lowered _ (past e c) n = past e ((c + (2 ^ 64 - n)) % 2 ^ 64)
 lowered least (short e c) n = cond (leb (c + n) least) (short e (c + n)) anything
+lowered _ (exactly m) n = cond (leb n m) (exactly (m - n)) anything
 lowered _ _ _ = anything
+
+-- A number less one that is smaller. The other way round it wraps, and nothing is said.
+abbrev pub less_that : (from what : Bound) → Bound
+less_that (exactly m) (less_than n) = cond (leb n (suc m) && ltb (suc m) (2 ^ 64)) (less_than (suc m)) anything
+less_that (exactly m) (exactly n) = cond (leb n m) (exactly (m - n)) anything
+less_that _ _ = anything
 
 abbrev pub least_of : Facts → Bound → ℕ
 least_of f (parameter e) = at_least f e
@@ -148,6 +155,9 @@ worth f (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (pos n))) = cond (ltb n (2 ^ 63
 worth f (Op.AluImm AluOp.Adc (Rm.Reg r) (Imm.I64 (pos zero))) = carried_up (bound f r.n)
 worth f (Op.Unary UnaryOp.Dec Written.W64 (Rm.Reg r)) = lowered (least_of f (bound f r.n)) (bound f r.n) 1
 worth f (Op.AluImm AluOp.Add (Rm.Reg r) (Imm.I64 (negsuc n))) = cond (ltb n (2 ^ 63)) (lowered (least_of f (bound f r.n)) (bound f r.n) (suc n)) anything
+worth _ (Op.Const _ n) = cond (ltb n (2 ^ 64)) (exactly n) anything
+worth f (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r)) = less_that (bound f d.n) (bound f r.n)
+worth _ (Op.AluImm AluOp.And (Rm.Reg _) (Imm.I32 n)) = cond (ltb n (2 ^ 31)) (less_than (suc n)) anything
 worth _ (Op.Alu AluOp.Xor Written.W32 d (Rm.Reg r)) = cond (eqb d.n r.n) (exactly 0) anything
 worth _ (Op.Alu AluOp.Xor Written.W64 d (Rm.Reg r)) = cond (eqb d.n r.n) (exactly 0) anything
 worth _ _ = anything
@@ -191,6 +201,8 @@ abbrev pub below : Bound → Bound
 below (parameter e) = under e 1
 below (short e c) = under e (suc c)
 below (under e c) = under e (suc c)
+below (exactly n) = less_than n
+below (less_than n) = less_than n
 below _ = anything
 
 -- What was known, unless more is known now. A comparison is of the lower 64 bits, so it says nothing of a register of which
@@ -198,6 +210,7 @@ below _ = anything
 abbrev pub sharper : (was now : Bound) → Bound
 sharper (under _ _) (under e c) = under e c
 sharper (exactly _) (under e c) = under e c
+sharper (less_than m) (less_than n) = cond (leb n m) (less_than n) (less_than m)
 sharper was _ = was
 
 abbrev pub apart_from : (was limit : Bound) → Bound
@@ -326,8 +339,35 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
         (λ fits. let fits = is-leb (c + suc n) (at_least f e) fits in let above = least e in let top = small e in omega) λ _. tt
   lowered-holds f (past e c) a n few least is = omega
   lowered-holds _ (under _ _) _ _ _ _ _ = tt
-  lowered-holds _ (exactly _) _ _ _ _ _ = tt
+  lowered-holds _ (exactly m) a n few least (is, fits) =
+      either-way (λ b. Bounded first b (displace a (negsuc n))) (leb (suc n) m) _ _
+        (λ up. let up = is-leb (suc n) m up in (omega, omega)) λ _. tt
   lowered-holds _ (less_than _) _ _ _ _ _ = tt
+
+  less-that-holds : (from what : Bound) (a b : ℕ) → Bounded first from a → Bounded first what b
+      → Bounded first (less_that from what) (alu_val AluOp.Sub 0 w64 a b)
+  less-that-holds (exactly m) (less_than n) a b (is, _) (under_n, small_n) =
+      either-way (λ x. Bounded first x (alu_val AluOp.Sub 0 w64 a b)) (leb n (suc m) && ltb (suc m) (2 ^ 64)) _ _
+        (λ fits.
+          let (one, two) = both (leb n (suc m)) _ fits in
+          let one = is-leb n (suc m) one in
+          let two = is-ltb (suc m) (2 ^ 64) two in
+          subst (Bounded first (less_than (suc m))) (sym (sub_is w64 a b omega)) (omega, omega))
+        λ _. tt
+  less-that-holds (exactly m) (exactly n) a b (is, fits) (is', _) =
+      either-way (λ x. Bounded first x (alu_val AluOp.Sub 0 w64 a b)) (leb n m) _ _
+        (λ up. let up = is-leb n m up in (sub_is w64 a b omega ∙ omega, omega)) λ _. tt
+  less-that-holds (exactly _) anything _ _ _ _ = tt
+  less-that-holds (exactly _) (parameter _) _ _ _ _ = tt
+  less-that-holds (exactly _) (short _ _) _ _ _ _ = tt
+  less-that-holds (exactly _) (under _ _) _ _ _ _ = tt
+  less-that-holds (exactly _) (past _ _) _ _ _ _ = tt
+  less-that-holds anything _ _ _ _ _ = tt
+  less-that-holds (parameter _) _ _ _ _ _ = tt
+  less-that-holds (short _ _) _ _ _ _ _ = tt
+  less-that-holds (under _ _) _ _ _ _ _ = tt
+  less-that-holds (past _ _) _ _ _ _ _ = tt
+  less-that-holds (less_than _) _ _ _ _ _ = tt
 
   -- ## What a comparison says
 
@@ -516,6 +556,20 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
               (sym (add_is w64 (c.gpr r.n) ((2 ^ 64 - suc n) % 2 ^ 64) ∙ up-by (c.gpr r.n) n (is-ltb n (2 ^ 63) fits)))
               (lowered-holds f (bound f r.n) (c.gpr r.n) n (is-ltb n (2 ^ 63) fits) known.least (known.regs r.n)))
             λ _. tt, tt), (tt, tt))
+  op-leaves f (Op.Const d n) c xs known is =
+      given f (Op.Const d n) c is
+        ((either-way (λ b. Bounded first b (n % 2 ^ 64)) (ltb n (2 ^ 64)) _ _ (λ fits. let fits = is-ltb n (2 ^ 64) fits in (omega, fits)) λ _. tt, tt), (tt, tt))
+  op-leaves f (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r)) c xs known is =
+      given f (Op.Alu AluOp.Sub Written.W64 d (Rm.Reg r)) c is
+        ((less-that-holds (bound f d.n) (bound f r.n) (c.gpr d.n) (c.gpr r.n) (known.regs d.n) (known.regs r.n), tt), (tt, tt))
+  op-leaves f (Op.AluImm AluOp.And (Rm.Reg r) (Imm.I32 n)) c xs known is =
+      given f (Op.AluImm AluOp.And (Rm.Reg r) (Imm.I32 n)) c is
+        ((either-way (λ b. Bounded first b (alu_val AluOp.And 0 w32 (low_part w32 (c.gpr r.n)) (n % 2 ^ 32))) (ltb n (2 ^ 31)) _ _
+            (λ fits. let fits = is-ltb n (2 ^ 31) fits in
+              let most : bit_and (low_part w32 (c.gpr r.n)) (n % 2 ^ 32) ≤ n % 2 ^ 32 = bit_and-le_right _ _ in
+              let is : alu_val AluOp.And 0 w32 (low_part w32 (c.gpr r.n)) (n % 2 ^ 32) ≡ bit_and (low_part w32 (c.gpr r.n)) (n % 2 ^ 32) = and_is w32 _ _ omega in
+              (omega, omega))
+            λ _. tt, tt), (tt, tt))
   op-leaves f (Op.Alu AluOp.Xor Written.W32 d (Rm.Reg r)) c xs known is =
       given f (Op.Alu AluOp.Xor Written.W32 d (Rm.Reg r)) c is
         ((either-way (λ b. Bounded first b (alu_val AluOp.Xor 0 w32 (low_part w32 (c.gpr d.n)) (low_part w32 (c.gpr r.n)))) (eqb d.n r.n) _ _
@@ -608,12 +662,14 @@ mod _ (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) where
   below-holds (under e c) a v lower is = let top = small e in omega
   below-holds anything _ _ _ _ = tt
   below-holds (past _ _) _ _ _ _ = tt
-  below-holds (exactly _) _ _ _ _ = tt
-  below-holds (less_than _) _ _ _ _ = tt
+  below-holds (exactly n) a v lower (is, fits) = (omega, omega)
+  below-holds (less_than n) a v lower (is, fits) = (omega, fits)
 
   sharper-holds : (was now : Bound) (a : ℕ) → Bounded first was a → (a < 2 ^ 64 → Bounded first now a) → Bounded first (sharper was now) a
   sharper-holds (under e c) (under _ _) a is now = let top = small e in now omega
   sharper-holds (exactly n) (under _ _) a (is, fits) now = now omega
+  sharper-holds (less_than m) (less_than n) a (is, fits) now =
+      either-way (λ b. Bounded first b a) (leb n m) _ _ (λ _. now omega) λ _. (is, fits)
   sharper-holds was _ _ is _ = is
 
   apart-holds : (was limit : Bound) (a v : ℕ) → a % 2 ^ 64 ≢ v % 2 ^ 64 → Bounded first was a → Bounded first limit v
