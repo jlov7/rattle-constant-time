@@ -3,8 +3,8 @@
 -- This goes by the operands that Rattle's row for an operation lists, not by the operation, so an instruction's
 -- effect isn't described a second time here.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
-from Rattle.machine.specs.Sizes use size, width
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.machine.specs.Sizes use factor, size, width
 from Rattle.machine.types use Size, Width
 from Rattle.x64.specs.Exec use synced
 from Rattle.x64.specs.Flags use Flags, undefined
@@ -21,6 +21,7 @@ from RattleLemmas.Instructions use
     address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem,
     to_spread, to_vec, to_whole, vec, whole
 from RattleLemmas.Widths use bits
+from RattleLemmas.Words use displace
 from Timing.Watched use reads_flags
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
@@ -59,8 +60,18 @@ abbrev pub public_if : Bool → Value
 public_if true = public
 public_if false = secret
 
+-- So many bytes of a number, from the byte at `from`.
+abbrev pub bytes_of : (n from size : ℕ) → ℕ
+bytes_of _ _ zero = 0
+bytes_of n from (suc size) = n / 256 ^ from % 256 + 256 * bytes_of n (suc from) size
+
 abbrev pub numbered : ℕ → Value
 numbered n = cond (ltb n (2 ^ 64)) (number n) public
+
+-- What is known of a part of such a value, in memory.
+abbrev pub part_of : Value → (from size : ℕ) → Value
+part_of (number n) from size = numbered (bytes_of n from size)
+part_of _ _ _ = public
 
 abbrev pub all_public : List Value → Bool
 all_public [] = true
@@ -183,7 +194,7 @@ uncarried_after sets _ all_same _ _ = all_same
 uncarried_after mixes by_one all_same flags _ = all_same && (by_one || flags)
 
 -- The results and flags of an operation on known numbers, by running Rattle's model of it. Only for those that
--- counting and testing a counter need.
+-- counting, testing a counter and finding a place in an array need.
 abbrev pub is_simple : Op → Bool
 is_simple (Op.Const _ _) = true
 is_simple (Op.Mov _ _ _) = true
@@ -194,6 +205,10 @@ is_simple (Op.Alu _ _ _ _) = true
 is_simple (Op.AluImm _ _ _) = true
 is_simple (Op.Test _ _ _) = true
 is_simple (Op.TestImm _ _) = true
+is_simple (Op.Shift _ _ _ _) = true
+is_simple (Op.Unary _ _ _) = true
+is_simple (Op.Lea _ _ _) = true
+is_simple (Op.AluTo _ _ _ _) = true
 is_simple _ = false
 
 abbrev pub numbers : List Value → Option (List ℕ)
@@ -209,10 +224,17 @@ abbrev pub result_of : Option (List ℕ × Flags) → Value → Value
 result_of (some ((u ∷ []), _)) _ = numbered u
 result_of _ v = v
 
-abbrev pub exact_after : Leaves → Option (List ℕ × Flags) → Option Flags → Option Flags
-exact_after keeps _ exact = exact
-exact_after sets (some ran) _ = some ran.1
-exact_after _ _ _ = none
+-- The flags after it, for one that leaves some of them as they were, if it is known how they were.
+abbrev pub mixed_flags : Op → List Value → Option Flags → Option Flags
+mixed_flags op values (some before) =
+    cond (is_simple op) (numbers values >>= λ ns. (meaning op).run ns before >>= λ ran. some ran.1) none
+mixed_flags _ _ none = none
+
+abbrev pub exact_after : Leaves → Option (List ℕ × Flags) → (mixed exact : Option Flags) → Option Flags
+exact_after keeps _ _ exact = exact
+exact_after sets (some ran) _ _ = some ran.1
+exact_after sets none _ _ = none
+exact_after mixes _ mixed _ = mixed
 
 -- What is known of a result that is always zero.
 abbrev pub zero_for : Op → Value
@@ -262,7 +284,26 @@ mod _ (layout : Layout) where
   moved (beyond r k) (pos n) = beyond r (k + n)
   moved (beyond _ _) (negsuc _) = public
   moved home _ = public
-  moved (number _) _ = public
+  moved (number n) z = numbered (displace n z)
+
+  abbrev pub as_number : Value → Option ℕ
+  as_number (number n) = some n
+  as_number _ = none
+
+  -- An address with this much added, and then moved.
+  abbrev pub further : Value → (more : ℕ) → ℤ → Value
+  further (frame k) more z = cond (leb (k + more) layout.span) (moved (frame (k + more)) z) public
+  further (number n) more z = numbered (displace (n + more) z)
+  further base _ _ = public_if (is_public base)
+
+  -- An address with so many times an index added. If both are known, then so is the place.
+  abbrev pub indexed : (known : Option ℕ) → (base index : Value) → (factor : ℕ) → ℤ → Value
+  indexed (some n) base _ f z = further base (n * f) z
+  indexed none base index _ _ = public_if (is_public base && is_public index)
+
+  abbrev pub scaled : (known : Option ℕ) → (index : Value) → (factor : ℕ) → ℤ → Value
+  scaled (some n) _ f z = numbered (displace (n * f) z)
+  scaled none index _ _ = public_if (is_public index)
 
   abbrev pub taken_off : Value → ℤ → Value
   taken_off (frame k) (pos n) = cond (leb n k) (frame (k - n)) public
@@ -287,9 +328,9 @@ mod _ (layout : Layout) where
     -- What is known of an operand's address.
     abbrev pub locate : Mem → Value
     locate (Mem.Base base disp) = moved (value_of base.n) disp
-    locate (Mem.Indexed base index _ _) =
-        public_if (is_public (value_of base.n) && is_public (value_of index.n))
-    locate (Mem.Scaled index _ _) = public_if (is_public (value_of index.n))
+    locate (Mem.Indexed base index s z) =
+        indexed (as_number (value_of index.n)) (value_of base.n) (value_of index.n) (factor s) z
+    locate (Mem.Scaled index s z) = scaled (as_number (value_of index.n)) (value_of index.n) (factor s) z
 
   -- ## Loads
 
@@ -297,7 +338,7 @@ mod _ (layout : Layout) where
   in_slots [] _ _ = secret
   in_slots (s ∷ rest) at size =
       cond (eqb s.at at && eqb s.size size) s.value
-        (cond (is_public s.value && (leb s.at at && leb (at + size) (s.at + s.size))) public (in_slots rest at size))
+        (cond (is_public s.value && (leb s.at at && leb (at + size) (s.at + s.size))) (part_of s.value (at - s.at) size) (in_slots rest at size))
 
   abbrev pub freed : (is_released : Bool) → Value → Value
   freed true secret = public
@@ -352,9 +393,13 @@ mod _ (layout : Layout) where
       cond (leb (s.at + s.size) at || leb (at + size) s.at) (s ∷ clear_of at size rest)
         (clear_of at size rest)
 
-  -- Eight bytes can hold an address. Of a part of one, only that it is the same is known.
+  -- Eight bytes can hold an address. Of a part of one, only that it is the same is known. A number may need fewer.
+  abbrev pub is_short : (size : ℕ) → Value → Bool
+  is_short size (number n) = ltb n (256 ^ size)
+  is_short _ _ = false
+
   abbrev pub held : (size : ℕ) → Value → Value
-  held size v = cond (eqb size 8) v public
+  held size v = cond (eqb size 8 || is_short size v) v public
 
   abbrev pub put_slot : (at size : ℕ) → Value → List Slot → List Slot
   put_slot at size secret slots = clear_of at size slots
@@ -451,7 +496,7 @@ mod _ (layout : Layout) where
         (written k (record k {
           flags = flags_after (leaves op) all_same k.flags;
           uncarried = uncarried_after (leaves op) (counts op) all_same k.flags k.uncarried;
-          exact = exact_after (leaves op) ran k.exact;
+          exact = exact_after (leaves op) ran (mixed_flags op values k.exact) k.exact;
         }) marks row.writes result)
         none
 

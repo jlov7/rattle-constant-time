@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use
-    carried, Known, Layout, Leaves, Marks, Value, after_op, after_sync, all_public, clears, code, counts, exact_after, flags_after, frame, home, is_public, keeps,
+    carried, Known, Layout, Leaves, Marks, Value, after_op, after_sync, all_public, clears, code, counts, exact_after, flags_after, mixed_flags, frame, home, is_public, keeps,
     leaves, locate, may_hint, may_read, mixes, moved, precise, public, beyond, kept, saved, secret, sets, source, stored, taken_off,
     uncarried_after, is_simple, number, numbers, result_of, rounded, sets_flags, worked_out, written, zero_for
 from Timing.Outcomes use Both, Matches, SameUncarried, clearing, counting, free, gives-zero, keeping
@@ -486,13 +486,13 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
               let (p, q) = both-ran [ u ] f is in rw (p.0, q.0) (numbered_agrees base low outer layout u, tt)
 
       pub exact-agree : (f : Flags)
-          → exact_after (leaves op) (worked_out op (known_of op)) k.exact ≡ some f
+          → exact_after (leaves op) (worked_out op (known_of op)) (mixed_flags op (known_of op) k.exact) k.exact ≡ some f
           → (fl ≡ f) × (gl ≡ f)
       exact-agree f = by_kind (leaves op) refl (worked_out op (known_of op)) refl
         where
           by_kind : (kind : Leaves) → leaves op ≡ kind
               → (ran : Option (List ℕ × Flags)) → worked_out op (known_of op) ≡ ran
-              → exact_after kind ran k.exact ≡ some f
+              → exact_after kind ran (mixed_flags op (known_of op) k.exact) k.exact ≡ some f
               → (fl ≡ f) × (gl ≡ f)
           by_kind keeps is _ _ known =
               let (p, q) = alike.exact f known in
@@ -503,7 +503,23 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
               let e : g ≡ f = some-injective _ _ known in
               (p.1 is ∙ e, q.1 is ∙ e)
           by_kind sets _ none _ never = grind_qf
-          by_kind mixes _ _ _ never = grind_qf
+          by_kind mixes _ _ _ known = by_before k.exact refl known
+            where
+              found : (test : Bool) (it : Option Flags) → cond test it none ≡ some f → it ≡ some f
+              found true _ is = is
+              found false _ never = grind_qf
+              by_before : (before : Option Flags) → k.exact ≡ before → mixed_flags op (known_of op) before ≡ some f → (fl ≡ f) × (gl ≡ f)
+              by_before none _ never = grind_qf
+              by_before (some e) is_e known =
+                  let (p, q) = alike.exact e is_e in
+                  by_bind (numbers (known_of op)) _ (found (is_simple op) _ known) λ ns at_ns known.
+                    let (at_xs, at_ys) = numbers-are (known_of op) xs ys ns agree at_ns in
+                    by_bind ((meaning op).run ns e) _ known λ ran at_ran is_f.
+                      let is_f : ran.1 ≡ f = some-injective _ _ is_f in
+                      let here : some (us, fl) ≡ some ran = sym runs_c ∙ ap₂ (meaning op).run at_xs p ∙ at_ran in
+                      let there : some (ws, gl) ≡ some ran = sym runs_d ∙ ap₂ (meaning op).run at_ys q ∙ at_ran in
+                      (ap (λ (o : List ℕ × Flags). o.1) (some-injective _ _ here) ∙ is_f,
+                        ap (λ (o : List ℕ × Flags). o.1) (some-injective _ _ there) ∙ is_f)
 
       pub results-agree :
           Results

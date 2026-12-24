@@ -1,21 +1,21 @@
 -- What is known at one place gives what a node says is known there.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Checker use
-    all_bits, all_values, covers, gives_flags, gives_value, has_slot, has_slots, is_covered, on_from, reaches, same_flag
+    all_bits, all_values, covers, gives_flags, gives_value, has_slot, has_slots, is_covered, is_part, on_from, reaches, same_flag
 from Timing.Known use
-    Known, Layout, Slot, Value, code, frame, home, is_public, beyond, kept, number, public, saved, secret
-from Timing.Relation use Agrees, Alike, Entered, SlotAgrees, SlotsAgree, both, by_test, same_of
+    Known, Layout, Slot, Value, code, frame, home, is_public, beyond, kept, number, numbered, part_of, public, saved, secret
+from Timing.Relation use Agrees, Alike, Entered, SlotAgrees, SlotsAgree, both, by_test, bytes_of-digit, part-agrees, same_of
 from Rattle.x64.specs.Flags use Flags
 from Rattle.x64.specs.State use Core
-from RattleLemmas.Memory use Permission
+from RattleLemmas.Memory use Permission, load_bytes
 from RattleLemmas.Proofs.Memory use load_bytes_alike
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## Knowing less
 
@@ -170,6 +170,70 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
   public-before (saved _) home never _ = grind_qf
   public-before (saved _) (number _) never _ = grind_qf
 
+  -- Only a number says that something is that number.
+  number-given : (have need : Value) (j : ℕ) → gives_value have need ≡ true → need ≡ number j → have ≡ number j
+  number-given have need j gives is = by_value have (subst (λ w. gives_value have w ≡ true) is gives)
+    where
+      by_value : (v : Value) → gives_value v (number j) ≡ true → v ≡ number j
+      by_value (number i) same = ap number grind_qf
+      by_value public never = grind_qf
+      by_value secret never = grind_qf
+      by_value (frame _) never = grind_qf
+      by_value (code _) never = grind_qf
+      by_value home never = grind_qf
+      by_value (saved _) never = grind_qf
+      by_value (kept _) never = grind_qf
+      by_value (beyond _ _) never = grind_qf
+
+  numbered-is : (x j : ℕ) → numbered x ≡ number j → x ≡ j
+  numbered-is x j =
+      by_test (λ v. v ≡ number j → x ≡ j) (ltb x (2 ^ 64)) (number x) public (λ _ same. grind_qf) λ _ never. grind_qf
+
+  part-found : (m n : ℕ → ℕ) (s need : Slot)
+      → is_part s need ≡ true
+      → SlotAgrees base low outer layout m n s
+      → SlotAgrees base low outer layout m n need
+  part-found m n s need is first =
+      let (known, is) = both (is_public s.value) _ is in
+      let (starts, is) = both (leb s.at need.at) _ is in
+      let (ends, gives) = both (leb (need.at + need.size) (s.at + s.size)) _ is in
+      let starts : s.at ≤ need.at = grind_qf in
+      let ends : need.at + need.size ≤ s.at + s.size = grind_qf in
+      let from : ℕ = need.at - s.at in
+      let place : low + s.at + from ≡ low + need.at = omega in
+      let inside = first.inside in
+      record {
+        bytes = λ _ offset below.
+          let e : low + s.at + (from + offset) ≡ low + need.at + offset = omega in
+          subst (λ a. m a ≡ n a) e (first.bytes known (from + offset) omega);
+        inside = omega;
+        value =
+          less-agrees (part_of s.value from need.size) need.value _ _ gives
+            (subst (λ a. Agrees base low outer layout (part_of s.value from need.size) (load_bytes m need.size a) (load_bytes n need.size a)) place
+              (part-agrees base low outer layout m n s from need.size first known omega));
+        digits = λ j is_j. by_whole starts ends j s.value refl (number-given (part_of s.value from need.size) need.value j gives is_j);
+      }
+    where
+      by_whole : s.at ≤ need.at → need.at + need.size ≤ s.at + s.size → (j : ℕ) (v : Value) → s.value ≡ v
+          → part_of v (need.at - s.at) need.size ≡ number j
+          → (offset : ℕ) → offset < need.size
+          → (m (low + need.at + offset) ≡ j / 256 ^ offset % 256) × (n (low + need.at + offset) ≡ j / 256 ^ offset % 256)
+      by_whole starts ends j (number x) is is_j offset below =
+          let from : ℕ = need.at - s.at in
+          let e : low + s.at + (from + offset) ≡ low + need.at + offset = omega in
+          let digit : x / 256 ^ (from + offset) % 256 ≡ j / 256 ^ offset % 256 =
+            sym (bytes_of-digit x from need.size offset below) ∙ ap (λ i. i / 256 ^ offset % 256) (numbered-is _ j is_j) in
+          let (p, q) = first.digits x is (from + offset) omega in
+          (ap m (sym e) ∙ p ∙ digit, ap n (sym e) ∙ q ∙ digit)
+      by_whole _ _ _ public _ never _ _ = grind_qf
+      by_whole _ _ _ secret _ never _ _ = grind_qf
+      by_whole _ _ _ (frame _) _ never _ _ = grind_qf
+      by_whole _ _ _ (code _) _ never _ _ = grind_qf
+      by_whole _ _ _ home _ never _ _ = grind_qf
+      by_whole _ _ _ (saved _) _ never _ _ = grind_qf
+      by_whole _ _ _ (kept _) _ never _ _ = grind_qf
+      by_whole _ _ _ (beyond _ _) _ never _ _ = grind_qf
+
   pub slot-found : (m n : ℕ → ℕ) (have : List Slot) (need : Slot)
       → has_slot have need ≡ true
       → SlotsAgree base low outer layout m n have
@@ -177,12 +241,17 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
   slot-found _ _ [] _ never _ = grind_qf
   slot-found m n (s ∷ rest) need is (first, others) =
       by_first (eqb s.at need.at && (eqb s.size need.size && gives_value s.value need.value)) refl is
-        λ later. slot-found m n rest need later others
+        λ later. by_part (is_part s need) refl later λ further. slot-found m n rest need further others
     where
+      by_part : (part : Bool) → is_part s need ≡ part → (part || has_slot rest need) ≡ true
+          → (has_slot rest need ≡ true → SlotAgrees base low outer layout m n need)
+          → SlotAgrees base low outer layout m n need
+      by_part true is _ _ = part-found m n s need is first
+      by_part false _ later further = further later
       by_first : (here : Bool)
           → (eqb s.at need.at && (eqb s.size need.size && gives_value s.value need.value)) ≡ here
-          → (here || has_slot rest need) ≡ true
-          → (has_slot rest need ≡ true → SlotAgrees base low outer layout m n need)
+          → (here || (is_part s need || has_slot rest need)) ≡ true
+          → ((is_part s need || has_slot rest need) ≡ true → SlotAgrees base low outer layout m n need)
           → SlotAgrees base low outer layout m n need
       by_first false _ later further = further later
       by_first true here _ _ =
@@ -194,6 +263,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
             bytes = λ known. rw (← at, ← size) (first.bytes (public-before s.value need.value gives known));
             inside = rw (← at, ← size) first.inside;
             value = rw (← at, ← size) (less-agrees s.value need.value _ _ gives first.value);
+            digits = λ j is. rw (← at, ← size) (first.digits j (number-given s.value need.value j gives is));
           }
 
   -- The bytes from `from` up to `to` are the same.
@@ -289,6 +359,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
         value =
           less-agrees public need.value _ _ plain
             (load_bytes_alike m n need.size (low + need.at) (low + need.at) same);
+        digits = λ j is. let never : public ≡ number j = number-given public need.value j plain is in grind_qf;
       }
 
   one-found : (m n : ℕ → ℕ) (have : List Slot) (need : Slot) (whole : Bool)

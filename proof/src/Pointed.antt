@@ -197,7 +197,7 @@ same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
 same-key _ _ is = grind_qf
 
 mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) where
-  node-pointed : (nth : ℕ) (part : Part) (nodes : Tree Node) (name : ℕ) (node : Node)
+  pub node-pointed : (nth : ℕ) (part : Part) (nodes : Tree Node) (name : ℕ) (node : Node)
       → nodes_pointed steady it reach nth part lines nodes ≡ true
       → look_up nodes name ≡ some node
       → is_pointed steady it reach nth part node (look_up lines node.at) ≡ true
@@ -219,7 +219,7 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) w
       by_key false true _ left _ found = left found
       by_key false false _ _ right found = right found
 
-  other-pointed : (others : Tree Part) (key : ℕ) (part : Part)
+  pub other-pointed : (others : Tree Part) (key : ℕ) (part : Part)
       → others_pointed steady it reach lines others ≡ true
       → look_up others key ≡ some part
       → nodes_pointed steady it reach (suc key) part lines part.nodes ≡ true
@@ -515,14 +515,31 @@ missed low (s ∷ rest) from to a is above below (inl (left, right)) =
 missed low (s ∷ rest) from to a is above below (inr there) =
     missed low rest from to a (both (leb (s.at + s.size) from || leb to s.at) _ is).1 above below there
 
-mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) (pointed : all_pointed steady it reach lines ≡ true)
-    (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) where
+-- What a caller counts on is what is known in its memory where the call comes back.
+abbrev pub CountsOnSlots : Certificate → List Waiting → Type 0
+CountsOnSlots _ [] = Unit {0}
+CountsOnSlots it (w ∷ rest) =
+    ((caller : Part) (onto : Node) → part_at it w.part ≡ some caller → look_up caller.nodes w.onto ≡ some onto → w.slots ≡ onto.known.slots)
+    × CountsOnSlots it rest
+
+-- What is needed of every line that calls.
+abbrev pub CallsFine : (Op → Bool) → Certificate → Reach → Code → Type 0
+CallsFine steady it reach lines =
+    (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line)
+    → part_at it nth ≡ some part
+    → look_up part.nodes name ≡ some node
+    → look_up lines node.at ≡ some line
+    → calls_fine steady it reach nth part node line node.calls ≡ true
+
+mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) (fine : CallsFine steady it reach lines)
+    (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (entry : ℕ → ℕ) where
   -- The first function isn't called by another. What a function writes through its parameters misses its own part of the stack
   -- and all that the calls count on that wait for it.
-  abbrev Promised : (nth : ℕ) → (first : ℕ → ℕ) → (low : ℕ) → List Waiting → Type 0
+  abbrev pub Promised : (nth : ℕ) → (first : ℕ → ℕ) → (low : ℕ) → List Waiting → Type 0
   Promised nth first low waiting =
       (nth ≡ 0 → waiting ≡ [])
-      × ((part : Part) → part_at it nth ≡ some part → Clear base Shared low part.layout waiting first (reached_by reach nth))
+      × (((part : Part) → part_at it nth ≡ some part → Clear base Shared low part.layout waiting first (reached_by reach nth))
+        × (CountsOnSlots it waiting × (nth ≡ 0 → (r : ℕ) → first r ≡ entry r)))
 
   mod _ (part g : Part) (low depth_there : ℕ) (waiting : List Waiting) (outer : Entered) (slots : List Slot) (w : Waiting) (k : Known) (c d : Core)
       (extents : List Extent) (first : ℕ → ℕ)
@@ -623,7 +640,7 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) (
                 offset left right),
           handed-clear rest others)
 
-  handing : (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line) (there : Ahead) (callee : ℕ) (g : Part) (top onto' : ℕ)
+  pub handing : (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line) (there : Ahead) (callee : ℕ) (g : Part) (top onto' : ℕ)
       (onto : Node) (left : Left) (low : ℕ) (waiting : List Waiting) (outer outer' : Entered) (c d : Core)
       → part_at it nth ≡ some part
       → look_up part.nodes name ≡ some node
@@ -644,15 +661,8 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) (
         (record { part = nth; low = low; onto = onto'; slots = onto.known.slots } ∷ waiting)
   handing nth part name node line there callee g top onto' onto left low waiting outer outer' c d is_part is_there is_line called is_g follows
         ahead is_onto at_top _ alike passed waits promised =
-      let is : is_pointed steady it reach nth part node (some line) ≡ true =
-        subst (λ o. is_pointed steady it reach nth part node o ≡ true) is_line
-          (line-pointed steady it reach lines pointed nth part name node is_part is_there) in
-      let (_, is) = both (only_stores node.marks) _ is in
-      let (_, is) =
-        both (not (is_some node.marks.stray) || stores_through (reached_by reach nth) part.layout node.known line.inst) _ is in
-      let (_, is) = both (eqb nth 0 || stores_known (reached_by reach nth) part.layout node.known line.inst) _ is in
       let is : calls_fine steady it reach nth part node line (some callee) ≡ true =
-        subst (λ o. calls_fine steady it reach nth part node line o ≡ true) called is in
+        subst (λ o. calls_fine steady it reach nth part node line o ≡ true) called (fine nth part name node line is_part is_there is_line) in
       let is : hands_to steady it reach (reached_by reach nth) part callee (some [ there ]) node.ahead (part_at it callee) ≡ true =
         subst (λ o. hands_to steady it reach (reached_by reach nth) part callee o node.ahead (part_at it callee) ≡ true) follows is in
       let is : hands_to steady it reach (reached_by reach nth) part callee (some [ there ]) [ onto' ] (part_at it callee) ≡ true =
@@ -675,35 +685,38 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) (
         subst (λ (p : Part). (a : ℕ) → Counts waiting a → low + p.layout.span ≤ a) same
           (λ a. counts-above lines it base Shared permissions Promised waiting _ waits.theirs waits.caller low c.mem d.mem a waits.others) in
       (λ zero. absurd (not_first callee other zero),
-        λ part' is_part'.
+        (λ part' is_part'.
           subst
             (λ (p : Part). Clear base Shared (low + (top - g.layout.depth)) p.layout
               (record { part = nth; low = low; onto = onto'; slots = onto.known.slots } ∷ waiting) outer'.one (reached_by reach callee))
             (some-injective _ _ (sym is_g ∙ is_part'))
             (handed-clear part g low (top - g.layout.depth) waiting outer onto.known.slots
               (record { part = nth; low = low; onto = onto'; slots = onto.known.slots }) there.known c d (reached_by reach nth) outer'.one room
-              inside own above (λ from to a. missed low onto.known.slots from to a) (promised.1 part is_part) alike passed
-              (reached_by reach callee) handed))
+              inside own above (λ from to a. missed low onto.known.slots from to a) (promised.1.0 part is_part) alike passed
+              (reached_by reach callee) handed),
+          ((λ caller onto'' at_caller at_onto.
+            let same : part ≡ caller = some-injective _ _ (sym is_part ∙ at_caller) in
+            ap (λ (n : Node). n.known.slots)
+              (some-injective _ _ (sym is_onto ∙ subst (λ (p : Part). look_up p.nodes onto' ≡ some onto'') (sym same) at_onto)),
+            promised.1.1.0),
+            λ zero. absurd (not_first callee other zero))))
     where
       not_first : (n : ℕ) → not (eqb n 0) ≡ true → n ≡ 0 → ⊥
       not_first zero never _ = grind_qf
       not_first (suc _) _ never = grind_qf
 
-  pub pointing : Care steady lines it base Shared permissions
+  unfoldable pub pointing : Care steady lines it base Shared permissions
   pointing = record { Promise = Promised; hands = handing }
 
   -- Of each line, what the certificate claims is so.
   mod _ (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) where
-    settled : (at : Position) (s t : State) (meet : Meets steady lines it certified base Shared permissions pointing at s t) (line : Line)
-        → look_up lines meet.node.at ≡ some line
+    pub settled-by : (at : Position) (s t : State) (meet : Meets steady lines it certified base Shared permissions pointing at s t) (line : Line)
+        → is_pointed steady it reach at.part meet.part meet.node (some line) ≡ true
         → (meet.node.marks.never ≢ true)
           × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
           × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
     unfolding pointing
-    settled at s t meet line is_line =
-        let is : is_pointed steady it reach at.part meet.part meet.node (some line) ≡ true =
-          subst (λ o. is_pointed steady it reach at.part meet.part meet.node o ≡ true) is_line
-            (line-pointed steady it reach lines pointed at.part meet.part at.name meet.node meet.is_part meet.is_there) in
+    settled-by at s t meet line is =
         let (marks, is) = both (only_stores meet.node.marks) _ is in
         let (through, is) =
           both (not (is_some meet.node.marks.stray) || stores_through (reached_by reach at.part) meet.part.layout meet.node.known line.inst) _ is in
@@ -714,7 +727,7 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) (
           by_number (eqb at.part 0) refl spares)
       where
         clear : Clear base Shared at.low meet.part.layout at.waiting meet.outer.one (reached_by reach at.part)
-        clear = meet.promised.1 meet.part meet.is_part
+        clear = meet.promised.1.0 meet.part meet.is_part
         by_stray : (stray : Option Stretch)
             → (not (is_some stray) || stores_through (reached_by reach at.part) meet.part.layout meet.node.known line.inst) ≡ true
             → AsMarked base at.low Shared meet.part.layout (only stray) s.core t.core line.inst
@@ -734,14 +747,10 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) (lines : Code) (
             shows-fine base Shared at.low meet.part.layout meet.fits.room at.waiting meet.outer (reached_by reach at.part) permissions
               meet.node.known s.core t.core clear meet.alike steady line.inst is
 
-    pub all-vouched : (n : ℕ) (at : Position) (s t : State)
-        → Meets steady lines it certified base Shared permissions pointing at s t
-        → Vouched steady base Shared lines it n at s t
-    all-vouched = discharged steady lines it certified base Shared permissions pointing settled
 
 -- ## Two calls
 
-off-clear : (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (first : ℕ → ℕ) (extents : List Extent)
+pub off-clear : (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (first : ℕ → ℕ) (extents : List Extent)
     → low + layout.span < 2 ^ 64
     → OffStack base low Shared layout first extents
     → Clear base Shared low layout [] first extents
@@ -769,13 +778,29 @@ pub vouched-for : (steady : Op → Bool) (lines : Code) (it : Certificate) (reac
     → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
 unfolding pointing
 vouched-for steady lines it reach checked pointed base low Shared s t placed same off steps =
-    all-vouched steady it reach lines pointed base Shared s.core.perm (certified_by steady lines it checked) steps _ s t
-      (meets-first steady lines it checked base low Shared s t (pointing steady it reach lines pointed base Shared s.core.perm)
+    discharged steady lines it (certified_by steady lines it checked) base Shared s.core.perm care
+      (λ at u v meet line is_line.
+        settled-by steady it reach lines fine base Shared s.core.perm s.core.gpr (certified_by steady lines it checked) at u v meet line
+          (subst (λ o. is_pointed steady it reach at.part meet.part meet.node o ≡ true) is_line
+            (line-pointed steady it reach lines pointed at.part meet.part at.name meet.node meet.is_part meet.is_there)))
+      steps _ s t
+      (meets-first steady lines it checked base low Shared s t care
         (λ _. refl,
-          λ part is_part.
+          (λ part is_part.
             subst (λ (p : Part). Clear base Shared low p.layout [] s.core.gpr (reached_by reach 0)) (some-injective _ _ is_part)
-              (off-clear base low Shared it.main.layout s.core.gpr (reached_by reach 0) placed.room off))
+              (off-clear base low Shared it.main.layout s.core.gpr (reached_by reach 0) placed.room off), (tt, λ _ _. refl)))
         placed same)
+  where
+    fine : CallsFine steady it reach lines
+    fine nth part name node line is_part is_there is_line =
+        let is : is_pointed steady it reach nth part node (some line) ≡ true =
+          subst (λ o. is_pointed steady it reach nth part node o ≡ true) is_line
+            (line-pointed steady it reach lines pointed nth part name node is_part is_there) in
+        let (_, is) = both (only_stores node.marks) _ is in
+        let (_, is) = both (not (is_some node.marks.stray) || stores_through (reached_by reach nth) part.layout node.known line.inst) _ is in
+        (both (eqb nth 0 || stores_known (reached_by reach nth) part.layout node.known line.inst) _ is).1
+    care : Care steady lines it base Shared s.core.perm
+    care = pointing steady it reach lines fine base Shared s.core.perm s.core.gpr
 
 -- And then they look the same to a watcher.
 pub same-with-pointers : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (reach : Reach)

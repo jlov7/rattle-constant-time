@@ -1,0 +1,214 @@
+-- What is known in a function's own part of the stack while it waits for one that it called.
+--
+-- A caller counts on some of its memory being as it was, and the called function has to leave that alone. So if what is known where
+-- the call comes back is only about that memory, it is so all the while, whatever the registers hold.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bounds use Bound, Bounded, Facts, Holds, Test, Tested, against, anything, bound, compared, exactly, parameter, past, short, under, untested
+from Timing.Counted use Count, Counted, IsLow, IsPart, IsTested, Over, beneath, over, part_of, the_limit, unclear
+from Timing.Exact use Byte, Bytes-are, Exact, Flags-are, Is, So
+from Timing.Inside use Home, rule_of
+from Timing.Known use Layout, Slot
+from Timing.Ranged use Standing, gone, rest_is
+from Timing.Relation use both
+from Timing.Remaining use Next, Rest, SaidNought, numbers, numbers-small
+from Timing.Spilled use Spill, Spilled
+from Timing.Statement use InSlots
+from Rattle.x64.specs.State use Core
+from RattleLanguage.Options use is_some
+from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from native.Bool use leb
+from native.List use get_or
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The check
+
+-- Whether so many bytes are in one of the slots.
+abbrev pub covers : List Slot → (at size : ℕ) → Bool
+covers [] _ _ = false
+covers (s ∷ rest) at size = (leb s.at at && leb (at + size) (s.at + s.size)) || covers rest at size
+
+abbrev pub unsaid : List Bound → Bool
+unsaid [] = true
+unsaid (anything ∷ rest) = unsaid rest
+unsaid (_ ∷ _) = false
+
+abbrev pub is_untested : Test → Bool
+is_untested untested = true
+is_untested _ = false
+
+abbrev pub facts_rest : Facts → Bool
+facts_rest f = unsaid f.regs && is_untested f.test
+
+abbrev pub spills_rest : List Slot → List Spill → Bool
+spills_rest _ [] = true
+spills_rest slots (s ∷ rest) = covers slots s.place 8 && spills_rest slots rest
+
+abbrev pub all_unclear : List Over → Bool
+all_unclear [] = true
+all_unclear (unclear ∷ rest) = all_unclear rest
+all_unclear (_ ∷ _) = false
+
+abbrev pub count_rests : List Slot → Home → Count → Bool
+count_rests slots h n =
+    (n.lost || (covers slots (h.at + h.place) 4 && covers slots (h.at + h.limit) 4))
+    && (all_unclear n.parts && (not (is_some n.tested) && not (is_some n.low)))
+
+abbrev pub left_rests : List Slot → Standing → Bool
+left_rests _ gone = false
+left_rests slots (rest_is st) = facts_rest st.facts && (spills_rest slots st.spills && not (is_some st.nought))
+
+abbrev pub nothing_known : List (Option ℕ) → Bool
+nothing_known [] = true
+nothing_known (none ∷ rest) = nothing_known rest
+nothing_known (some _ ∷ _) = false
+
+abbrev pub bytes_rest : List Slot → List Byte → Bool
+bytes_rest _ [] = true
+bytes_rest slots (b ∷ rest) = covers slots b.place 1 && bytes_rest slots rest
+
+abbrev pub exact_rests : List Slot → Exact → Bool
+exact_rests slots e = nothing_known e.regs && (bytes_rest slots e.bytes && not (is_some e.flags))
+
+-- ## What it says
+
+never : false ≡ true → ⊥
+never is = grind_qf
+
+is-leb : (a b : ℕ) → leb a b ≡ true → a ≤ b
+is-leb _ _ is = grind_qf
+
+either : {A : Type 0} (one other : Bool) → (one || other) ≡ true → (one ≡ true → A) → (other ≡ true → A) → A
+either true _ _ on _ = on refl
+either false _ is _ on = on is
+
+is-none : {A : Type 0} (o : Option A) → not (is_some o) ≡ true → o ≡ none
+is-none none _ = refl
+is-none (some _) is = absurd (never is)
+
+unsaid-is : (l : List Bound) → unsaid l ≡ true → (r : ℕ) → get_or l r anything ≡ anything
+unsaid-is [] _ _ = refl
+unsaid-is (anything ∷ _) _ zero = refl
+unsaid-is (anything ∷ rest) is (suc r) = unsaid-is rest is r
+unsaid-is (parameter _ ∷ _) is _ = absurd (never is)
+unsaid-is (past _ _ ∷ _) is _ = absurd (never is)
+unsaid-is (short _ _ ∷ _) is _ = absurd (never is)
+unsaid-is (under _ _ ∷ _) is _ = absurd (never is)
+unsaid-is (exactly _ ∷ _) is _ = absurd (never is)
+
+unclear-is : (l : List Over) → all_unclear l ≡ true → (r : ℕ) → get_or l r unclear ≡ unclear
+unclear-is [] _ _ = refl
+unclear-is (unclear ∷ _) _ zero = refl
+unclear-is (unclear ∷ rest) is (suc r) = unclear-is rest is r
+unclear-is (over _ _ ∷ _) is _ = absurd (never is)
+unclear-is (beneath _ _ ∷ _) is _ = absurd (never is)
+unclear-is (the_limit ∷ _) is _ = absurd (never is)
+
+none-is : (l : List (Option ℕ)) → nothing_known l ≡ true → (r : ℕ) → get_or l r none ≡ none
+none-is [] _ _ = refl
+none-is (none ∷ _) _ zero = refl
+none-is (none ∷ rest) is (suc r) = none-is rest is r
+none-is (some _ ∷ _) is _ = absurd (never is)
+
+covered : (low : ℕ) (slots : List Slot) (at size : ℕ) → covers slots at size ≡ true → (offset : ℕ) → offset < size → InSlots low slots (low + at + offset)
+covered _ [] _ _ is _ _ = absurd (never is)
+covered low (s ∷ rest) at size is offset inside =
+    either (leb s.at at && leb (at + size) (s.at + s.size)) _ is
+      (λ is.
+        let (from, to) = both (leb s.at at) _ is in
+        let from = is-leb _ _ from in
+        let to = is-leb _ _ to in
+        inl (omega, omega))
+      λ is. inr (covered low rest at size is offset inside)
+
+mod _ (low : ℕ) (slots : List Slot) (c c' : Core) (same : (a : ℕ) → InSlots low slots a → c'.mem a ≡ c.mem a) where
+  loads-same : (size at : ℕ) → covers slots at size ≡ true → load_bytes c'.mem size (low + at) ≡ load_bytes c.mem size (low + at)
+  loads-same size at is = load_bytes_alike c'.mem c.mem size (low + at) (low + at) λ offset inside. same _ (covered low slots at size is offset inside)
+
+  pub facts-still : (first : ℕ → ℕ) (f : Facts) → facts_rest f ≡ true → Holds first f c → Holds first f c'
+  facts-still first f is so =
+      let (regs, test) = both (unsaid f.regs) _ is in
+      record {
+        regs = λ r. subst (λ b. Bounded first b (c'.gpr r)) (sym (unsaid-is f.regs regs r)) tt;
+        least = so.least;
+        test = by_test f.test test;
+      }
+    where
+      by_test : (t : Test) → is_untested t ≡ true → Tested first t c'
+      by_test untested _ = tt
+      by_test (compared _ _) is = absurd (never is)
+      by_test (against _ _) is = absurd (never is)
+
+  pub spills-still : (first : ℕ → ℕ) (small : (e : ℕ) → first e < 2 ^ 64) (layout : Layout) (l : List Spill)
+      → spills_rest slots l ≡ true → Spilled first small layout low c.mem l → Spilled first small layout low c'.mem l
+  spills-still _ _ _ [] _ _ = tt
+  spills-still first small layout (s ∷ rest) is ((fits, this), more) =
+      let (here, is) = both (covers slots s.place 8) _ is in
+      ((fits, subst (λ n. Bounded first s.what n) (sym (loads-same 8 s.place here)) this), spills-still first small layout rest is more)
+
+  pub count-still : (h : Home) (first : ℕ → ℕ) (n : Count) (v : ℕ) → first 16 ≡ low + h.at
+      → count_rests slots h n ≡ true
+      → Counted (rule_of h) first h.top v n.ahead (part_of n) n.at_zero n.tested n.lost n.round n.low c
+      → Counted (rule_of h) first h.top v n.ahead (part_of n) n.at_zero n.tested n.lost n.round n.low c'
+  count-still h first n v at_own is so =
+      let (memory, is) = both (n.lost || (covers slots (h.at + h.place) 4 && covers slots (h.at + h.limit) 4)) _ is in
+      let (parts, is) = both (all_unclear n.parts) _ is in
+      let (tested, lows) = both (not (is_some n.tested)) _ is in
+      record {
+        below = so.below;
+        whole = so.whole;
+        enough = so.enough;
+        there = λ held. either n.lost _ memory (λ lost. absurd (never (sym held ∙ lost))) λ is.
+          let (one, two) = both (covers slots (h.at + h.place) 4) _ is in
+          let (number, (small, limit)) = so.there held in
+          (at-place h.place one ∙ number, (small, at-place h.limit two ∙ limit));
+        parts_are = λ r. subst (λ o. IsPart (rule_of h) first h.top v o (c'.gpr r)) (sym (unclear-is n.parts parts r)) tt;
+        zero_is = so.zero_is;
+        test_is = subst (λ o. IsTested (rule_of h) first h.top v o c'.flags) (sym (is-none n.tested tested)) tt;
+        round_is = so.round_is;
+        low_is = subst (λ o. IsLow (rule_of h) first h.top v o c'.flags) (sym (is-none n.low lows)) tt;
+      }
+    where
+      at-place : (place : ℕ) → covers slots (h.at + place) 4 ≡ true → load_bytes c'.mem 4 (first 16 + place) ≡ load_bytes c.mem 4 (first 16 + place)
+      at-place place is =
+          let e : low + (h.at + place) ≡ first 16 + place = omega in
+          subst (λ a. load_bytes c'.mem 4 a ≡ load_bytes c.mem 4 a) e (loads-same 4 (h.at + place) is)
+
+  pub next-still : (len : ℕ) (len_fits : len < 2 ^ 64) (layout : Layout) (st : Rest) → left_rests slots (rest_is st) ≡ true
+      → Next len len_fits layout low st c → Next len len_fits layout low st c'
+  next-still len len_fits layout st is now =
+      let (facts, is) = both (facts_rest st.facts) _ is in
+      let (spills, nought) = both (spills_rest slots st.spills) _ is in
+      record {
+        taken = now.taken;
+        kept = record {
+          fits = now.kept.fits;
+          facts = facts-still (numbers len now.taken) st.facts facts now.kept.facts;
+          spills = spills-still (numbers len now.taken) (numbers-small len len_fits now.taken now.kept.fits) layout st.spills spills now.kept.spills;
+          few = now.kept.few;
+          nought = subst (λ o. SaidNought len len_fits now.taken now.kept.fits o c') (sym (is-none st.nought nought)) tt;
+          begun = now.kept.begun;
+        };
+      }
+
+  pub exact-still : (e : Exact) → exact_rests slots e ≡ true → So low e c.gpr c.mem c.flags → So low e c'.gpr c'.mem c'.flags
+  exact-still e is so =
+      let (regs, is) = both (nothing_known e.regs) _ is in
+      let (bytes, flags) = both (bytes_rest slots e.bytes) _ is in
+      record {
+        regs = λ r. subst (λ o. Is o (c'.gpr r)) (sym (none-is e.regs regs r)) tt;
+        bytes = each e.bytes bytes so.bytes;
+        flags = subst (λ o. Flags-are o c'.flags) (sym (is-none e.flags flags)) tt;
+      }
+    where
+      each : (l : List Byte) → bytes_rest slots l ≡ true → Bytes-are low l c.mem → Bytes-are low l c'.mem
+      each [] _ _ = tt
+      each (b ∷ rest) is (this, more) =
+          let (here, is) = both (covers slots b.place 1) _ is in
+          let e : low + b.place + 0 ≡ low + b.place = omega in
+          (subst (λ a. c'.mem a ≡ c.mem a) e (same _ (covered low slots b.place 1 here 0 omega)) ∙ this, each rest is more)

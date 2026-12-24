@@ -5914,7 +5914,7 @@ unfolding little lay_head lay_vex lay_disp lay_rm
 as_compiled = refl
 
 pub accepted : check listed lines certificate ≡ true
-unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌
 accepted = refl
 
 pub constant_time : ConstantTime listed lines certificate

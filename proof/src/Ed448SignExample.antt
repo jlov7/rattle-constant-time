@@ -1,0 +1,243 @@
+-- What the theorem asks can be met, for signing with Ed448 as it was compiled, whatever the secret key, the message and the context are.
+--
+-- The signature goes to 2^24. The secret key is at 2^25, the message at 2^26 and the context at 2^27. All from the key on is secret.
+-- The 32 bytes behind the signature are public, and nothing may write there.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Ed448Sign8 use certificate as certificate_8, lines, reach, signature, same_for_all as same_8
+from Timing.Ed448Sign24 use certificate as certificate_24, same_for_all as same_24
+from Timing.Ed448Sign40 use certificate as certificate_40, same_for_all as same_40
+from Timing.Ed448Sign56 use certificate as certificate_56, same_for_all as same_56
+from Timing.Checker use Certificate
+from Timing.Pointed use OffStack, reached_by
+from Timing.Ranged use Every
+from Timing.Returned use gets_to
+from Timing.Statement use Comparable, Elsewhere, Placed
+from Timing.Steady use listed
+from Timing.Watched use line_at, watched
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.State use State
+unfoldable from Rattle.x64.specs.Values use alu_flags, alu_val
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use can_write, readable, writable
+unfoldable from RattleLemmas.Memory use allowed, load_bytes, store_bytes, update
+unfoldable from X86.Arith.Scalar use AluOp-apply, resultFlags
+unfoldable from X86.Base.Bits use bit
+unfoldable from X86.Std.BitVec use ofNat, toNat, ◌&&&◌
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inr
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the stack pointer leaves on entry when it is divided by 64. A function that is called, scalar_mul, rounds it down to a multiple
+-- of 64, so where it and those below it keep things depends on this. By the calling convention it leaves 8 when it is divided by 16, so there are four
+-- ways, and a certificate for each.
+pub data Side : Type 0 where
+  at_8 at_24 at_40 at_56 : Side
+
+abbrev pub certificate : Side → Certificate
+certificate at_8 = certificate_8
+certificate at_24 = certificate_24
+certificate at_40 = certificate_40
+certificate at_56 = certificate_56
+
+pub same_for_all : (side : Side) (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + (certificate side).main.layout.size < 2 ^ 47
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Placed base low Shared (certificate side).main.layout s
+    → Comparable base low Shared (certificate side).main.layout lines (certificate side).main.start (certificate side).main.parameters
+      (certificate side).main.arguments s t
+    → OffStack base low Shared (certificate side).main.layout s.core.gpr (reached_by reach 0)
+    → Every (Elsewhere base low Shared (certificate side).main.layout) s.core.gpr signature
+    → Every (λ a. ¬ Shared a) s.core.gpr signature
+    → (steps : ℕ)
+    → watched listed lines base steps s ≡ watched listed lines base steps t
+same_for_all at_8 = same_8
+same_for_all at_24 = same_24
+same_for_all at_40 = same_40
+same_for_all at_56 = same_56
+
+-- One of the four is there for each stack pointer that keeps to the convention and has room below it.
+pub every_side : (top : ℕ) → top % 16 ≡ 8 → 6112 ≤ top
+    → (side : Side) × (low : ℕ) × ((top ≡ low + (certificate side).main.layout.depth) × (low % 64 ≡ 0))
+every_side top even room = by_rest (eqb (top % 64) 8) (eqb (top % 64) 24) (eqb (top % 64) 40) refl refl refl
+  where
+    by_rest : (a b c : Bool) → eqb (top % 64) 8 ≡ a → eqb (top % 64) 24 ≡ b → eqb (top % 64) 40 ≡ c
+        → (side : Side) × (low : ℕ) × ((top ≡ low + (certificate side).main.layout.depth) × (low % 64 ≡ 0))
+    by_rest true _ _ here _ _ = let left : top % 64 ≡ 8 = grind_qf in (at_8, top - 6088, (omega, omega))
+    by_rest false true _ _ here _ = let left : top % 64 ≡ 24 = grind_qf in (at_24, top - 6104, (omega, omega))
+    by_rest false false true _ _ here = let left : top % 64 ≡ 40 = grind_qf in (at_40, top - 6056, (omega, omega))
+    by_rest false false false one two three =
+        let one : (top % 64 ≡ 8) → ⊥ = grind_qf in
+        let two : (top % 64 ≡ 24) → ⊥ = grind_qf in
+        let three : (top % 64 ≡ 40) → ⊥ = grind_qf in
+        (at_56, top - 6072, (omega, omega))
+
+abbrev result : ℕ
+result = 16777216
+
+abbrev key : ℕ
+key = 33554432
+
+abbrev message : ℕ
+message = 67108864
+
+abbrev context : ℕ
+context = 134217728
+
+abbrev low : ℕ
+low = 1048576
+
+abbrev memory : (secrets : ℕ → ℕ) → ℕ → ℕ
+memory secrets a = cond (leb key a) (secrets a) 0
+
+-- What each register holds: where the key, the message, the context and the signature are, and how long the two are that have a length.
+abbrev holding : (side : Side) (length wide : ℕ) → ℕ → ℕ
+holding side length wide r =
+    cond (eqb r 7) key (cond (eqb r 6) message (cond (eqb r 2) length (cond (eqb r 1) context (cond (eqb r 8) wide (cond (eqb r 9) result
+      (cond (eqb r 4) (low + (certificate side).main.layout.depth) 0))))))
+
+-- A call that signs a message of this length, with a context of this length.
+abbrev start : (side : Side) → (length wide : ℕ) → (secrets : ℕ → ℕ) → State
+start side length wide secrets = record {
+  core = record {
+    gpr = holding side length wide;
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = memory secrets;
+    perm = λ a. cond (leb (result + 114) a && ltb a (result + 146)) readable writable;
+  };
+  pc = 4096 + (certificate side).main.start;
+}
+
+abbrev place : ℕ → Type 0
+place a = (result + 114 ≤ a) × (a < result + 146)
+
+-- What the four ways have in common.
+sizes : (side : Side)
+    → ((certificate side).main.layout.depth ≤ 6104) × ((certificate side).main.layout.span ≤ 6112) × ((certificate side).main.layout.size ≡ 94644)
+sizes at_8 = (omega, omega, refl)
+sizes at_24 = (omega, omega, refl)
+sizes at_40 = (omega, omega, refl)
+sizes at_56 = (omega, omega, refl)
+
+-- 0 is where the function returns to: no instruction is there.
+nowhere : line_at lines 4096 0 ≡ none
+nowhere = refl
+
+nothing : load_bytes (λ _. 0) 8 0 ≡ 0
+unfolding load_bytes
+nothing = refl
+
+-- All that a call finds on its stack is 0.
+returns : (one : ℕ → ℕ) (a : ℕ) → a + 8 ≤ key → load_bytes (memory one) 8 a ≡ 0
+returns one a below = load_bytes_alike (memory one) (λ _. 0) 8 a 0 (λ k under. nought (a + k) omega) ∙ nothing
+  where
+    nought : (b : ℕ) → b < key → memory one b ≡ 0
+    nought b under = let is : leb key b ≡ false = grind_qf in rw is refl
+
+small_code : (side : Side) → 4096 + (certificate side).main.layout.size < 2 ^ 47
+small_code side = let (_, _, size) = sizes side in omega
+
+placed : (side : Side) (length wide : ℕ) (secrets : ℕ → ℕ) → Placed 4096 low place (certificate side).main.layout (start side length wide secrets)
+placed side _ _ _ = let (deep, wide, size) = sizes side in record {
+  room = omega; code_room = omega; off_stack = λ a there. inr (above a there); frozen = λ _. read_only; aligned = λ _. refl;
+}
+  where
+    read_only : (a : ℕ) → place a → can_write (cond (leb (result + 114) a && ltb a (result + 146)) readable writable) ≡ false
+    read_only a (from, below) =
+        let one : leb (result + 114) a ≡ true = grind_qf in
+        let two : ltb a (result + 146) ≡ true = grind_qf in
+        rw (one, two) refl
+    above : (a : ℕ) → place a → low + (certificate side).main.layout.span ≤ a
+    above a (from, _) = let (deep, wide, size) = sizes side in omega
+
+outside : (one other : ℕ → ℕ) (a : ℕ) → a < key → memory one a ≡ memory other a
+outside one other a below = by_test (leb key a) (is a below)
+  where
+    is : (a : ℕ) → a < key → leb key a ≡ false
+    is _ under = grind_qf
+    by_test : (test : Bool) → test ≡ false → cond test (one a) 0 ≡ cond test (other a) 0
+    by_test false _ = refl
+    by_test true never = grind_qf
+
+-- Two calls with any two keys, messages and contexts, if the lengths are the same.
+comparable : (side : Side) (length wide : ℕ) (one other : ℕ → ℕ)
+    → Comparable 4096 low place (certificate side).main.layout lines (certificate side).main.start (certificate side).main.parameters
+      (certificate side).main.arguments (start side length wide one) (start side length wide other)
+unfolding load_bytes
+comparable side length wide one other = let (deep, wide, size) = sizes side in record {
+  return_address = λ k below. outside one other (low + (certificate side).main.layout.depth + k) omega;
+  returns_away =
+    let is = returns one (low + (certificate side).main.layout.depth) omega in
+    subst (λ n. (n < 2 ^ 64) × (line_at lines 4096 n ≡ none)) (sym is) (omega, nowhere);
+  starts = (refl, refl); public_parameters = λ _ _. refl;
+  public_arguments = λ _ never. grind_qf; stack = (refl, refl);
+  shared = λ a (_, below). outside one other a omega; permissions = refl;
+}
+
+behind_it : (side : Side) (at : ℕ) → at < 114 → low + (certificate side).main.layout.span ≤ result + at
+behind_it side at below = let (deep, span, size) = sizes side in omega
+
+off_stack : (side : Side) (length wide : ℕ) (secrets : ℕ → ℕ)
+    → OffStack 4096 low place (certificate side).main.layout (start side length wide secrets).core.gpr (reached_by reach 0)
+off_stack side _ _ _ = ((λ at _ below. inr (let above = behind_it side at below in omega)), tt)
+
+through : (side : Side) (length wide : ℕ) (secrets : ℕ → ℕ)
+    → Every (Elsewhere 4096 low place (certificate side).main.layout) (start side length wide secrets).core.gpr signature
+through side _ _ _ = ((omega, λ at _ below. inr (behind_it side at below)), tt)
+
+not_public : (side : Side) (length wide : ℕ) (secrets : ℕ → ℕ) → Every (λ a. ¬ place a) (start side length wide secrets).core.gpr signature
+not_public _ _ _ _ = ((omega, λ a _ below. beyond_it a below), tt)
+  where
+    beyond_it : (a : ℕ) → a < 114 → ¬ place (result + a)
+    beyond_it a below (from, _) = omega
+
+small_registers : (side : Side) (length wide : ℕ) → length < 2 ^ 64 → wide < 2 ^ 64 → (r : ℕ) → holding side length wide r < 2 ^ 64
+small_registers side length wide one two r =
+    either (eqb r 7) omega (either (eqb r 6) omega (either (eqb r 2) one (either (eqb r 1) omega (either (eqb r 8) two (either (eqb r 9) omega
+      (either (eqb r 4) (let (deep, span, size) = sizes side in omega) omega))))))
+  where
+    either : (test : Bool) {a b : ℕ} → a < 2 ^ 64 → b < 2 ^ 64 → cond test a b < 2 ^ 64
+    either true is _ = is
+    either false _ is = is
+
+-- So this is so of any two secret keys, any two messages of the same length and any two contexts of the same length.
+pub theorem_applies : (side : Side) (length wide : ℕ) (one other : ℕ → ℕ) → length < 2 ^ 64 → wide < 2 ^ 64 → (steps : ℕ)
+    → watched listed lines 4096 steps (start side length wide one) ≡ watched listed lines 4096 steps (start side length wide other)
+theorem_applies side length wide one other small small' =
+    same_for_all side 4096 low place (start side length wide one) (start side length wide other) (small_code side)
+      (small_registers side length wide small small') (placed side length wide one) (comparable side length wide one other)
+      (off_stack side length wide one) (through side length wide one) (not_public side length wide one)
+
+-- ## Runs
+
+abbrev counting : ℕ → ℕ
+counting a = a % 256
+
+-- Whether a run is still going, and is in the functions for the field and the curve. Those lie from 18960 up to 40614.
+abbrev on_the_curve : Option State → Bool
+on_the_curve none = false
+on_the_curve (some s) = leb (4096 + 18960) s.pc && ltb s.pc (4096 + 40614)
+
+-- One call, for a message of three bytes and no context, goes on for 200,000 instructions without a fault. By then it is past the
+-- first hash.
+gets_far : on_the_curve (gets_to lines 4096 200000 (start at_8 3 0 counting)) ≡ true
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+gets_far = refl
+
+abbrev pc_of : Option State → Option ℕ
+pc_of none = none
+pc_of (some s) = some s.pc
+
+-- 0 is where the function returns to: no instruction is there. With a context of 256 bytes, one more than is allowed, it is there after 11
+-- instructions.
+too_long : pc_of (gets_to lines 4096 11 (start at_8 3 256 counting)) ≡ some 0
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+too_long = refl

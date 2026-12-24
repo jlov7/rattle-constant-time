@@ -1,5 +1,13 @@
 proof/src/X25519.antt linguist-generated=true -diff
 proof/src/PublicKey.antt linguist-generated=true -diff
+proof/src/Ed448Key8.antt linguist-generated=true -diff
+proof/src/Ed448Key24.antt linguist-generated=true -diff
+proof/src/Ed448Key40.antt linguist-generated=true -diff
+proof/src/Ed448Key56.antt linguist-generated=true -diff
+proof/src/Ed448Sign8.antt linguist-generated=true -diff
+proof/src/Ed448Sign24.antt linguist-generated=true -diff
+proof/src/Ed448Sign40.antt linguist-generated=true -diff
+proof/src/Ed448Sign56.antt linguist-generated=true -diff
 proof/src/Hash.antt linguist-generated=true -diff
 proof/src/Append.antt linguist-generated=true -diff
 proof/src/AppendLanes.antt linguist-generated=true -diff

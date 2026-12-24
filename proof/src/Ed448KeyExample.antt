@@ -1,0 +1,196 @@
+-- What the theorem asks can be met, for making an Ed448 public key as it was compiled, whatever the secret key is.
+--
+-- The public key goes to 2^24, and the secret key is at 2^25. All from there on is secret. The 32 bytes behind the public key
+-- are public, and nothing may write there.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Ed448Key8 use certificate as certificate_8, lines, reach, same_for_all as same_8
+from Timing.Ed448Key24 use certificate as certificate_24, same_for_all as same_24
+from Timing.Ed448Key40 use certificate as certificate_40, same_for_all as same_40
+from Timing.Ed448Key56 use certificate as certificate_56, same_for_all as same_56
+from Timing.Checker use Certificate
+from Timing.Pointed use OffStack, reached_by
+from Timing.Returned use gets_to
+from Timing.Statement use Comparable, Elsewhere, Placed
+from Timing.Steady use listed
+from Timing.Watched use line_at, watched
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.State use State
+unfoldable from Rattle.x64.specs.Values use alu_flags, alu_val
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use can_write, readable, writable
+unfoldable from RattleLemmas.Memory use allowed, load_bytes, store_bytes, update
+unfoldable from X86.Arith.Scalar use AluOp-apply, resultFlags
+unfoldable from X86.Base.Bits use bit
+unfoldable from X86.Std.BitVec use ofNat, toNat, ◌&&&◌
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inr
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the stack pointer leaves on entry when it is divided by 64. A function that is called, scalar_mul, rounds it down to a multiple
+-- of 64, so where it and those below it keep things depends on this. By the calling convention it leaves 8 when it is divided by 16, so there are four
+-- ways, and a certificate for each.
+pub data Side : Type 0 where
+  at_8 at_24 at_40 at_56 : Side
+
+abbrev pub certificate : Side → Certificate
+certificate at_8 = certificate_8
+certificate at_24 = certificate_24
+certificate at_40 = certificate_40
+certificate at_56 = certificate_56
+
+pub same_for_all : (side : Side) (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + (certificate side).main.layout.size < 2 ^ 47
+    → Placed base low Shared (certificate side).main.layout s
+    → Comparable base low Shared (certificate side).main.layout lines (certificate side).main.start (certificate side).main.parameters
+      (certificate side).main.arguments s t
+    → OffStack base low Shared (certificate side).main.layout s.core.gpr (reached_by reach 0)
+    → (steps : ℕ)
+    → watched listed lines base steps s ≡ watched listed lines base steps t
+same_for_all at_8 = same_8
+same_for_all at_24 = same_24
+same_for_all at_40 = same_40
+same_for_all at_56 = same_56
+
+-- One of the four is there for each stack pointer that keeps to the convention and has room below it.
+pub every_side : (top : ℕ) → top % 16 ≡ 8 → 4704 ≤ top
+    → (side : Side) × (low : ℕ) × ((top ≡ low + (certificate side).main.layout.depth) × (low % 64 ≡ 0))
+every_side top even room = by_rest (eqb (top % 64) 8) (eqb (top % 64) 24) (eqb (top % 64) 40) refl refl refl
+  where
+    by_rest : (a b c : Bool) → eqb (top % 64) 8 ≡ a → eqb (top % 64) 24 ≡ b → eqb (top % 64) 40 ≡ c
+        → (side : Side) × (low : ℕ) × ((top ≡ low + (certificate side).main.layout.depth) × (low % 64 ≡ 0))
+    by_rest true _ _ here _ _ = let left : top % 64 ≡ 8 = grind_qf in (at_8, top - 4680, (omega, omega))
+    by_rest false true _ _ here _ = let left : top % 64 ≡ 24 = grind_qf in (at_24, top - 4696, (omega, omega))
+    by_rest false false true _ _ here = let left : top % 64 ≡ 40 = grind_qf in (at_40, top - 4648, (omega, omega))
+    by_rest false false false one two three =
+        let one : (top % 64 ≡ 8) → ⊥ = grind_qf in
+        let two : (top % 64 ≡ 24) → ⊥ = grind_qf in
+        let three : (top % 64 ≡ 40) → ⊥ = grind_qf in
+        (at_56, top - 4664, (omega, omega))
+
+abbrev result : ℕ
+result = 16777216
+
+abbrev key : ℕ
+key = 33554432
+
+abbrev low : ℕ
+low = 1048576
+
+abbrev memory : (secrets : ℕ → ℕ) → ℕ → ℕ
+memory secrets a = cond (leb key a) (secrets a) 0
+
+-- A call with the secret key at `key`, and the public key to go to `result`.
+abbrev start : (side : Side) → (secrets : ℕ → ℕ) → State
+start side secrets = record {
+  core = record {
+    gpr = λ r. cond (eqb r 7) key (cond (eqb r 6) result (cond (eqb r 4) (low + (certificate side).main.layout.depth) 0));
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = memory secrets;
+    perm = λ a. cond (leb (result + 57) a && ltb a (result + 89)) readable writable;
+  };
+  pc = 4096 + (certificate side).main.start;
+}
+
+abbrev place : ℕ → Type 0
+place a = (result + 57 ≤ a) × (a < result + 89)
+
+-- What the four ways have in common.
+sizes : (side : Side)
+    → ((certificate side).main.layout.depth ≤ 4696) × ((certificate side).main.layout.span ≤ 4704) × ((certificate side).main.layout.size ≡ 94644)
+sizes at_8 = (omega, omega, refl)
+sizes at_24 = (omega, omega, refl)
+sizes at_40 = (omega, omega, refl)
+sizes at_56 = (omega, omega, refl)
+
+-- 0 is where the function returns to: no instruction is there.
+nowhere : line_at lines 4096 0 ≡ none
+nowhere = refl
+
+nothing : load_bytes (λ _. 0) 8 0 ≡ 0
+unfolding load_bytes
+nothing = refl
+
+-- All that a call finds on its stack is 0.
+returns : (one : ℕ → ℕ) (a : ℕ) → a + 8 ≤ key → load_bytes (memory one) 8 a ≡ 0
+returns one a below = load_bytes_alike (memory one) (λ _. 0) 8 a 0 (λ k under. nought (a + k) omega) ∙ nothing
+  where
+    nought : (b : ℕ) → b < key → memory one b ≡ 0
+    nought b under = let is : leb key b ≡ false = grind_qf in rw is refl
+
+small_code : (side : Side) → 4096 + (certificate side).main.layout.size < 2 ^ 47
+small_code side = let (_, _, size) = sizes side in omega
+
+placed : (side : Side) (secrets : ℕ → ℕ) → Placed 4096 low place (certificate side).main.layout (start side secrets)
+placed side _ = let (deep, wide, size) = sizes side in record {
+  room = omega; code_room = omega; off_stack = λ a there. inr (above a there); frozen = λ _. read_only; aligned = λ _. refl;
+}
+  where
+    read_only : (a : ℕ) → place a → can_write (cond (leb (result + 57) a && ltb a (result + 89)) readable writable) ≡ false
+    read_only a (from, below) =
+        let one : leb (result + 57) a ≡ true = grind_qf in
+        let two : ltb a (result + 89) ≡ true = grind_qf in
+        rw (one, two) refl
+    above : (a : ℕ) → place a → low + (certificate side).main.layout.span ≤ a
+    above a (from, _) = let (deep, wide, size) = sizes side in omega
+
+outside : (one other : ℕ → ℕ) (a : ℕ) → a < key → memory one a ≡ memory other a
+outside one other a below = by_test (leb key a) (is a below)
+  where
+    is : (a : ℕ) → a < key → leb key a ≡ false
+    is _ under = grind_qf
+    by_test : (test : Bool) → test ≡ false → cond test (one a) 0 ≡ cond test (other a) 0
+    by_test false _ = refl
+    by_test true never = grind_qf
+
+-- Two calls with any two secret keys.
+comparable : (side : Side) (one other : ℕ → ℕ)
+    → Comparable 4096 low place (certificate side).main.layout lines (certificate side).main.start (certificate side).main.parameters
+      (certificate side).main.arguments (start side one) (start side other)
+unfolding load_bytes
+comparable side one other = let (deep, wide, size) = sizes side in record {
+  return_address = λ k below. outside one other (low + (certificate side).main.layout.depth + k) omega;
+  returns_away =
+    let is = returns one (low + (certificate side).main.layout.depth) omega in
+    subst (λ n. (n < 2 ^ 64) × (line_at lines 4096 n ≡ none)) (sym is) (omega, nowhere);
+  starts = (refl, refl); public_parameters = λ _ _. refl;
+  public_arguments = λ _ never. grind_qf; stack = (refl, refl);
+  shared = λ a (_, below). outside one other a omega; permissions = refl;
+}
+
+off_stack : (side : Side) (secrets : ℕ → ℕ)
+    → OffStack 4096 low place (certificate side).main.layout (start side secrets).core.gpr (reached_by reach 0)
+off_stack side _ = ((λ at _ below. inr (above at below)), tt)
+  where
+    above : (at : ℕ) → at < 57 → low + (certificate side).main.layout.span ≤ (result + at) % 2 ^ 64
+    above at below = let (deep, wide, size) = sizes side in omega
+
+-- So this is so of any two secret keys.
+pub theorem_applies : (side : Side) (one other : ℕ → ℕ) (steps : ℕ)
+    → watched listed lines 4096 steps (start side one) ≡ watched listed lines 4096 steps (start side other)
+theorem_applies side one other =
+    same_for_all side 4096 low place (start side one) (start side other) (small_code side) (placed side one) (comparable side one other)
+      (off_stack side one)
+
+-- ## Runs
+
+abbrev counting : ℕ → ℕ
+counting a = a % 256
+
+-- Whether a run is still going, and is in the functions for the field and the curve. Those lie from 18960 up to 40614.
+abbrev on_the_curve : Option State → Bool
+on_the_curve none = false
+on_the_curve (some s) = leb (4096 + 18960) s.pc && ltb s.pc (4096 + 40614)
+
+-- One call goes on for 200,000 instructions without a fault. By then it is past the hash.
+gets_far : on_the_curve (gets_to lines 4096 200000 (start at_8 counting)) ≡ true
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext
+gets_far = refl

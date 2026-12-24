@@ -16,12 +16,20 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROOF = ROOT / "proof"
 ANTT = Path(os.environ.get("ANTT", ROOT / "deps/rattle/antt/target/release/antt"))
 STEPS = ("--step-limit", "1000000000")
+# How many checks run side by side. Each uses two or three cores, and the largest about 6 GB of memory.
+MEMORY = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+AT_ONCE = max(1, min((os.cpu_count() or 1) // 4, MEMORY // (6 * 2**30)))
+# Whether it went as it should, what to say, and what to show if it didn't.
+Result = tuple[bool, str, str]
 
 # What is checked, and the theorem in it that matters.
 MODULES = {
@@ -41,8 +49,11 @@ MODULES = {
     "AppendExample": ("message_shows_too_wide", "runs of taking in a whole message, and why each part of its condition is needed"),
     "Hash": ("on_the_processor", "SHA3-256 of a whole message is constant-time"),
     "HashExample": ("theorem_applies", "any two messages of one length meet its conditions, and runs of it that return"),
+    "Ed448KeyExample": ("every_side", "making an Ed448 public key is constant-time, for each way that the stack can lie"),
+    "Ed448SignExample": ("every_side", "signing with Ed448 is constant-time, for each way that the stack can lie"),
 }
-# A change to a certificate, and the declaration that AnTT then has to refuse.
+# What is false, where, the change, and the declaration that AnTT then has to refuse.
+FalseClaim = tuple[str, str, str | Callable[[re.Match[str]], str], str]
 FIRST_BYTE = ("the code has another first byte", r"(\(fork START \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}", "as_compiled")
 X25519 = [
     FIRST_BYTE,
@@ -80,6 +91,17 @@ HASH = [
     ("it makes a state with blocks of 144 bytes, not 136", r"(^home_of_state = .*?top = )136", r"\g<1>144", "within"),
     ("the length may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){6})public", r"\1secret", "accepted"),
 ]
+KEY = [
+    FIRST_BYTE,
+    ("it writes 56 bytes, not 57", r"(\(fork 0 \[ record \{ register = 6; from = 0; to = )57", r"\g<1>56", "pointed"),
+    ("the secret key's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){7})public", r"\1secret", "accepted"),
+]
+SIGN = [
+    FIRST_BYTE,
+    ("the signature has 113 bytes, not 114", r"(^signature = .*?to = )114", r"\g<1>113", "across"),
+    ("the hash's state is 8 bytes further up", r"(^place_of_state = record \{ at = )(\d+)", lambda m: f"{m[1]}{int(m[2]) + 8}", "across"),
+    ("the message's length may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){2})public", r"\1secret", "accepted"),
+]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
@@ -90,6 +112,8 @@ CERTIFICATES = {
     "AppendBytes": (18592, "SHA-3 input, bytes", BYTES),
     "Append": (14608, "SHA-3 input, whole message", WHOLE),
     "Hash": (16704, "SHA3-256", HASH),
+    "Ed448Key8": (12320, "Ed448 public key", KEY),
+    "Ed448Sign8": (12320, "Ed448 signature", SIGN),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 
@@ -111,7 +135,7 @@ def check(project: Path, module: str) -> tuple[bool, str]:
     ok, said = antt(project, "check", "--no-cache", *STEPS, f"src/{module}.antt")
     source = (project / f"src/{module}.antt").read_text()
     counts = re.search(rf"{module}\.antt: (\d+) declaration\(s\) admitted, 0 rejected, 0 with holes", said)
-    declared = len(re.findall(r"^(?:abbrev )?(?:pub )?[\w'-]+ : ", source, re.M))
+    declared = len(re.findall(r"^(?:abbrev )?(?:pub )?(?:data )?[\w'-]+ : ", source, re.M))
     return ok and counts is not None and int(counts[1]) == declared, said
 
 
@@ -127,7 +151,7 @@ def assumes_nothing(project: Path, module: str) -> tuple[bool, str]:
 
 def scratch_project(project: Path) -> Path:
     """Makes a project that can use the proof, for certificates that aren't part of it."""
-    (project / "src").mkdir()
+    (project / "src").mkdir(parents=True)
     settings = json.loads((PROOF / "antt-project.json").read_text())
     mounts = {name: os.path.relpath(PROOF / path, project) for name, path in settings["mounts"].items()}
     settings.update(name="Certificates", mounts=mounts | {"Timing": os.path.relpath(PROOF, project)})
@@ -162,40 +186,67 @@ def main() -> None:
     if len(sys.argv) == 2:
         sys.exit("usage: scripts/verify.py [PROGRAM CERTIFICATE...]")
     with tempfile.TemporaryDirectory(dir=ROOT / "deps", prefix="certificates-") as folder:
-        project = scratch_project(Path(folder))
         if len(sys.argv) > 2:
-            check_others(Path(sys.argv[1]), [Path(name) for name in sys.argv[2:]], project)
+            check_others(Path(sys.argv[1]), [Path(name) for name in sys.argv[2:]], scratch_project(Path(folder) / "others"))
         else:
-            check_ours(project)
+            check_ours(Path(folder))
 
 
-def check_ours(project: Path) -> None:
+def proved(module: str, theorem: str, what: str) -> list[Result]:
+    """Checks one of the proofs here."""
+    source = (PROOF / f"src/{module}.antt").read_text()
+    accepted, said = check(PROOF, module)
+    results = [(accepted and f"\npub {theorem} : " in source, f"proved: {what}", said)]
+    # A check goes over everything in the files that a proof uses, but a report only over what the proof itself uses.
+    used = [f"{module.removesuffix('Example')}{tilt}" for tilt in (8, 24, 40, 56)] if module.startswith("Ed448") else []
+    for part in [module, *used] if accepted else []:
+        clean, report = assumes_nothing(PROOF, part)
+        results.append((clean, f"        {part}: {NOTHING.strip()}" if used else NOTHING, report))
+    return results
+
+
+def copied(project: Path, module: str, name: str) -> list[Result]:
+    """Without this, a refusal could be due to the place that a false claim is checked in."""
+    (project / "src/Certificate.antt").write_text((PROOF / f"src/{module}.antt").read_text())
+    accepted, said = check(project, "Certificate")
+    return [(accepted, f"{name}: a copy of the certificate is accepted", said[:2000])]
+
+
+def refuses(project: Path, module: str, first: int, name: str, claim: FalseClaim) -> list[Result]:
+    """Makes one thing in a certificate false, and checks that AnTT refuses it for that reason."""
+    what, pattern, change, refused = claim
+    certificate = (PROOF / f"src/{module}.antt").read_text()
+    text, count = re.subn(pattern.replace("START", str(first)), change, certificate, count=1, flags=re.M)
+    if count != 1 or text == certificate:
+        return [(False, f"{name}: refused if {what}", "verify: couldn't make this false claim")]
+    (project / "src/Certificate.antt").write_text(text)
+    accepted, said = check(project, "Certificate")
+    right = not accepted and re.search(rf"TypeMismatch: in `{refused}`", said) is not None
+    return [(right, f"{name}: refused if {what}", said[:2000])]
+
+
+def check_ours(folder: Path) -> None:
     """The proofs of the README, and false claims."""
     start = time.time()
 
     audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py"], capture_output=True, text=True)
     expect(audit.returncode == 0, "the certificates have the bytes of the compiled programs", audit.stderr)
 
-    for module, (theorem, what) in MODULES.items():
-        source = (PROOF / f"src/{module}.antt").read_text()
-        accepted, said = check(PROOF, module)
-        expect(accepted and f"\npub {theorem} : " in source, f"proved: {what}", said)
-        clean, report = assumes_nothing(PROOF, module)
-        expect(clean, NOTHING, report)
+    def checks() -> Iterator[Callable[[], list[Result]]]:
+        for module, (theorem, what) in MODULES.items():
+            yield partial(proved, module, theorem, what)
+        for module, (first, name, false_claims) in CERTIFICATES.items():
+            yield partial(copied, scratch_project(folder / module), module, name)
+            for number, claim in enumerate(false_claims):
+                yield partial(refuses, scratch_project(folder / f"{module}-{number}"), module, first, name, claim)
 
-    for module, (first, name, false_claims) in CERTIFICATES.items():
-        certificate = (PROOF / f"src/{module}.antt").read_text()
-        (project / "src/Certificate.antt").write_text(certificate)
-        accepted, said = check(project, "Certificate")
-        expect(accepted, f"{name}: a copy of the certificate is accepted", said[:2000])
-        for what, pattern, change, refused in false_claims:
-            text, count = re.subn(pattern.replace("START", str(first)), change, certificate, count=1, flags=re.M)
-            if count != 1 or text == certificate:
-                sys.exit(f"verify: couldn't make the false claim that {what}")
-            (project / "src/Certificate.antt").write_text(text)
-            accepted, said = check(project, "Certificate")
-            right = not accepted and re.search(rf"TypeMismatch: in `{refused}`", said) is not None
-            expect(right, f"{name}: refused if {what}", said[:2000])
+    pool = ThreadPoolExecutor(AT_ONCE)
+    try:
+        for results in pool.map(lambda job: job(), checks()):
+            for result in results:
+                expect(*result)
+    finally:
+        pool.shutdown(cancel_futures=True)
 
     print(f"All as claimed, in {time.time() - start:.0f} seconds.")
 

@@ -7,7 +7,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
 from Timing.Known use
     Ahead, Known, Layout, Marks, Slot, Value, code, follow, frame, gone_home, home, is_public, beyond, kept, number, public, public_if, saved,
-    secret, value_of
+    secret, value_of, part_of
 from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
 from Rattle.x64.specs.Flags use Flags
 from Rattle.x64.specs.State use rsp
@@ -80,11 +80,18 @@ all_bits _ [] = true
 all_bits [] (b ∷ need) = not b && all_bits [] need
 all_bits (a ∷ have) (b ∷ need) = (a || not b) && all_bits have need
 
+-- A part of what is in a slot.
+abbrev pub is_part : (have need : Slot) → Bool
+is_part s need =
+    is_public s.value
+    && (leb s.at need.at
+        && (leb (need.at + need.size) (s.at + s.size) && gives_value (part_of s.value (need.at - s.at) need.size) need.value))
+
 abbrev pub has_slot : (have : List Slot) (need : Slot) → Bool
 has_slot [] _ = false
 has_slot (s ∷ rest) need =
     (eqb s.at need.at && (eqb s.size need.size && gives_value s.value need.value))
-    || has_slot rest need
+    || (is_part s need || has_slot rest need)
 
 -- Stores cut the stack up in different ways on different paths. So bytes that are the same in both runs may also be
 -- known from several slots that follow each other. This is where such bytes end if they are the same up to `at`.

@@ -6,8 +6,8 @@ that gap: it reads the functions out of the program and checks that they are the
 parts of a certificate that belong to the statement: where it starts, what is public, where the watch may end, how much stack
 counts as the function's own, and what it writes through its parameters. All that isn't data, such as where each name comes
 from and what the theorems say, has to be as in scripts/frame.antt, in scripts/frame-ranges.antt for a certificate that also
-says what in memory is public, or in scripts/frame-state.antt for a function that keeps a state on its own stack. What it can't
-read in full, it refuses.
+says what in memory is public, in scripts/frame-state.antt for a function that keeps a state on its own stack, or in
+scripts/frame-across.antt for one that also calls functions with parts of their own. What it can't read in full, it refuses.
 
 usage: scripts/audit.py                           the certificates here, which have to claim what docs/PROOF.md says
        scripts/audit.py PROGRAM CERTIFICATE...    others. Whether what they claim is enough is for you to judge.
@@ -20,8 +20,8 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 # What a certificate has apart from its data. The second kind also speaks of ranges of memory. The third is for a function that
-# keeps a state in its own part of the stack.
-FRAMES = {name: (ROOT / f"scripts/{name}.antt").read_text() for name in ("frame", "frame-ranges", "frame-state")}
+# keeps a state in its own part of the stack, and the fourth for one that also calls functions with parts of their own.
+FRAMES = {name: (ROOT / f"scripts/{name}.antt").read_text() for name in ("frame", "frame-ranges", "frame-state", "frame-across")}
 REGISTERS = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 
 Library = dict[int, tuple[str, bytes]]
@@ -68,10 +68,16 @@ class Claim(NamedTuple):
     told: tuple[Range, ...] | None = None
     apart: tuple[Range, ...] | None = None
     rule: Rule | None = None
+    # Whether what in memory is taken to be the same has to be read-only.
+    read_only: bool = True
 
 
 RESULT = (Range("rdi", 0, 32),)
 WORDS_OUT = Range("rsi", 0, 0, 8, "rcx")
+# A function that both of these call rounds its stack pointer down to a multiple of 64. So there is a certificate for each number that
+# the stack pointer can leave on entry when divided by 64, and how far down each goes.
+KEY_DEPTHS = {8: 4680, 24: 4696, 40: 4648, 56: 4664}
+SIGN_DEPTHS = {8: 6088, 24: 6104, 40: 6056, 56: 6072}
 CLAIMS = {
     "X25519": Claim("x25519::curve25519_51::ecdh", ("rdx", "rsi", "rdi", "r14", "r15"), 1464, 8, RESULT, ("_overflow",)),
     "PublicKey": Claim("x25519::curve25519_51::secret_to_public", ("rsi", "rdi", "r14", "r15"), 1432, 8, RESULT, ("_overflow",)),
@@ -84,6 +90,7 @@ CLAIMS = {
         ("_overflow",),
         told=(Range("rdi", 200, 208),),
         apart=(WORDS_OUT, Range("rdi", 0, 200)),
+        read_only=False,
     ),
     "AppendLanes": Claim(
         "sha3::sponge::impl-KeccakState::append_lanes",
@@ -95,6 +102,7 @@ CLAIMS = {
         told=(Range("rdi", 200, 208),),
         apart=(Range("rdi", 0, 200),),
         rule=Rule("rdi", 204, 200, 8, 200),
+        read_only=False,
     ),
     "AppendByte": Claim(
         "sha3::sponge::append_byte",
@@ -106,6 +114,7 @@ CLAIMS = {
         told=(Range("rsi", 0, 4),),
         apart=(Range("rdi", 0, 200),),
         rule=Rule("rsi", 0, None, 1, 200),
+        read_only=False,
     ),
     "AppendBytes": Claim(
         "sha3::sponge::impl-KeccakState::append_bytes",
@@ -117,6 +126,7 @@ CLAIMS = {
         told=(Range("rdi", 204, 208),),
         apart=(Range("rdi", 0, 200),),
         rule=Rule("rdi", 204, None, 1, 200, "rdx"),
+        read_only=False,
     ),
     "Append": Claim(
         "sha3::sponge::impl-KeccakState::append",
@@ -128,6 +138,7 @@ CLAIMS = {
         told=(Range("rdi", 200, 208), Range("rdi", 209, 210)),
         apart=(Range("rdi", 0, 200),),
         rule=Rule("rdi", 204, 200, 1, 200, rounded=True),
+        read_only=False,
     ),
     "Hash": Claim(
         "sha3::sha3_256",
@@ -138,7 +149,26 @@ CLAIMS = {
         ("_overflow",),
         told=(),
         apart=(Range("rdx", 0, 32),),
+        read_only=False,
     ),
+    **{
+        f"Ed448Key{tilt}": Claim("ed448::eddsa::public_key", ("rsi", "rdi", "r14", "r15"), depth, 8, (Range("rsi", 0, 57),), ("_overflow",), tilt=tilt)
+        for tilt, depth in KEY_DEPTHS.items()
+    },
+    **{
+        f"Ed448Sign{tilt}": Claim(
+            "ed448::eddsa::sign",
+            ("rcx", "rdx", "rsi", "rdi", "r8", "r9", "r14", "r15"),
+            depth,
+            8,
+            (Range("r9", 0, 114),),
+            ("_overflow",),
+            tilt=tilt,
+            told=(),
+            apart=(Range("r9", 0, 114),),
+        )
+        for tilt, depth in SIGN_DEPTHS.items()
+    },
 }
 # The compiled program that each is about.
 PROGRAMS = {
@@ -150,6 +180,7 @@ PROGRAMS = {
     "AppendBytes": "sha3/library.elf",
     "Append": "sha3/library.elf",
     "Hash": "sha3/library.elf",
+    **{f"Ed448{what}{tilt}": "ed448/library.elf" for what in ("Key", "Sign") for tilt in KEY_DEPTHS},
 }
 # The part that the theorem is about, in full.
 PART = re.compile(
@@ -164,6 +195,8 @@ DATA = re.compile(
     r"^abbrev (?:pub )?(lines : Code|text : Text|labels : Labels|reach : Reach|certificate : Certificate|part\d* : Part"
     r"|(?:reach|told|apart) : List Span|facts : Tree Facts|spills : Tree \(List Spill\)|rule : Option Rule|counts : Tree Count"
     r"|long : Option ℕ|rests : Tree Standing|exacts : Tree Exact"
+    r"|place_of_state : Home|into_state : Marks|signature : List Span|lengths : Tree ℕ"
+    r"|fact\d+ : Facts|spilt\d+ : List Spill|count\d+ : Count|rest\d+ : Standing|exact\d+ : Exact"
     r"|nodes\d* : Tree Node|s\d+ : List (?:Value|Slot|Bool))\n(\w+) = .*\n(?:[ }].*\n)*",
     re.M,
 )
@@ -176,6 +209,7 @@ WORDS = re.compile(
     r"|main|others|exits|register|from|to"
     r"|unit|count|told_public|off_apart|facts_are|spill|anything|parameter|short|under|exactly|untested|compared|against"
     r"|told_and_off|place|limit|step|most|asked|rounded|count_is|over|beneath|unclear|the_limit|past|left_is|gone|in_state|exact_is|byte|flags_are"
+    r"|(?:fact|spilt|count|rest|exact)\d+|into_state|marks|stretch|at|top|cf|pf|zf|sf|of"
 )
 # What is claimed of the whole: which part is the first, and where the watch may end.
 WHOLE = re.compile(r"  main = part;\n  others = ([^;]*);\n  exits = ([^;]*);\n")
@@ -258,6 +292,24 @@ def read_tree(tree: str) -> dict[int, str]:
     return found
 
 
+def read_lines(text: str) -> dict[int, int]:
+    """Where each instruction that the proof goes over starts and ends."""
+    short, at = "", 0
+    while (start := text.find("(line ", at)) >= 0:
+        depth = 0
+        for parenthesis in re.finditer(r"[()]", text[start:]):
+            depth += 1 if parenthesis[0] == "(" else -1
+            if depth == 0:
+                break
+        end = start + parenthesis.end()
+        short, at = short + text[at:start] + text[start : end - 1].rsplit(" ", 1)[-1], end
+    lines = {address: int(after) for address, after in read_tree(short + text[at:]).items() if after.isdigit()}
+    addresses = sorted(lines)
+    if any(lines[one] > other for one, other in zip(addresses, addresses[1:])):
+        sys.exit("audit: two instructions overlap")
+    return lines
+
+
 def read_list(text: str, item: str) -> list[tuple[str, ...]]:
     """The items of a list, each of which has to match."""
     items = [re.fullmatch(item, i) for i in text.removeprefix("[ ").removesuffix(" ]").split(", ")]
@@ -297,11 +349,12 @@ def read_rule(text: str) -> Rule | None:
 
 def kind_of(names: set[str]) -> str:
     """Which frame a certificate has to have, by the data in it."""
-    return "frame-state" if "exacts" in names else "frame-ranges" if "told" in names else "frame"
+    return "frame-across" if "lengths" in names else "frame-state" if "exacts" in names else "frame-ranges" if "told" in names else "frame"
 
 
-def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
-    """Stops at the first thing that is wrong. Gives the claim, and the functions in the certificate: address to length."""
+def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int], int]:
+    """Stops at the first thing that is wrong. Gives the claim, the functions in the certificate (address to length), and how many
+    of their bytes the proof goes over."""
     certificate = without_comments(certificate)
     if re.search(r"(?![0-9])\d|(?![ \n])\s", certificate):
         sys.exit("audit: a digit or a space that AnTT doesn't read as one")
@@ -317,7 +370,7 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
     ranges = kind == "frame-ranges"
     if frame != without_comments(FRAMES[kind].split("\n\n", 1)[1]).strip():
         sys.exit(f"audit: what isn't data is not as in scripts/{kind}.antt")
-    if kind == "frame-state" and names & {"told", "apart", "rule", "long"}:
+    if kind in ("frame-state", "frame-across") and names & {"told", "apart", "rule", "long"}:
         sys.exit("audit: there is something in the certificate that its theorem doesn't use")
 
     # The certificate has the code in pieces, each with its address.
@@ -335,26 +388,43 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
         if length != len(library[start][1]):
             sys.exit(f"audit: only {length} bytes of {library[start][0]} are in the certificate")
 
+    # AnTT compares each instruction that the proof goes over with these bytes. It doesn't mind if there are more bytes.
+    instructions = read_lines(one(r"^lines = (.*?)\n\n", certificate))
+    used = dict.fromkeys(covered, 0)
+    for address, after in instructions.items():
+        start = max((a for a in covered if a <= address), default=None)
+        if start is None or not address < after <= start + covered[start]:
+            sys.exit(f"audit: the instruction at {address} isn't in the bytes")
+        used[start] += after - address
+    if idle := [library[start][0] for start in covered if not used[start]]:
+        sys.exit(f"audit: the proof doesn't go over any of {idle[0]}")
+
     part = PART.fullmatch(one(r"^part = record \{\n(.*?)^\}\n\n", certificate))
     whole = WHOLE.fullmatch(one(r"^certificate = record \{\n(.*?)^\}\n\n", certificate))
     if not part or not whole or not all(re.fullmatch(r"part\d+", other) for other in read_tree(whole[1]).values()):
         sys.exit("audit: the part that the theorem is about can't be read")
     depth, span, size, start = (int(part[i]) for i in (1, 2, 3, 6))
-    # Whether what is public can't be written. Only a certificate of the first kind has to say so.
-    if part[4] != ("true" if kind == "frame" else "false"):
+    # Whether what is public can't be written. The first kind and the last have to say so.
+    read_only = kind in ("frame", "frame-across")
+    if part[4] != ("true" if read_only else "false"):
         sys.exit("audit: `frozen` is not as it has to be")
     if size != max(address + len(code) for address, (_, code) in library.items()):
         sys.exit("audit: the size of the program is another one")
-    if start not in covered:
+    if start not in instructions:
         sys.exit("audit: the function that the theorem is about is not in the certificate")
     exits = read_tree(whole[2])
     if not exits.keys() <= library.keys():
         sys.exit("audit: the watch may end at a place that isn't the start of a function")
+    if exits.keys() & covered.keys():
+        sys.exit("audit: the watch may end at a function that is in the certificate")
     reach = one(r"^reach = (.*?)\n\n", certificate)
     told, apart = (read_ranges(one(rf"^{name} = (.*?)\n\n", certificate)) if ranges else None for name in ("told", "apart"))
-    writes = read_ranges(reach if kind != "frame" else read_tree(reach).get(0, "[]"))
+    writes = read_ranges(read_tree(reach).get(0, "[]") if read_only else reach)
     if kind == "frame-state":  # Its theorem asks that nothing that it writes through a parameter is public.
         told, apart = (), writes
+    if kind == "frame-across":  # So does this one, of what it calls the signature, which has to be off the stack as well.
+        told, apart = (), read_ranges(one(r"^signature = (.*?)\n\n", certificate))
+        writes = tuple(dict.fromkeys((*writes, *apart)))
     claim = Claim(
         entry=library[start][0],
         public=tuple(name for name, label in zip(REGISTERS, part[7].split(", ")) if label == "public"),
@@ -367,9 +437,10 @@ def audit(certificate: str, library: Library) -> tuple[Claim, dict[int, int]]:
         told=told,
         apart=apart,
         rule=read_rule(one(r"^rule = (.*?)\n\n", certificate)) if ranges else None,
+        read_only=read_only,
     )
     can_be_met(claim)
-    return claim, covered
+    return claim, covered, sum(used.values())
 
 
 def can_be_met(claim: Claim) -> None:
@@ -378,6 +449,8 @@ def can_be_met(claim: Claim) -> None:
     # Programs lie below 2^47. Without a limit, ranges could leave no room in memory for the stack, or for themselves.
     if claim.below + claim.above > 2**47:
         sys.exit("audit: the function's part of the stack is larger than the memory of a program")
+    if claim.tilt is not None and claim.tilt % 16 != 8:
+        sys.exit("audit: no caller that keeps to the calling convention has its stack pointer there")
     if claim.above < 8:
         sys.exit("audit: the return address is not in the function's own part of the stack")
     for r in (*claim.writes, *told, *apart):
@@ -426,9 +499,10 @@ def in_words(ranges: tuple[Range, ...]) -> str:
     return ", and ".join(one_range(r) for r in ranges) or "nothing"
 
 
-def describe(claim: Claim, covered: dict[int, int]) -> str:
+def describe(claim: Claim, covered: dict[int, int], used: int) -> str:
     """The claim in words."""
     public = [*claim.public, *(f"parameter {i + 1} on the stack" for i in claim.arguments)]
+    exits = "".join(f", or at {name}" + NOTES.get(name, "") for name in claim.exits)
     lines = [
         claim.entry,
         f"  the certificate has the bytes of {len(covered)} function{'s' * (len(covered) > 1)} of the program, {sum(covered.values())} in all",
@@ -437,13 +511,15 @@ def describe(claim: Claim, covered: dict[int, int]) -> str:
         "  may be secret: everything else",
         f"  its own part of the stack: from {claim.below} bytes below the stack pointer on entry to {claim.above} above",
         f"  has to be off that part: {in_words(claim.writes)}",
-        f"  the watch ends: on return{''.join(f', or at {name}{NOTES.get(name, '')}' for name in claim.exits)}",
+        f"  the watch ends: on return{exits}",
     ]
     if claim.told is not None and claim.apart is not None:
         lines.insert(4, f"  in memory, has to be public, and off its own part of the stack: {in_words(claim.told)}")
         lines.insert(5, f"  may not be public, as secrets are stored there: {in_words(claim.apart)}")
         if claim.told:
             lines.insert(6, "    (so a call where these overlap isn't covered, and that can limit how long they may be)")
+    if claim.read_only:
+        lines.insert(5, "  anything else in memory that is taken to be the same: only what can't be written")
     for count in sorted({r.count for r in (*claim.writes, *(claim.told or ()), *(claim.apart or ())) if r.count}):
         lines.append(f"  {count} has to be a length, and not an address, or no caller can meet this")
     if claim.rule:
@@ -460,6 +536,8 @@ def describe(claim: Claim, covered: dict[int, int]) -> str:
             lines.insert(8, f"    ({'it has' if limit is None else 'both have'} to be a multiple of {step})")
         if rounded and limit is not None and step < 8:
             lines.insert(8, "    (that one has to be a multiple of 8)")
+    if used < (whole := sum(covered.values())):
+        lines.insert(2, f"    (as the proof shows, neither call comes to {whole - used} of these bytes before the watch ends)")
     lines.append("  and as always: its part of the stack and these ranges lie within memory, and the program below 2^47")
     if claim.tilt is not None:
         lines.append(f"  only for calls where the stack pointer leaves {claim.tilt} when divided by 64")
@@ -484,11 +562,11 @@ def main() -> None:
     everything: set[tuple[str, int]] = set()
     for name, expected in CLAIMS.items():
         library = libraries[PROGRAMS[name]]
-        claim, covered = audit((ROOT / f"proof/src/{name}.antt").read_text(), library)
+        claim, covered, used = audit((ROOT / f"proof/src/{name}.antt").read_text(), library)
         if claim != expected:
-            sys.exit(f"audit: {name} doesn't claim what it should, but this:\n{describe(claim, covered)}")
+            sys.exit(f"audit: {name} doesn't claim what it should, but this:\n{describe(claim, covered, used)}")
         everything |= {(PROGRAMS[name], address) for address in covered}
-        print(describe(claim, covered))
+        print(describe(claim, covered, used))
     print(f"Together {len(everything)} functions, {sum(len(libraries[program][address][1]) for program, address in everything)} bytes.")
 
 

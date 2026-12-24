@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use
-    Known, Layout, Marks, Slot, Stretch, Value, assign, clear_of, code, frame, held, home, is_public, left_by, locate,
+    Known, Layout, Marks, Slot, Stretch, Value, assign, clear_of, code, frame, held, home, is_public, is_short, left_by, locate,
     misses, beyond, kept, number, public, put_slot, saved, secret, shares_nothing, stored, written
 from Timing.Relation use
     Agrees, Alike, Entered, SlotAgrees, SlotsAgree, Held, both, by_test, found_value, locate-agrees, same_of
@@ -170,6 +170,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
       rw (load_bytes_alike m' m s.size (low + s.at) (low + s.at) left,
           load_bytes_alike n' n s.size (low + s.at) (low + s.at) right)
         agree.value;
+    digits = λ x is offset below. let (p, q) = agree.digits x is offset below in (left offset below ∙ p, right offset below ∙ q);
   }
 
   -- What isn't touched on the function's own stack.
@@ -208,10 +209,23 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
         → Agrees base low outer layout (held layout size v) (load_bytes (store_bytes m size at x) size at)
           (load_bytes (store_bytes n size at y) size at)
     held-agrees m n at size x y v agree is =
-        by_test (λ w. Agrees base low outer layout w _ _) (eqb size 8) v public
-          (λ eight. let e : size ≡ 8 = grind_qf in whole-word e v agree is)
+        by_test (λ w. Agrees base low outer layout w _ _) (eqb size 8 || is_short layout size v) v public
+          (λ fits. by_size (eqb size 8) refl fits)
           λ _. bytes-same
       where
+        in-fewer : (w : Value) → is_short layout size w ≡ true → Agrees base low outer layout w x y
+            → Agrees base low outer layout w (load_bytes (store_bytes m size at x) size at) (load_bytes (store_bytes n size at y) size at)
+        in-fewer (number j) short (p, q, small) =
+            let short : j < 256 ^ size = grind_qf in
+            rw (load_bytes-store_bytes m size at x (rw p short), load_bytes-store_bytes n size at y (rw q short)) (p, q, small)
+        in-fewer secret never _ = grind_qf
+        in-fewer public never _ = grind_qf
+        in-fewer (frame _) never _ = grind_qf
+        in-fewer (code _) never _ = grind_qf
+        in-fewer home never _ = grind_qf
+        in-fewer (saved _) never _ = grind_qf
+        in-fewer (kept _) never _ = grind_qf
+        in-fewer (beyond _ _) never _ = grind_qf
         same : x ≡ y
         same = same_of base low outer layout v x y is agree
         bytes-same :
@@ -247,6 +261,11 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
             rw (e, load_bytes-store_bytes m 8 at x (rw p small), load_bytes-store_bytes n 8 at y (rw q small))
               (p, q, small)
 
+        by_size : (eight : Bool) → eqb size 8 ≡ eight → (eight || is_short layout size v) ≡ true
+            → Agrees base low outer layout v (load_bytes (store_bytes m size at x) size at) (load_bytes (store_bytes n size at y) size at)
+        by_size true eight _ = let e : size ≡ 8 = grind_qf in whole-word e v agree is
+        by_size false _ short = in-fewer v short agree
+
     pub put-kept : (m n : ℕ → ℕ) (at size x y : ℕ) (v : Value) (slots : List Slot)
         → SlotsAgree base low outer layout m n slots
         → Agrees base low outer layout v x y
@@ -258,6 +277,9 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
         rest : SlotsAgree base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
           (clear_of layout at size slots)
         rest = clear-kept m n at size x y slots agree
+        held-number : (w : Value) (j : ℕ) → held layout size w ≡ number j → w ≡ number j
+        held-number w j =
+            by_test (λ u. u ≡ number j → w ≡ number j) (eqb size 8 || is_short layout size w) w public (λ _ is. is) λ _ never. grind_qf
         filled : (w : Value)
             → Agrees base low outer layout w x y
             → is_public w ≡ true
@@ -270,6 +292,10 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
             ∙ sym (store_bytes_inside n size (low + at) y offset below);
           inside = inside;
           value = held-agrees m n (low + at) size x y w is_so is;
+          digits = λ j is_j offset below.
+            let (p, q, _) = subst (λ (u : Value). Agrees base low outer layout u x y) (held-number w j is_j) is_so in
+            (store_bytes_inside m size (low + at) x offset below ∙ ap (λ i. i / 256 ^ offset % 256) p,
+              store_bytes_inside n size (low + at) y offset below ∙ ap (λ i. i / 256 ^ offset % 256) q);
         }
         stored_whole : (r : ℕ)
             → size ≡ 8
@@ -281,6 +307,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
           inside = inside;
           value =
             rw (e, whole_word m (low + at) x, whole_word n (low + at) y) (inr (cut (outer.one r) (outer.other r) x y is_so));
+          digits = λ _ never. grind_qf;
         }
         by_value : (w : Value)
             → Agrees base low outer layout w x y
@@ -387,6 +414,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
             bytes = λ _. bytes;
             inside = first.inside;
             value = load_bytes_alike _ _ s.size (low + s.at) (low + s.at) bytes;
+            digits = λ _ never. grind_qf;
           }
 
       left-kept : (stray : Option Stretch) (is_same : Bool) (m n : ℕ → ℕ) (a size x y : ℕ) (slots : List Slot)
