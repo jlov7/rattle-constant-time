@@ -4,7 +4,7 @@
 -- Each function in it is followed once, however many places call it. A call that it says nothing of is followed into the
 -- function, and then one that is called from two places is followed twice, each time with what is known there.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from Prim.Native.Nat use ◌^◌, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
 from Timing.Known use
     Ahead, Known, Layout, Marks, Slot, Value, code, follow, frame, gone_home, home, is_public, beyond, kept, number, public, public_if, saved,
     secret, value_of, part_of
@@ -13,7 +13,7 @@ from Rattle.x64.specs.Flags use Flags
 from Rattle.x64.specs.State use rsp
 from Rattle.x64.types use Inst, Op-Type as Op
 from RattleLanguage.Options use is_some
-from native.Bool use eqb, leb
+from native.Bool use ltb, eqb, leb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -165,10 +165,11 @@ mod _ (nodes : Tree Node) where
   leads_on none _ = false
   leads_on (some there) names = all_nodes there names && each_apart there names
 
--- A parameter is either secret or public. Nothing else can be claimed of one.
+-- A parameter is secret, or public, or a number that the caller says it is. Nothing else can be claimed of one.
 abbrev pub is_label : Value → Bool
 is_label secret = true
 is_label public = true
+is_label (number n) = ltb n (2 ^ 64)
 is_label _ = false
 
 abbrev pub are_labels : List Value → Bool
@@ -224,9 +225,13 @@ known_left part left = known_of (by_register (labels_in left.registers) saved (f
 abbrev pub as_given : List Value → ℕ → Value
 as_given parameters r = cond (is_public (get_or parameters r secret)) (kept r) (saved r)
 
--- A parameter in a register that is public is also known to be what that register held on entry.
+-- A parameter in a register that is public is also known to be what that register held on entry, or its number.
+abbrev pub passed_as : ℕ → Value → Value
+passed_as _ (number n) = number n
+passed_as r v = cond (is_public v) (kept r) secret
+
 abbrev pub as_passed : List Value → ℕ → Value
-as_passed parameters r = cond (is_public (get_or parameters r secret)) (kept r) secret
+as_passed parameters r = passed_as r (get_or parameters r secret)
 
 -- What the parameters' labels say, with the stack pointer in its place and the return address there.
 abbrev pub at_entry : Part → Known

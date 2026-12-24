@@ -3,9 +3,10 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use
     Known, Layout, Marks, Slot, Stretch, Value, assign, clear_of, code, frame, held, home, is_public, is_short, left_by, locate,
-    misses, beyond, kept, number, public, put_slot, saved, secret, shares_nothing, stored, written
+    above_it, below_it, misses, beyond, kept, number, part_of, piece, public, put_slot, saved, secret, shares_nothing, stored, written
 from Timing.Relation use
     Agrees, Alike, Entered, SlotAgrees, SlotsAgree, Held, both, by_test, found_value, locate-agrees, same_of
+from Timing.Weaken use piece-agrees
 from Timing.Statement use Elsewhere, StaysIn, WritesAsMarked
 from Rattle.x64.specs.Places use Dst
 from Rattle.x64.specs.State use Core, address
@@ -18,7 +19,7 @@ from RattleLemmas.Proofs.Memory use
     update_same
 from RattleLemmas.Proofs.Options use by_bind
 from RattleLemmas.Proofs.Tests use by_equality, by_order
-from native.Bool use eqb, leb
+from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -199,7 +200,28 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Typ
             (λ offset below. store_bytes_outside m size (low + at) x (low + s.at + offset) omega)
             (λ offset below. store_bytes_outside n size (low + at) y (low + s.at + offset) omega),
             clear-kept m n at size x y rest others))
-        λ _. clear-kept m n at size x y rest others
+        λ touched.
+          let touched : (at < s.at + s.size) × (s.at < at + size) = (grind_qf, grind_qf) in
+          let above : SlotsAgree base low outer layout (store_bytes m size (low + at) x) (store_bytes n size (low + at) y)
+              (above_it layout (at + size) s (clear_of layout at size rest)) =
+            by_test (SlotsAgree base low outer layout _ _) (is_public s.value && ltb (at + size) (s.at + s.size)) _ _
+              (λ some_left.
+                let (known, some_left) = both (is_public s.value) _ some_left in
+                let some_left : at + size < s.at + s.size = grind_qf in
+                (slot-kept m n _ _ _ (piece-agrees base low outer layout m n s (at + size) (s.at + s.size - (at + size)) first known omega omega)
+                  (λ offset below. store_bytes_outside m size (low + at) x (low + (at + size) + offset) (inr omega))
+                  (λ offset below. store_bytes_outside n size (low + at) y (low + (at + size) + offset) (inr omega)),
+                  clear-kept m n at size x y rest others))
+              λ _. clear-kept m n at size x y rest others in
+          by_test (SlotsAgree base low outer layout _ _) (is_public s.value && ltb s.at at) _ _
+            (λ some_left.
+              let (known, some_left) = both (is_public s.value) _ some_left in
+              let some_left : s.at < at = grind_qf in
+              (slot-kept m n _ _ _ (piece-agrees base low outer layout m n s s.at (at - s.at) first known omega omega)
+                (λ offset below. store_bytes_outside m size (low + at) x (low + s.at + offset) (inl omega))
+                (λ offset below. store_bytes_outside n size (low + at) y (low + s.at + offset) (inl omega)),
+                above))
+            λ _. above
 
   mod _ (room : low + layout.span < 2 ^ 64) where
     -- What a store leaves in the slot that it fills.

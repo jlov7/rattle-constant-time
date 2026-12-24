@@ -4,6 +4,7 @@
 -- how many it has taken since the last. The message is at 2^25. All else from 2^24 on is secret, and so is the message.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Calls use no-numbers
 from Timing.AppendLanes use apart, certificate, lines, reach, rule, same_for_all, told
 from Timing.Ranged use Every, KeepsTo
 from Timing.Statement use Comparable, Elsewhere, Placed
@@ -98,7 +99,7 @@ comparable : (words : ℕ) (places one other : ℕ → ℕ)
 unfolding load_bytes
 comparable words places one other = record {
   return_address = λ k below. outside places one other (low + certificate.main.layout.depth + k) (before _ omega);
-  returns_away = (omega, refl); starts = (refl, refl); public_parameters = λ _ _. refl;
+  returns_away = (omega, refl); starts = (refl, refl); public_parameters = λ _ _. refl; numbers = λ r n is. absurd (no-numbers certificate.main.parameters refl r n is);
   public_arguments = λ _ never. grind_qf; stack = (refl, refl);
   shared = λ a there. within places one other a there; permissions = refl;
 }

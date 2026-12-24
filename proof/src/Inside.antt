@@ -19,11 +19,11 @@ from Timing.Exact use
 from Timing.Given use facts-give, gives, gives_spills, spills-give
 from Timing.Known use Ahead, Known, Layout, Marks, Stretch, Value, beyond, code, follow, frame, home, kept, locate, number, public, saved, secret, value_of
 from Timing.LabelCheck use Labels, flags_settled
+from Timing.Opened use only, only-that, only_memory
 from Timing.Ranged use
     Every, Span, Standing, all_stored, among, among-counted, at_first, begins_so, by-test, cannot, count_at, facts_at, few_from, from_here, gone,
-    in_one, in_some, is-eqb, is-leb, is_gone, is_nothing, is_seven, never, no-call, nothing_from, only, only-that, only_memory, rest_at, rest_is,
-    spills_at, stores_in
-from Timing.Relation use Agrees, Alike, Entered, both, locate-agrees
+    in_one, in_some, is-eqb, is-leb, is_gone, is_nothing, is_seven, never, no-call, nothing_from, rest_at, rest_is, spills_at, stores_in
+from Timing.Relation use is_no_number, Agrees, Alike, Entered, both, locate-agrees
 from Timing.Remaining use Next, cannot-go, leads_rest, numbers, numbers-small, rest-first, rest-step
 from Timing.Sound use
     Care, IsOneOf, Leads, Meets, back_to, certified_by, followed, into_call, is_first, is_later, meets-first, node-holds, onto_node, part-holds
@@ -774,7 +774,7 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (stray : Opti
 
   reads-claim-nothing : (from : List Src) → ReadsAsMarked base low Shared layout (only stray guarded false) c d from
   reads-claim-nothing [] = tt
-  reads-claim-nothing (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is)), reads-claim-nothing rest)
+  reads-claim-nothing (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is), λ _ is. absurd (is_no_number is)), reads-claim-nothing rest)
   reads-claim-nothing (gpr _ ∷ rest) = (tt, reads-claim-nothing rest)
   reads-claim-nothing (vec _ ∷ rest) = (tt, reads-claim-nothing rest)
   reads-claim-nothing (mask _ ∷ rest) = (tt, reads-claim-nothing rest)

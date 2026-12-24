@@ -1,0 +1,338 @@
+-- Public bytes that the caller has given a value keep it, and a load of them gives it.
+--
+-- What a function does often hangs on a few numbers behind a pointer, such as how many rows a matrix has. If the caller says what
+-- they are, a run can be followed as if they stood in the code. For that they have to stay as they were: here each store misses all
+-- that is public, by its mark or as it goes to the function's own part of the stack.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Checker use Node, Part
+from Timing.GivenBytes use Given, given_at, given_by, given_from, none_given
+from Timing.Known use Known, Layout, Marks, Value, beyond, code, frame, home, kept, locate, number, public, saved, secret, value_of
+from Timing.Opened use Open
+from Timing.Pointed use Extent, has_room, is_own, is_within
+from Timing.Relation use Agrees, Alike, Entered, Held, both, locate-agrees
+from Timing.Statement use AsMarked, Elsewhere, WritesAsMarked
+from Timing.Untouched use Misses
+from Timing.Watched use
+    Code, Event, Line, Tree, depends_on, fork, hidden, hints, leaf, look_up, operands, prefetches, reading, reads, reads_flags, row_shows, runs, shows, writes, writing
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use synced
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Micro, Src
+from Rattle.x64.specs.State use Core, address, rsp
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec, to_whole, vec, whole
+from RattleLemmas.Memory use Permission
+unfoldable from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Proofs.Options use by_bind
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The check
+
+-- Every store is marked to miss what is public, or goes to the function's own part of the stack.
+abbrev pub all_spare : Layout → (guarded : Bool) → Known → List Dst → Bool
+all_spare _ _ _ [] = true
+all_spare layout guarded k (to_mem m size ∷ rest) = (guarded || is_own [] layout (locate layout k m) size) && all_spare layout guarded k rest
+all_spare layout guarded k (_ ∷ rest) = all_spare layout guarded k rest
+
+abbrev pub spares_public : Layout → Marks → Known → Inst → Bool
+spares_public layout marks k (Inst.Op _ op) = all_spare layout marks.guarded k (meaning op).writes
+spares_public layout marks k (Inst.Sync o w m r) = all_spare layout marks.guarded k (synced o (width w) m r).writes
+spares_public layout _ k (Inst.Push _) = has_room [] layout (value_of layout k rsp)
+spares_public layout _ k (Inst.Call _) = has_room [] layout (value_of layout k rsp)
+spares_public layout _ k (Inst.CallTo _) = has_room [] layout (value_of layout k rsp)
+spares_public _ _ _ _ = true
+
+abbrev pub line_spares : Layout → Node → Option Line → Bool
+line_spares _ _ none = true
+line_spares layout node (some line) = spares_public layout node.marks node.known line.inst
+
+abbrev pub nodes_spare : Layout → Code → Tree Node → Bool
+nodes_spare _ _ leaf = true
+nodes_spare layout lines (fork _ node less more) =
+    line_spares layout node (look_up lines node.at) && (nodes_spare layout lines less && nodes_spare layout lines more)
+
+abbrev pub others_spare : Code → Tree Part → Bool
+others_spare _ leaf = true
+others_spare lines (fork _ part less more) = nodes_spare part.layout lines part.nodes && (others_spare lines less && others_spare lines more)
+
+-- What is given is among what the caller says is public.
+abbrev pub all_told : List Extent → List Given → Bool
+all_told _ [] = true
+all_told told (g ∷ rest) = is_within told g.through g.place 1 && all_told told rest
+
+pub node-spares : (layout : Layout) (lines : Code) (nodes : Tree Node) (name : ℕ) (node : Node) → nodes_spare layout lines nodes ≡ true
+    → look_up nodes name ≡ some node → line_spares layout node (look_up lines node.at) ≡ true
+node-spares _ _ leaf _ _ _ never = grind_qf
+node-spares layout lines (fork key here less more) name node is found =
+    let (this, is) = both (line_spares layout here (look_up lines here.at)) _ is in
+    let (left, right) = both (nodes_spare layout lines less) _ is in
+    by_key (eqb name key) (ltb name key) this (node-spares layout lines less name node left) (node-spares layout lines more name node right) found
+  where
+    by_key : (at_key below : Bool) → line_spares layout here (look_up lines here.at) ≡ true
+        → (look_up less name ≡ some node → line_spares layout node (look_up lines node.at) ≡ true)
+        → (look_up more name ≡ some node → line_spares layout node (look_up lines node.at) ≡ true)
+        → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some node
+        → line_spares layout node (look_up lines node.at) ≡ true
+    by_key true _ this _ _ found = subst (λ (n : Node). line_spares layout n (look_up lines n.at) ≡ true) (some-injective _ _ found) this
+    by_key false true _ left _ found = left found
+    by_key false false _ _ right found = right found
+
+part-spares : (lines : Code) (others : Tree Part) (key : ℕ) (part : Part) → others_spare lines others ≡ true
+    → look_up others key ≡ some part → nodes_spare part.layout lines part.nodes ≡ true
+part-spares _ leaf _ _ _ never = grind_qf
+part-spares lines (fork at here less more) key part is found =
+    let (this, is) = both (nodes_spare here.layout lines here.nodes) _ is in
+    let (left, right) = both (others_spare lines less) _ is in
+    by_key (eqb key at) (ltb key at) this (part-spares lines less key part left) (part-spares lines more key part right) found
+  where
+    by_key : (at_key below : Bool) → nodes_spare here.layout lines here.nodes ≡ true
+        → (look_up less key ≡ some part → nodes_spare part.layout lines part.nodes ≡ true)
+        → (look_up more key ≡ some part → nodes_spare part.layout lines part.nodes ≡ true)
+        → cond at_key (some here) (cond below (look_up less key) (look_up more key)) ≡ some part
+        → nodes_spare part.layout lines part.nodes ≡ true
+    by_key true _ this _ _ found = subst (λ (p : Part). nodes_spare p.layout lines p.nodes ≡ true) (some-injective _ _ found) this
+    by_key false true _ left _ found = left found
+    by_key false false _ _ right found = right found
+
+pub other-spares : (lines : Code) (others : Tree Part) (key : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line) → others_spare lines others ≡ true
+    → look_up others key ≡ some part → look_up part.nodes name ≡ some node → look_up lines node.at ≡ some line
+    → spares_public part.layout node.marks node.known line.inst ≡ true
+other-spares lines others key part name node line is is_part is_there is_line =
+    subst (λ o. line_spares part.layout node o ≡ true) is_line
+      (node-spares part.layout lines part.nodes name node (part-spares lines others key part is is_part) is_there)
+
+-- ## What is given
+
+mod _ (first : ℕ → ℕ) where
+  abbrev pub Are-given : List Given → (ℕ → ℕ) → Type 0
+  Are-given [] _ = Unit {0}
+  Are-given (g ∷ rest) m = (m (first g.through + g.place) ≡ g.is) × Are-given rest m
+
+  abbrev pub Are-public : (Shared : ℕ → Type 0) → List Given → Type 0
+  Are-public _ [] = Unit {0}
+  Are-public Shared (g ∷ rest) = ((first g.through + g.place < 2 ^ 64) × Shared (first g.through + g.place)) × Are-public Shared rest
+
+  pub nothing-to-give : (l : List Given) → none_given l ≡ true → (m : ℕ → ℕ) → Are-given l m
+  nothing-to-give [] _ _ = tt
+  nothing-to-give (_ ∷ _) never _ = grind_qf
+
+  pub still-given : (Shared : ℕ → Type 0) (l : List Given) (m m' : ℕ → ℕ) → ((a : ℕ) → Shared a → m' a ≡ m a)
+      → Are-public Shared l → Are-given l m → Are-given l m'
+  still-given _ [] _ _ _ _ _ = tt
+  still-given Shared (g ∷ rest) m m' same ((_, here), more) (this, others) = (same _ here ∙ this, still-given Shared rest m m' same more others)
+
+  told-one : (Shared : ℕ → Type 0) (told : List Extent) (r k : ℕ) → Open Shared first told → is_within told r k 1 ≡ true
+      → (first r + k < 2 ^ 64) × Shared (first r + k)
+  told-one _ [] _ _ _ never = grind_qf
+  told-one Shared (e ∷ rest) r k ((ends, here), more) is =
+      by_first (eqb e.register r && (leb e.from k && leb (k + 1) e.to)) refl is (told-one Shared rest r k more)
+    where
+      by_first : (test : Bool) → (eqb e.register r && (leb e.from k && leb (k + 1) e.to)) ≡ test → (test || is_within rest r k 1) ≡ true
+          → (is_within rest r k 1 ≡ true → (first r + k < 2 ^ 64) × Shared (first r + k))
+          → (first r + k < 2 ^ 64) × Shared (first r + k)
+      by_first true this _ _ =
+          let (same, within) = both (eqb e.register r) _ this in
+          let (from, to) = both (leb e.from k) _ within in
+          let same : e.register ≡ r = grind_qf in
+          let from : e.from ≤ k = grind_qf in
+          let to : k + 1 ≤ e.to = grind_qf in
+          subst (λ q. (first q + k < 2 ^ 64) × Shared (first q + k)) same (omega, here k from omega)
+      by_first false _ later rest_so = rest_so later
+
+  pub are-public : (Shared : ℕ → Type 0) (told : List Extent) (l : List Given) → Open Shared first told → all_told told l ≡ true → Are-public Shared l
+  are-public _ _ [] _ _ = tt
+  are-public Shared told (g ∷ rest) open_there is =
+      let (this, others) = both (is_within told g.through g.place 1) _ is in
+      (told-one Shared told g.through g.place open_there this, are-public Shared told rest open_there others)
+
+  -- ## What a load gives
+
+  given-one : (Shared : ℕ → Type 0) (l : List Given) (m : ℕ → ℕ) (r k v : ℕ) → Are-public Shared l → Are-given l m → given_at l r k ≡ some v
+      → (first r + k < 2 ^ 64) × (m (first r + k) ≡ v)
+  given-one _ [] _ _ _ _ _ _ never = grind_qf
+  given-one Shared (g ∷ rest) m r k v ((below, _), more) (this, others) found =
+      by_key (eqb g.through r && eqb g.place k) refl found (given-one Shared rest m r k v more others)
+    where
+      by_key : (test : Bool) → (eqb g.through r && eqb g.place k) ≡ test → cond test (some g.is) (given_at rest r k) ≡ some v
+          → (given_at rest r k ≡ some v → (first r + k < 2 ^ 64) × (m (first r + k) ≡ v))
+          → (first r + k < 2 ^ 64) × (m (first r + k) ≡ v)
+      by_key true same is _ =
+          let (one, two) = both (eqb g.through r) _ same in
+          let one : g.through ≡ r = grind_qf in
+          let two : g.place ≡ k = grind_qf in
+          subst (λ q. (first q + k < 2 ^ 64) × (m (first q + k) ≡ v)) one
+            (subst (λ j. (first g.through + j < 2 ^ 64) × (m (first g.through + j) ≡ v)) two (below, this ∙ some-injective _ _ is))
+      by_key false _ later rest_so = rest_so later
+
+  given-here : (Shared : ℕ → Type 0) (l : List Given) (m : ℕ → ℕ) (r size k v : ℕ) → Are-public Shared l → Are-given l m
+      → given_from l r size k ≡ some v → load_bytes m size (first r + k) ≡ v
+  unfolding load_bytes
+  given-here _ _ _ _ zero _ _ _ _ is = some-injective _ _ is
+  given-here Shared l m r (suc size) k v open_there are is =
+      by_bind (given_at l r k) _ is λ b found is.
+        by_bind (given_from l r size (suc k)) _ is λ more later is.
+          let (_, one) = given-one Shared l m r k b open_there are found in
+          let e : suc (first r + k) ≡ first r + suc k = omega in
+          let rest : load_bytes m size (suc (first r + k)) ≡ more = ap (λ n. load_bytes m size n) e ∙ given-here Shared l m r size (suc k) more open_there are later in
+          ap (λ n. n + 256 * load_bytes m size (suc (first r + k))) one ∙ ap (λ n. b + 256 * n) rest ∙ some-injective _ _ is
+
+  given-around : (Shared : ℕ → Type 0) (l : List Given) (m : ℕ → ℕ) (r size k a v : ℕ) → Are-public Shared l → Are-given l m
+      → a ≡ (first r + k) % 2 ^ 64 → given_from l r size k ≡ some v → load_bytes m size a ≡ v
+  unfolding load_bytes
+  given-around _ _ _ _ zero _ _ _ _ _ _ is = some-injective _ _ is
+  given-around Shared l m r (suc size) k a v open_there are at_a is =
+      by_bind (given_at l r k) _ is λ b found _.
+        let (below, _) = given-one Shared l m r k b open_there are found in
+        let e : a ≡ first r + k = omega in
+        subst (λ n. load_bytes m (suc size) n ≡ v) (sym e) (given-here Shared l m r (suc size) k v open_there are is)
+
+  pub given-load : (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (l : List Given) (m : ℕ → ℕ) (v : Value) (size a b x : ℕ)
+      → ((r : ℕ) → first r < 2 ^ 64) → ((r : ℕ) → outer.one r ≡ first r)
+      → Are-public Shared l → Are-given l m → Agrees base low outer layout v a b → given_by l v size ≡ some x → load_bytes m size a ≡ x
+  given-load _ _ outer _ Shared l m (kept r) size a b x small same open_there are (_, held) is =
+      given-around Shared l m r size 0 a x open_there are (by_held held) is
+    where
+      by_held : Held (outer.one r) (outer.other r) a b → a ≡ (first r + 0) % 2 ^ 64
+      by_held (inl (here, _)) = let e = same r in let s = small r in omega
+      by_held (inr (here, _)) = let e = same r in omega
+  given-load _ _ outer _ Shared l m (beyond r k) size a _ x _ same open_there are (_, here) is =
+      given-around Shared l m r size k a x open_there are (here ∙ ap (λ n. (n + k) % 2 ^ 64) (same r)) is
+  given-load _ _ _ _ _ _ _ secret _ _ _ _ _ _ _ _ _ never = grind_qf
+  given-load _ _ _ _ _ _ _ public _ _ _ _ _ _ _ _ _ never = grind_qf
+  given-load _ _ _ _ _ _ _ (saved _) _ _ _ _ _ _ _ _ _ never = grind_qf
+  given-load _ _ _ _ _ _ _ (frame _) _ _ _ _ _ _ _ _ _ never = grind_qf
+  given-load _ _ _ _ _ _ _ (code _) _ _ _ _ _ _ _ _ _ never = grind_qf
+  given-load _ _ _ _ _ _ _ home _ _ _ _ _ _ _ _ _ never = grind_qf
+  given-load _ _ _ _ _ _ _ (number _) _ _ _ _ _ _ _ _ _ never = grind_qf
+
+-- ## What a line leaves as it was
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
+    (room : low + layout.span < 2 ^ 64) (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared layout a)
+    (alike : Alike base low outer layout Shared permissions k c d) (marks : Marks) (place : ℕ) (is_shared : Shared place) where
+  one-missed : (a size : ℕ) → ((offset : ℕ) → offset < size → ¬ Shared (a + offset)) → (place < a) ⊎ (a + size ≤ place)
+  one-missed a size misses = by_test (ltb place a) refl (leb (a + size) place) refl
+    where
+      by_test : (before : Bool) → ltb place a ≡ before → (behind : Bool) → leb (a + size) place ≡ behind → (place < a) ⊎ (a + size ≤ place)
+      by_test true is _ _ = inl grind_qf
+      by_test false _ true is = inr grind_qf
+      by_test false before false behind =
+          let from : a ≤ place = grind_qf in
+          let to : place < a + size = grind_qf in
+          let e : a + (place - a) ≡ place = omega in
+          absurd (misses (place - a) omega (subst Shared (sym e) is_shared))
+
+  own-missed : (v : Value) (a b size : ℕ) → Agrees base low outer layout v a b → is_own [] layout v size ≡ true → (place < a) ⊎ (a + size ≤ place)
+  own-missed (frame j) a _ size (here, _, _) is =
+      let within : j + size ≤ layout.span = grind_qf in
+      by_side (off_stack place is_shared) within here
+    where
+      by_side : Elsewhere base low Shared layout place → j + size ≤ layout.span → a ≡ low + j → (place < a) ⊎ (a + size ≤ place)
+      by_side (inl lower) within here = inl omega
+      by_side (inr upper) within here = inr omega
+  own-missed secret _ _ _ _ never = grind_qf
+  own-missed public _ _ _ _ never = grind_qf
+  own-missed (saved _) _ _ _ _ never = grind_qf
+  own-missed (kept _) _ _ _ _ never = grind_qf
+  own-missed (beyond _ _) _ _ _ _ never = grind_qf
+  own-missed (code _) _ _ _ _ never = grind_qf
+  own-missed home _ _ _ _ never = grind_qf
+  own-missed (number _) _ _ _ _ never = grind_qf
+
+  then-missed : (one other : List Event) → Misses place one → Misses place other → Misses place (one ++ other)
+  then-missed [] _ _ more = more
+  then-missed (writes _ _ ∷ rest) other (this, others) more = (this, then-missed rest other others more)
+  then-missed (runs _ ∷ rest) other others more = then-missed rest other others more
+  then-missed (reads _ _ ∷ rest) other others more = then-missed rest other others more
+  then-missed (prefetches _ ∷ rest) other others more = then-missed rest other others more
+  then-missed (depends_on _ _ ∷ rest) other others more = then-missed rest other others more
+  then-missed (hidden ∷ rest) other others more = then-missed rest other others more
+
+  reading-missed : (from : List Src) → Misses place (reading c from)
+  reading-missed [] = tt
+  reading-missed (mem _ _ ∷ rest) = reading-missed rest
+  reading-missed (gpr _ ∷ rest) = reading-missed rest
+  reading-missed (vec _ ∷ rest) = reading-missed rest
+  reading-missed (mask _ ∷ rest) = reading-missed rest
+  reading-missed (literal _ ∷ rest) = reading-missed rest
+  reading-missed (whole _ _ ∷ rest) = reading-missed rest
+  reading-missed (counted _ _ ∷ rest) = reading-missed rest
+  reading-missed (spread _ ∷ rest) = reading-missed rest
+  reading-missed (address_of _ ∷ rest) = reading-missed rest
+
+  writing-missed : (to : List Dst) → WritesAsMarked base low Shared layout marks c d to → all_spare layout marks.guarded k to ≡ true → Misses place (writing c to)
+  writing-missed [] _ _ = tt
+  writing-missed (to_mem m size ∷ rest) (this, more) is =
+      let (one, others) = both (marks.guarded || is_own [] layout (locate layout k m) size) _ is in
+      (by_mark marks.guarded refl one, writing-missed rest more others)
+    where
+      by_mark : (guarded : Bool) → marks.guarded ≡ guarded → (guarded || is_own [] layout (locate layout k m) size) ≡ true
+          → (place < address c.gpr m) ⊎ (address c.gpr m + size ≤ place)
+      by_mark true marked _ = one-missed (address c.gpr m) size (λ offset inside. (this offset inside).1 marked)
+      by_mark false _ its_own =
+          own-missed (locate layout k m) (address c.gpr m) (address d.gpr m) size (locate-agrees base low outer layout room Shared permissions k c d alike m) its_own
+  writing-missed (to_gpr _ ∷ rest) (_, more) is = writing-missed rest more is
+  writing-missed (to_vec _ ∷ rest) (_, more) is = writing-missed rest more is
+  writing-missed (to_whole _ ∷ rest) (_, more) is = writing-missed rest more is
+  writing-missed (to_mask _ ∷ rest) (_, more) is = writing-missed rest more is
+  writing-missed (to_counted _ _ ∷ rest) (_, more) is = writing-missed rest more is
+  writing-missed (to_spread _ ∷ rest) (_, more) is = writing-missed rest more is
+
+  operands-missed : (is_steady with_flags : Bool) (row : Micro) → Misses place (operands c is_steady with_flags row)
+  operands-missed true _ _ = tt
+  operands-missed false _ _ = tt
+
+  row-missed : (is_steady with_flags : Bool) (row : Micro) → WritesAsMarked base low Shared layout marks c d row.writes
+      → all_spare layout marks.guarded k row.writes ≡ true → Misses place (row_shows c is_steady with_flags row)
+  row-missed is_steady with_flags row marked is =
+      then-missed (reading c row.reads) _ (reading-missed row.reads)
+        (then-missed (writing c row.writes) _ (writing-missed row.writes marked is) (operands-missed is_steady with_flags row))
+
+  push-missed : (v : Value) → Agrees base low outer layout v (c.gpr rsp) (d.gpr rsp) → has_room [] layout v ≡ true
+      → Misses place [ writes ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) 8 ]
+  push-missed (frame top) (here, _, inside) is =
+      let above : 8 ≤ top = grind_qf in
+      let e : (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 ≡ low + (top - 8) = omega in
+      (by_side (off_stack place is_shared) above e, tt)
+    where
+      by_side : Elsewhere base low Shared layout place → 8 ≤ top → (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 ≡ low + (top - 8)
+          → (place < (c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64) ⊎ ((c.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64 + 8 ≤ place)
+      by_side (inl lower) above e = inl (rw e omega)
+      by_side (inr upper) above e = inr (rw e omega)
+  push-missed secret _ never = grind_qf
+  push-missed public _ never = grind_qf
+  push-missed (saved _) _ never = grind_qf
+  push-missed (kept _) _ never = grind_qf
+  push-missed (beyond _ _) _ never = grind_qf
+  push-missed (code _) _ never = grind_qf
+  push-missed home _ never = grind_qf
+  push-missed (number _) _ never = grind_qf
+
+  pub public-missed : (steady : Op → Bool) (inst : Inst) → AsMarked base low Shared layout marks c d inst → spares_public layout marks k inst ≡ true
+      → Misses place (shows c steady inst)
+  public-missed steady (Inst.Op _ op) (_, marked) is = then-missed (hints c op) _ (hints-missed op) (row-missed (steady op) (reads_flags op) (meaning op) marked is)
+    where
+      hints-missed : (op : Op) → Misses place (hints c op)
+      hints-missed (Op.Prefetch _) = tt
+      hints-missed _ = tt
+  public-missed _ (Inst.Sync o w m r) (_, marked) is = row-missed false false (synced o (width w) m r) marked is
+  public-missed _ (Inst.Push _) _ is = push-missed (value_of layout k rsp) (alike.values rsp) is
+  public-missed _ (Inst.Call _) _ is = push-missed (value_of layout k rsp) (alike.values rsp) is
+  public-missed _ (Inst.CallTo _) _ is = push-missed (value_of layout k rsp) (alike.values rsp) is
+  public-missed _ (Inst.Pop _) _ _ = tt
+  public-missed _ Inst.Ret _ _ = tt
+  public-missed _ (Inst.Jmp _) _ _ = tt
+  public-missed _ (Inst.Jcc _ _) _ _ = tt
+  public-missed _ (Inst.JmpTo _) _ _ = tt
+  public-missed _ (Inst.LeaRip _ _) _ _ = tt
+  public-missed _ Inst.Ud2 _ _ = tt
+  public-missed _ Inst.Vzeroupper _ _ = tt
+  public-missed _ Inst.Pause _ _ = tt

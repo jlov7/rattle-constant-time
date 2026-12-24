@@ -41,6 +41,8 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) where
     pub public_parameters : (r : ℕ)
         → is_public (get_or parameters r Value.secret) ≡ true
         → s.core.gpr r ≡ t.core.gpr r
+    -- A parameter that the certificate gives as a number, such as the length of a key, is that number.
+    pub numbers : (r n : ℕ) → get_or parameters r Value.secret ≡ Value.number n → s.core.gpr r ≡ n
     -- Those that are passed on the stack, above the return address.
     pub public_arguments : (i : ℕ)
         → get_or arguments i false ≡ true
@@ -91,6 +93,8 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) where
         ((offset : ℕ) → offset < size → marks.constant ≡ true → Shared (address c.gpr m + offset))
         × (marks.released ≡ true
           → load_bytes c.mem size (address c.gpr m) ≡ load_bytes d.mem size (address d.gpr m))
+        × ((n : ℕ) → marks.reads ≡ some n
+          → (load_bytes c.mem size (address c.gpr m) ≡ n) × (load_bytes d.mem size (address d.gpr m) ≡ n))
     ReadAsMarked _ = Unit {0}
 
     abbrev pub WritesAsMarked : List Dst → Type 0

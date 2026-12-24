@@ -9,12 +9,12 @@ Rattle
   https://github.com/anthropics/rattle, commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
   Copyright 2026 Anthropic PBC. Apache License 2.0, the same text as LICENSE.
   proof/src/Ordinary.antt has a record and three lemmas from it, and is modified. x25519/library.elf,
-  ed448/library.elf and sha3/library.elf have parts of its standard library, compiled.
+  ed448/library.elf, sha3/library.elf and mlkem/library.elf have parts of its standard library, compiled.
 
 rattle-x25519
   https://github.com/mikekelly/rattle-x25519, commit aa7dc37391d087467352f258f82ad1fdb52818e5
   x25519/library.elf is compiled from it, and proof/src/X25519.antt and
-  proof/src/PublicKey.antt have some of the same code as numbers.
+  proof/src/PublicKey.antt have some of the same code as numbers. mlkem/library.elf has it compiled in too.
 
     MIT License
 
@@ -53,6 +53,18 @@ fiat-crypto
   Copyright the fiat-crypto authors. MIT OR Apache-2.0 OR BSD-1-Clause, used here under Apache-2.0, the same text as LICENSE.
   The field arithmetic of rattle-ed448 is ported from it, with changes that it lists.
 
+rattle-mlkem
+  https://github.com/mikekelly/rattle-mlkem, commit b0bbcae2a159e01e3d719e0d696e0fb895dfe6e5
+  Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
+  mlkem/library.elf has it compiled in, and proof/src/MlKem8.antt, MlKem24.antt, MlKem40.antt and MlKem56.antt have some of the
+  same code as numbers.
+
+rattle-x25519mlkem768
+  https://github.com/mikekelly/rattle-x25519mlkem768, commit ce6e014385665beda3cb3e07221e16e95f16a511
+  Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
+  mlkem/library.elf is compiled from it, with rattle-mlkem, rattle-x25519 and rattle-sha3 at the commits given here, and not
+  at those that it names.
+
 rattle-sha3
   https://github.com/mikekelly/rattle-sha3, commit 74185faa48d67e42f3b32d1404e2fdb7fa183626
   Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
@@ -62,4 +74,4 @@ rattle-sha3
 Microsoft SymCrypt
   https://github.com/microsoft/SymCrypt, commit c2e575ace0ea4b6b7a4184c1f19b81d1d5b2b5be
   Copyright (c) Microsoft Corporation. All rights reserved. MIT License, with the same permission notice and disclaimer as
-  for rattle-x25519 above. rattle-sha3 is ported from it, with changes that it lists.
+  for rattle-x25519 above. rattle-sha3 and rattle-mlkem are ported from it, with changes that they list.

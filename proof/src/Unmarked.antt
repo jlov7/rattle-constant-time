@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from Timing.Checker use Certificate, Node, Part
 from Timing.Known use Layout, Marks, Stretch
-from Timing.Relation use both
+from Timing.Relation use is_no_number, both
 from Timing.Statement use
     AsMarked, Position, ReadsAsMarked, Spares, Then, Vouched, VouchedLine, VouchedNext, VouchedNode, VouchedOn, WritesAsMarked
 from Timing.Watched use
@@ -28,12 +28,12 @@ never : false ≡ true → ⊥
 never is = grind_qf
 
 abbrev pub no_marks : Marks
-no_marks = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = none }
+no_marks = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = none; reads = none }
 
 mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (c d : Core) where
   no-reads : (from : List Src) → ReadsAsMarked base low Shared layout no_marks c d from
   no-reads [] = tt
-  no-reads (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is)), no-reads rest)
+  no-reads (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is), λ _ is. absurd (is_no_number is)), no-reads rest)
   no-reads (gpr _ ∷ rest) = (tt, no-reads rest)
   no-reads (vec _ ∷ rest) = (tt, no-reads rest)
   no-reads (mask _ ∷ rest) = (tt, no-reads rest)
@@ -70,7 +70,7 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (c d : Core) 
   as-unmarked (Inst.Pop _) = tt
 
 abbrev pub is_unmarked : Marks → Bool
-is_unmarked marks = not (is_some marks.stray) && (not marks.guarded && (not marks.constant && (not marks.released && (not marks.never && not (is_some marks.jumps)))))
+is_unmarked marks = not (is_some marks.stray) && (not marks.guarded && (not marks.constant && (not marks.released && (not marks.never && (not (is_some marks.jumps) && not (is_some marks.reads))))))
 
 abbrev pub all_unmarked : Tree Node → Bool
 all_unmarked leaf = true
@@ -85,18 +85,19 @@ is_alone it = is_leaf it.others && all_unmarked it.main.nodes
     is_leaf _ = false
 
 pub no-marks-there : (marks : Marks) → is_unmarked marks ≡ true → marks ≡ no_marks
-no-marks-there marks is = by_parts marks.stray marks.guarded marks.constant marks.released marks.never marks.jumps is
+no-marks-there marks is = by_parts marks.stray marks.guarded marks.constant marks.released marks.never marks.jumps marks.reads is
   where
-    by_parts : (stray : Option Stretch) (guarded constant released no_run : Bool) (jumps : Option (List ℕ))
-        → (not (is_some stray) && (not guarded && (not constant && (not released && (not no_run && not (is_some jumps)))))) ≡ true
-        → record { stray = stray; guarded = guarded; constant = constant; released = released; never = no_run; jumps = jumps } ≡ no_marks
-    by_parts none false false false false none _ = refl
-    by_parts (some _) _ _ _ _ _ never = grind_qf
-    by_parts none true _ _ _ _ never = grind_qf
-    by_parts none false true _ _ _ never = grind_qf
-    by_parts none false false true _ _ never = grind_qf
-    by_parts none false false false true _ never = grind_qf
-    by_parts none false false false false (some _) never = grind_qf
+    by_parts : (stray : Option Stretch) (guarded constant released no_run : Bool) (jumps : Option (List ℕ)) (reads : Option ℕ)
+        → (not (is_some stray) && (not guarded && (not constant && (not released && (not no_run && (not (is_some jumps) && not (is_some reads))))))) ≡ true
+        → record { stray = stray; guarded = guarded; constant = constant; released = released; never = no_run; jumps = jumps; reads = reads } ≡ no_marks
+    by_parts none false false false false none none _ = refl
+    by_parts (some _) _ _ _ _ _ _ never = grind_qf
+    by_parts none true _ _ _ _ _ never = grind_qf
+    by_parts none false true _ _ _ _ never = grind_qf
+    by_parts none false false true _ _ _ never = grind_qf
+    by_parts none false false false true _ _ never = grind_qf
+    by_parts none false false false false (some _) _ never = grind_qf
+    by_parts none false false false false none (some _) never = grind_qf
 
 no-calls : (calls : Option ℕ) → not (is_some calls) ≡ true → calls ≡ none
 no-calls none _ = refl

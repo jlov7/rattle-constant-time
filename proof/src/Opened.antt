@@ -1,0 +1,1051 @@
+-- Loads of what is public through a pointer that a function was given.
+--
+-- A length, or the address of a buffer, is often read from memory, and then the time depends on it. A mark on such a load
+-- claims that it reads only what both runs share. If it reads at a fixed distance from what a parameter held on entry, then
+-- the caller can say so: these bytes, from that pointer on, are public. What a function passes on to one that it calls is
+-- checked, as it is for stores (Pointed). Nothing is claimed of any other byte, so what is beside a length can be secret.
+--
+-- A secret can be stored beside what is public. A mark on such a store claims that it misses all that both runs share. If it
+-- goes to a fixed distance from what a parameter held on entry, then the caller can say so too: none of these bytes is public.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Calls use Waits, counts-above
+from Timing.Checker use Certificate, Left, Node, Part, check, enters, others_hold, part_at, part_holds
+from Timing.Discharge use discharged
+from Timing.GivenBytes use all_give, loads_give, number_fine, is_that, given_by, Given
+from Timing.Known use
+    Ahead, Known, Layout, Marks, Slot, Stretch, Value, beyond, code, follow, frame, home, kept, locate, number, public, saved, secret, value_of
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.Pointed use
+    address-small, Clear, CountsOnSlots, Extent, Free, OffStack, Reach, all_handed, all_known, all_through, goes_through, has_room, is_given, is_handed, is_own, is_within, misses_all,
+    reached_by, stores_known, stores_through
+from Timing.Relation use is_no_number, Agrees, Alike, Entered, SlotsAgree, both, locate-agrees
+from Timing.Sound use Care, Meets, certified_by, meets-first
+from Timing.Statement use
+    AsMarked, Comparable, Counts, Elsewhere, InSlots, Placed, Position, ReadsAsMarked, Spares, StaysIn, Vouched, Waiting, WritesAsMarked
+from Timing.Together use Careful, are_inside, same-to-a-watcher
+from Timing.Unmarked use as-unmarked, no_marks, nothing-waits
+from Timing.Watched use
+    Code, Event, Line, Tree, below_top, depends_on, fork, hidden, hints, leaf, look_up, operands, prefetches, reading, reads, row_shows, runs, shows,
+    watched, writes, writing
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use synced
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Micro, Src
+from Rattle.x64.specs.State use Core, State, address, rsp
+from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Options use is_some
+from RattleLemmas.Instructions use
+    address_of, counted, gpr, literal, mask, mem, spread, to_counted, to_gpr, to_mask, to_mem, to_spread, to_vec,
+    to_whole, vec, whole
+from RattleLemmas.Memory use load_bytes, Permission
+from RattleLemmas.Widths use of_ℤ, w64
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- For each function of a certificate, by its number, which bytes it takes to be public. As for `Reach`.
+mod _ (extents : List Extent) (layout : Layout) where
+  abbrev pub all_open : Known → List Src → Bool
+  all_open _ [] = true
+  all_open k (mem m size ∷ rest) = goes_through extents layout k m size && all_open k rest
+  all_open k (_ ∷ rest) = all_open k rest
+
+  abbrev pub loads_open : Known → Inst → Bool
+  loads_open k (Inst.Op _ op) = all_open k (meaning op).reads
+  loads_open k (Inst.Sync o w m r) = all_open k (synced o (width w) m r).reads
+  loads_open _ _ = true
+
+  -- All that the called function takes to be public is part of what this one does.
+  abbrev pub all_passed : Known → List Extent → Bool
+  all_passed _ [] = true
+  all_passed k (e ∷ rest) = (leb e.from e.to && is_given extents (value_of layout k e.register) e.from (e.to - e.from)) && all_passed k rest
+
+-- For each function of a certificate, by its number, which bytes it takes not to be public. As for `Reach`.
+mod _ (extents : List Extent) (layout : Layout) where
+  -- Nothing on a function's own part of the stack is public, so it can hand over any of that.
+  abbrev pub is_beside : Value → (from to : ℕ) → Bool
+  is_beside (frame k) from to = leb (k + to) layout.span
+  is_beside v from to = leb from to && is_given extents v from (to - from)
+
+  abbrev pub all_beside : Known → List Extent → Bool
+  all_beside _ [] = true
+  all_beside k (e ∷ rest) = is_beside (value_of layout k e.register) e.from e.to && all_beside k rest
+
+-- No byte is said to be public and not to be, through the same register. Else no call would meet the condition.
+abbrev pub misses_each : Extent → List Extent → Bool
+misses_each _ [] = true
+misses_each e (o ∷ rest) = (not (eqb e.register o.register) || (leb e.to o.from || leb o.to e.from)) && misses_each e rest
+
+abbrev pub no_clash : (ours unshared : List Extent) → Bool
+no_clash [] _ = true
+no_clash (e ∷ rest) unshared = misses_each e unshared && no_clash rest unshared
+
+-- Nothing is claimed of the line but where it stores, and that what it loads is public.
+abbrev pub only_memory : Marks → Bool
+only_memory marks = not marks.released && (not marks.never && (not (is_some marks.jumps) && not (is_some marks.reads)))
+
+-- Or what it loads.
+abbrev pub only_loads : Marks → Bool
+only_loads marks = not marks.released && (not marks.never && not (is_some marks.jumps))
+
+mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) where
+  abbrev pub hands_at : (extents ours unshared : List Extent) (part : Part) (callee : ℕ) (there : Ahead) (g : Part) → Value → Option Node → Bool
+  hands_at extents ours unshared part callee there g (frame top) (some onto) =
+      not (eqb callee 0)
+      && (all_handed extents part.layout there.known onto.known.slots (top - g.layout.depth + g.layout.span) (reached_by reach callee)
+        && (all_passed ours part.layout there.known (reached_by told callee)
+          && all_beside unshared part.layout there.known (reached_by apart callee)))
+  hands_at _ _ _ _ _ _ _ _ _ = false
+
+  abbrev pub hands_to : (extents ours unshared : List Extent) (part : Part) (callee : ℕ) → Option (List Ahead) → (ahead : List ℕ) → Option Part → Bool
+  hands_to extents ours unshared part callee (some (there ∷ [])) (onto ∷ []) (some g) =
+      hands_at extents ours unshared part callee there g (value_of part.layout there.known rsp) (look_up part.nodes onto)
+  hands_to _ _ _ _ _ _ _ _ = false
+
+  abbrev pub calls_fine : (nth : ℕ) → Part → Node → Line → Option ℕ → Bool
+  calls_fine _ _ _ _ none = true
+  calls_fine nth part node line (some callee) =
+      hands_to (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee (follow part.layout steady node.marks line.inst line.next node.known) node.ahead (part_at it callee)
+
+mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) where
+  abbrev pub is_open_with : (nth : ℕ) → Part → Node → Option Line → Bool
+  is_open_with _ _ _ none = true
+  is_open_with nth part node (some line) =
+      (only_loads node.marks && number_fine given nth part.layout node.known node.marks.reads line.inst)
+      && ((not (is_some node.marks.stray) || stores_through (reached_by reach nth) part.layout node.known line.inst)
+        && ((eqb nth 0 || stores_known (reached_by reach nth) part.layout node.known line.inst)
+          && ((not node.marks.constant || loads_open (reached_by told nth) part.layout node.known line.inst)
+            && ((not node.marks.guarded || stores_through (reached_by apart nth) part.layout node.known line.inst)
+              && calls_fine steady it reach told apart nth part node line node.calls))))
+
+  abbrev pub nodes_open_with : (nth : ℕ) → Part → Code → Tree Node → Bool
+  nodes_open_with _ _ _ leaf = true
+  nodes_open_with nth part lines (fork _ node less more) =
+      is_open_with nth part node (look_up lines node.at) && (nodes_open_with nth part lines less && nodes_open_with nth part lines more)
+
+  abbrev pub others_open_with : Code → Tree Part → Bool
+  others_open_with _ leaf = true
+  others_open_with lines (fork key part less more) =
+      nodes_open_with (suc key) part lines part.nodes && (others_open_with lines less && others_open_with lines more)
+
+  abbrev pub all_opened_with : Code → Bool
+  all_opened_with lines = no_clash (reached_by told 0) (reached_by apart 0) && (nodes_open_with 0 it.main lines it.main.nodes && others_open_with lines it.others)
+
+-- With no bytes given.
+abbrev pub all_opened : (steady : Op → Bool) → Certificate → (reach told apart : Reach) → Code → Bool
+all_opened steady it reach told apart = all_opened_with steady it reach told apart []
+
+-- ## What the check says of one line
+
+never : false ≡ true → ⊥
+never is = grind_qf
+
+abbrev pub only : Option Stretch → (guarded constant : Bool) → Marks
+only stray guarded constant = record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none; reads = none }
+
+pub only-that : (marks : Marks) → only_memory marks ≡ true → marks ≡ only marks.stray marks.guarded marks.constant
+only-that marks is = by_parts marks.released marks.never marks.jumps marks.reads is
+  where
+    by_parts : (released no_run : Bool) (jumps : Option (List ℕ)) (reads : Option ℕ)
+        → (not released && (not no_run && (not (is_some jumps) && not (is_some reads)))) ≡ true
+        → record { stray = marks.stray; guarded = marks.guarded; constant = marks.constant; released = released; never = no_run; jumps = jumps; reads = reads }
+          ≡ only marks.stray marks.guarded marks.constant
+    by_parts false false none none _ = refl
+    by_parts true _ _ _ never = grind_qf
+    by_parts false true _ _ never = grind_qf
+    by_parts false false (some _) _ never = grind_qf
+    by_parts false false none (some _) never = grind_qf
+
+abbrev only_with : Option Stretch → (guarded constant : Bool) → (figure : Option ℕ) → Marks
+only_with stray guarded constant figure = record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none; reads = figure }
+
+only-with-that : (marks : Marks) → only_loads marks ≡ true → marks ≡ only_with marks.stray marks.guarded marks.constant marks.reads
+only-with-that marks is = by_parts marks.released marks.never marks.jumps is
+  where
+    by_parts : (released no_run : Bool) (jumps : Option (List ℕ))
+        → (not released && (not no_run && not (is_some jumps))) ≡ true
+        → record { stray = marks.stray; guarded = marks.guarded; constant = marks.constant; released = released; never = no_run; jumps = jumps; reads = marks.reads }
+          ≡ only_with marks.stray marks.guarded marks.constant marks.reads
+    by_parts false false none _ = refl
+    by_parts true _ _ never = grind_qf
+    by_parts false true _ never = grind_qf
+    by_parts false false (some _) never = grind_qf
+
+pub then-so : (a b : Bool) → a ≡ true → (not a || b) ≡ true → b ≡ true
+then-so true _ _ is = is
+then-so false _ never _ = grind_qf
+
+same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same-key _ _ is = grind_qf
+
+mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (lines : Code) where
+  pub node-open : (nth : ℕ) (part : Part) (nodes : Tree Node) (name : ℕ) (node : Node)
+      → nodes_open_with steady it reach told apart given nth part lines nodes ≡ true
+      → look_up nodes name ≡ some node
+      → is_open_with steady it reach told apart given nth part node (look_up lines node.at) ≡ true
+  node-open _ _ leaf _ _ _ never = grind_qf
+  node-open nth part (fork key here less more) name node is found =
+      let (this, is) = both (is_open_with steady it reach told apart given nth part here (look_up lines here.at)) _ is in
+      let (left, right) = both (nodes_open_with steady it reach told apart given nth part lines less) _ is in
+      by_key (eqb name key) (ltb name key) this (node-open nth part less name node left)
+        (node-open nth part more name node right) found
+    where
+      by_key : (at_key below : Bool)
+          → is_open_with steady it reach told apart given nth part here (look_up lines here.at) ≡ true
+          → (look_up less name ≡ some node → is_open_with steady it reach told apart given nth part node (look_up lines node.at) ≡ true)
+          → (look_up more name ≡ some node → is_open_with steady it reach told apart given nth part node (look_up lines node.at) ≡ true)
+          → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some node
+          → is_open_with steady it reach told apart given nth part node (look_up lines node.at) ≡ true
+      by_key true _ this _ _ found =
+          subst (λ (n : Node). is_open_with steady it reach told apart given nth part n (look_up lines n.at) ≡ true) (some-injective _ _ found) this
+      by_key false true _ left _ found = left found
+      by_key false false _ _ right found = right found
+
+  pub other-open : (others : Tree Part) (key : ℕ) (part : Part)
+      → others_open_with steady it reach told apart given lines others ≡ true
+      → look_up others key ≡ some part
+      → nodes_open_with steady it reach told apart given (suc key) part lines part.nodes ≡ true
+  other-open leaf _ _ _ never = grind_qf
+  other-open (fork key here less more) name part is found =
+      let (this, is) = both (nodes_open_with steady it reach told apart given (suc key) here lines here.nodes) _ is in
+      let (left, right) = both (others_open_with steady it reach told apart given lines less) _ is in
+      by_key (eqb name key) refl (ltb name key) this (other-open less name part left) (other-open more name part right) found
+    where
+      by_key : (at_key : Bool) → eqb name key ≡ at_key → (below : Bool)
+          → nodes_open_with steady it reach told apart given (suc key) here lines here.nodes ≡ true
+          → (look_up less name ≡ some part → nodes_open_with steady it reach told apart given (suc name) part lines part.nodes ≡ true)
+          → (look_up more name ≡ some part → nodes_open_with steady it reach told apart given (suc name) part lines part.nodes ≡ true)
+          → cond at_key (some here) (cond below (look_up less name) (look_up more name)) ≡ some part
+          → nodes_open_with steady it reach told apart given (suc name) part lines part.nodes ≡ true
+      by_key true e _ this _ _ found =
+          subst (λ (p : Part). nodes_open_with steady it reach told apart given (suc name) p lines p.nodes ≡ true) (some-injective _ _ found)
+            (subst (λ k. nodes_open_with steady it reach told apart given (suc k) here lines here.nodes ≡ true) (sym (same-key name key e)) this)
+      by_key false _ true _ left _ found = left found
+      by_key false _ false _ _ right found = right found
+
+  pub line-open : all_opened_with steady it reach told apart given lines ≡ true
+      → (nth : ℕ) (part : Part) (name : ℕ) (node : Node)
+      → part_at it nth ≡ some part
+      → look_up part.nodes name ≡ some node
+      → is_open_with steady it reach told apart given nth part node (look_up lines node.at) ≡ true
+  line-open is zero part name node found there =
+      let (_, is) = both (no_clash (reached_by told 0) (reached_by apart 0)) _ is in
+      let e : it.main ≡ part = some-injective _ _ found in
+      node-open 0 part part.nodes name node
+        (subst (λ (p : Part). nodes_open_with steady it reach told apart given 0 p lines p.nodes ≡ true) e
+          (both (nodes_open_with steady it reach told apart given 0 it.main lines it.main.nodes) _ is).0) there
+  line-open is (suc key) part name node found there =
+      let (_, is) = both (no_clash (reached_by told 0) (reached_by apart 0)) _ is in
+      node-open (suc key) part part.nodes name node
+        (other-open it.others key part (both (nodes_open_with steady it reach told apart given 0 it.main lines it.main.nodes) _ is).1 found) there
+
+-- ## What a load gives
+
+abbrev pub AllGive : (n : ℕ) (c d : Core) → List Src → Type 0
+AllGive _ _ _ [] = Unit {0}
+AllGive n c d (mem m size ∷ rest) =
+    ((load_bytes c.mem size (address c.gpr m) ≡ n) × (load_bytes d.mem size (address d.gpr m) ≡ n)) × AllGive n c d rest
+AllGive n c d (_ ∷ rest) = AllGive n c d rest
+
+abbrev pub LoadsGive : (n : ℕ) (c d : Core) → Inst → Type 0
+LoadsGive n c d (Inst.Op _ op) = AllGive n c d (meaning op).reads
+LoadsGive n c d (Inst.Sync o w m r) = AllGive n c d (synced o (width w) m r).reads
+LoadsGive _ _ _ _ = Unit {0}
+
+-- ## What is promised
+
+-- Something that is so of all those bytes.
+abbrev pub All : (P : ℕ → Type 0) → (first : ℕ → ℕ) → List Extent → Type 0
+All _ _ [] = Unit {0}
+All P first (e ∷ rest) =
+    ((at offset : ℕ) → e.from ≤ at → at + offset < e.to → P ((first e.register + at) % 2 ^ 64 + offset)) × All P first rest
+
+mod _ (base : ℕ) (Shared : ℕ → Type 0) where
+  cleared : (P : ℕ → Type 0) (first : ℕ → ℕ) (extents : List Extent) (r from size : ℕ)
+      → All P first extents
+      → is_within extents r from size ≡ true
+      → (at offset : ℕ) → from ≤ at → at + offset < from + size
+      → P ((first r + at) % 2 ^ 64 + offset)
+  cleared _ _ [] _ _ _ _ never _ _ _ _ = grind_qf
+  cleared P first (e ∷ rest) r from size (clear, others) is at offset above below =
+      by_first (eqb e.register r && (leb e.from from && leb (from + size) e.to)) refl is
+        (λ is. cleared P first rest r from size others is at offset above below)
+    where
+      by_first : (here : Bool)
+          → (eqb e.register r && (leb e.from from && leb (from + size) e.to)) ≡ here
+          → (here || is_within rest r from size) ≡ true
+          → (is_within rest r from size ≡ true → P ((first r + at) % 2 ^ 64 + offset))
+          → P ((first r + at) % 2 ^ 64 + offset)
+      by_first true here _ _ =
+          let (same, here) = both (eqb e.register r) _ here in
+          let (left, right) = both (leb e.from from) _ here in
+          let left : e.from ≤ from = grind_qf in
+          let right : from + size ≤ e.to = grind_qf in
+          subst (λ q. P ((first q + at) % 2 ^ 64 + offset)) (same-key _ _ same) (clear at offset omega omega)
+      by_first false _ is later = later is
+
+  -- The same of a value that is known to be a parameter, or so far above one.
+  given-clear : (P : ℕ → Type 0) (low : ℕ) (layout : Layout) (outer : Entered) (extents : List Extent) (v : Value) (a b from size : ℕ)
+      → All P outer.one extents
+      → Agrees base low outer layout v a b
+      → is_given extents v from size ≡ true
+      → (at offset : ℕ) → from ≤ at → at + offset < from + size
+      → P ((a + at) % 2 ^ 64 + offset)
+  given-clear P low layout outer extents (kept r) a b from size clear (_, inl (p, _)) is at offset above below =
+      rw p (cleared P outer.one extents r from size clear is at offset above below)
+  given-clear P low layout outer extents (kept r) a b from size clear (_, inr (p, _)) is at offset above below =
+      let e : (a + at) % 2 ^ 64 + offset ≡ (outer.one r + at) % 2 ^ 64 + offset = omega in
+      rw e (cleared P outer.one extents r from size clear is at offset above below)
+  given-clear P low layout outer extents (beyond r k) a b from size clear (_, p) is at offset above below =
+      let e : (a + at) % 2 ^ 64 + offset ≡ (outer.one r + (k + at)) % 2 ^ 64 + offset = omega in
+      rw e (cleared P outer.one extents r (k + from) size clear is (k + at) offset omega omega)
+  given-clear _ _ _ _ _ secret _ _ _ _ _ _ never _ _ _ _ = grind_qf
+  given-clear _ _ _ _ _ public _ _ _ _ _ _ never _ _ _ _ = grind_qf
+  given-clear _ _ _ _ _ (saved _) _ _ _ _ _ _ never _ _ _ _ = grind_qf
+  given-clear _ _ _ _ _ (frame _) _ _ _ _ _ _ never _ _ _ _ = grind_qf
+  given-clear _ _ _ _ _ (code _) _ _ _ _ _ _ never _ _ _ _ = grind_qf
+  given-clear _ _ _ _ _ home _ _ _ _ _ _ never _ _ _ _ = grind_qf
+  given-clear _ _ _ _ _ (number _) _ _ _ _ _ _ never _ _ _ _ = grind_qf
+
+  -- ## What a line claims
+
+  mod _ (low : ℕ) (layout : Layout) (room : low + layout.span < 2 ^ 64) (waiting : List Waiting) (outer : Entered) (extents ours unshared : List Extent)
+      (permissions : ℕ → Permission) (k : Known) (c d : Core)
+      (clear : Clear base Shared low layout waiting outer.one extents) (opened : All Shared outer.one ours)
+      (beside : All (λ a. ¬ Shared a) outer.one unshared) (alike : Alike base low outer layout Shared permissions k c d) where
+    at_place : (P : ℕ → Type 0) (these : List Extent) → All P outer.one these
+        → (m : Mem) (size : ℕ)
+        → is_given these (locate layout k m) 0 size ≡ true
+        → (offset : ℕ) → offset < size
+        → P (address c.gpr m + offset)
+    at_place P these all m size is offset inside =
+        let small = address-small c.gpr m in
+        let e : (address c.gpr m + 0) % 2 ^ 64 + offset ≡ address c.gpr m + offset = omega in
+        subst P e
+          (given-clear P low layout outer these (locate layout k m) (address c.gpr m) (address d.gpr m) 0 size all
+            (locate-agrees base low outer layout room Shared permissions k c d alike m) is 0 offset omega omega)
+
+    through : (P : ℕ → Type 0) (these : List Extent) → All P outer.one these
+        → (m : Mem) (size : ℕ)
+        → goes_through these layout k m size ≡ true
+        → (offset : ℕ) → offset < size
+        → P (address c.gpr m + offset)
+    through P these all (Mem.Base b z) size is offset inside =
+        given-clear P low layout outer these (value_of layout k b.n) (c.gpr b.n) (d.gpr b.n) (of_ℤ w64 z) size all (alike.values b.n) is
+          (of_ℤ w64 z) offset omega omega
+    through P these all (Mem.Indexed b i f z) size is offset inside = at_place P these all (Mem.Indexed b i f z) size is offset inside
+    through P these all (Mem.Scaled i f z) size is offset inside = at_place P these all (Mem.Scaled i f z) size is offset inside
+
+    through-clear : (m : Mem) (size : ℕ)
+        → goes_through extents layout k m size ≡ true
+        → (offset : ℕ) → offset < size
+        → Free base Shared low layout waiting (address c.gpr m + offset)
+    through-clear = through (Free base Shared low layout waiting) extents clear
+
+    mod _ (stray : Option Stretch) (guarded constant : Bool) (figure : Option ℕ) where
+      stays : (a : ℕ) → Elsewhere base low Shared layout a → (stray : Option Stretch) → StaysIn base low Shared layout stray a
+      stays _ _ none = tt
+      stays _ off (some _) = inl off
+
+      writes-so : (to : List Dst)
+          → (is_some stray ≡ true → all_through extents layout k to ≡ true)
+          → (guarded ≡ true → all_through unshared layout k to ≡ true)
+          → WritesAsMarked base low Shared layout (only_with stray guarded constant figure) c d to
+      writes-so [] _ _ = tt
+      writes-so (to_mem m size ∷ rest) is misses =
+          (λ offset inside.
+              (by_stray offset inside stray is,
+                λ marked. through (λ a. ¬ Shared a) unshared beside m size (both (goes_through unshared layout k m size) _ (misses marked)).0 offset inside),
+            writes-so rest (λ marked. (both (goes_through extents layout k m size) _ (is marked)).1)
+              λ marked. (both (goes_through unshared layout k m size) _ (misses marked)).1)
+        where
+          by_stray : (offset : ℕ) → offset < size → (stray : Option Stretch)
+              → (is_some stray ≡ true → (goes_through extents layout k m size && all_through extents layout k rest) ≡ true)
+              → StaysIn base low Shared layout stray (address c.gpr m + offset)
+          by_stray _ _ none _ = tt
+          by_stray offset inside (some _) is =
+              inl (through-clear m size (both (goes_through extents layout k m size) _ (is refl)).0 offset inside).0
+      writes-so (to_gpr _ ∷ rest) is misses = (tt, writes-so rest is misses)
+      writes-so (to_vec _ ∷ rest) is misses = (tt, writes-so rest is misses)
+      writes-so (to_whole _ ∷ rest) is misses = (tt, writes-so rest is misses)
+      writes-so (to_mask _ ∷ rest) is misses = (tt, writes-so rest is misses)
+      writes-so (to_counted _ _ ∷ rest) is misses = (tt, writes-so rest is misses)
+      writes-so (to_spread _ ∷ rest) is misses = (tt, writes-so rest is misses)
+
+      -- The bytes that a marked line loads are among those that the caller calls public.
+      reads-so : (from : List Src)
+          → (constant ≡ true → all_open ours layout k from ≡ true)
+          → ((n : ℕ) → figure ≡ some n → AllGive n c d from)
+          → ReadsAsMarked base low Shared layout (only_with stray guarded constant figure) c d from
+      reads-so [] _ _ = tt
+      reads-so (mem m size ∷ rest) is give =
+          ((λ offset inside marked. through Shared ours opened m size (both (goes_through ours layout k m size) _ (is marked)).0 offset inside,
+              λ is. absurd (never is), λ n is. (give n is).0),
+            reads-so rest (λ marked. (both (goes_through ours layout k m size) _ (is marked)).1) λ n is. (give n is).1)
+      reads-so (gpr _ ∷ rest) is give = (tt, reads-so rest is give)
+      reads-so (vec _ ∷ rest) is give = (tt, reads-so rest is give)
+      reads-so (mask _ ∷ rest) is give = (tt, reads-so rest is give)
+      reads-so (literal _ ∷ rest) is give = (tt, reads-so rest is give)
+      reads-so (whole _ _ ∷ rest) is give = (tt, reads-so rest is give)
+      reads-so (counted _ _ ∷ rest) is give = (tt, reads-so rest is give)
+      reads-so (spread _ ∷ rest) is give = (tt, reads-so rest is give)
+      reads-so (address_of _ ∷ rest) is give = (tt, reads-so rest is give)
+
+      as-pointed : (inst : Inst)
+          → (is_some stray ≡ true → stores_through extents layout k inst ≡ true)
+          → (constant ≡ true → loads_open ours layout k inst ≡ true)
+          → (guarded ≡ true → stores_through unshared layout k inst ≡ true)
+          → ((n : ℕ) → figure ≡ some n → LoadsGive n c d inst)
+          → AsMarked base low Shared layout (only_with stray guarded constant figure) c d inst
+      as-pointed (Inst.Op _ op) is told misses give = (reads-so (meaning op).reads told give, writes-so (meaning op).writes is misses)
+      as-pointed (Inst.Sync o w m r) is told misses give =
+          (reads-so (synced o (width w) m r).reads told give, writes-so (synced o (width w) m r).writes is misses)
+      as-pointed (Inst.Jcc _ _) _ _ _ _ = λ is. absurd (never is)
+      as-pointed (Inst.Jmp _) _ _ _ _ = tt
+      as-pointed (Inst.JmpTo _) _ _ _ _ = tt
+      as-pointed (Inst.Call _) _ _ _ _ = tt
+      as-pointed (Inst.CallTo _) _ _ _ _ = tt
+      as-pointed Inst.Ret _ _ _ _ = tt
+      as-pointed (Inst.LeaRip _ _) _ _ _ _ = tt
+      as-pointed Inst.Ud2 _ _ _ _ = tt
+      as-pointed Inst.Vzeroupper _ _ _ _ = tt
+      as-pointed Inst.Pause _ _ _ _ = tt
+      as-pointed (Inst.Push _) _ _ _ _ = tt
+      as-pointed (Inst.Pop _) _ _ _ _ = tt
+
+    -- ## What it spares
+
+    abbrev Fine : List Event → Type 0
+    Fine = Spares base low Shared layout waiting
+
+    then-too : (first rest : List Event) → Fine first → Fine rest → Fine (first ++ rest)
+    then-too [] _ _ more = more
+    then-too (writes _ _ ∷ l) rest (here, fine) more = (here, then-too l rest fine more)
+    then-too (runs _ ∷ l) rest fine more = then-too l rest fine more
+    then-too (reads _ _ ∷ l) rest fine more = then-too l rest fine more
+    then-too (prefetches _ ∷ l) rest fine more = then-too l rest fine more
+    then-too (depends_on _ _ ∷ l) rest fine more = then-too l rest fine more
+    then-too (hidden ∷ l) rest fine more = then-too l rest fine more
+
+    reading-fine : (from : List Src) → Fine (reading c from)
+    reading-fine [] = tt
+    reading-fine (mem _ _ ∷ rest) = reading-fine rest
+    reading-fine (gpr _ ∷ rest) = reading-fine rest
+    reading-fine (vec _ ∷ rest) = reading-fine rest
+    reading-fine (mask _ ∷ rest) = reading-fine rest
+    reading-fine (literal _ ∷ rest) = reading-fine rest
+    reading-fine (whole _ _ ∷ rest) = reading-fine rest
+    reading-fine (counted _ _ ∷ rest) = reading-fine rest
+    reading-fine (spread _ ∷ rest) = reading-fine rest
+    reading-fine (address_of _ ∷ rest) = reading-fine rest
+
+    own-there : (v : Value) (a b size : ℕ)
+        → Agrees base low outer layout v a b
+        → is_own extents layout v size ≡ true
+        → (offset : ℕ) → offset < size
+        → Elsewhere base low Shared layout (a + offset) → ⊥
+    own-there (frame j) a b size (p, _, _) is offset inside (inl lower) = let is : j + size ≤ layout.span = grind_qf in omega
+    own-there (frame j) a b size (p, _, _) is offset inside (inr upper) = let is : j + size ≤ layout.span = grind_qf in omega
+    own-there secret _ _ _ _ never _ _ _ = grind_qf
+    own-there public _ _ _ _ never _ _ _ = grind_qf
+    own-there (saved _) _ _ _ _ never _ _ _ = grind_qf
+    own-there (kept _) _ _ _ _ never _ _ _ = grind_qf
+    own-there (beyond _ _) _ _ _ _ never _ _ _ = grind_qf
+    own-there (code _) _ _ _ _ never _ _ _ = grind_qf
+    own-there home _ _ _ _ never _ _ _ = grind_qf
+    own-there (number _) _ _ _ _ never _ _ _ = grind_qf
+
+    either : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+    either true _ _ = inl refl
+    either false _ is = inr is
+
+    writing-fine : (to : List Dst) → all_known extents layout k to ≡ true → Fine (writing c to)
+    writing-fine [] _ = tt
+    writing-fine (to_mem m size ∷ rest) is =
+        let (this, others) = both (is_own extents layout (locate layout k m) size || goes_through extents layout k m size) _ is in
+        (λ offset inside off.
+            by_place (either _ _ this) offset inside off,
+          writing-fine rest others)
+      where
+        by_place : (is_own extents layout (locate layout k m) size ≡ true) ⊎ (goes_through extents layout k m size ≡ true)
+            → (offset : ℕ) → offset < size
+            → Elsewhere base low Shared layout (address c.gpr m + offset)
+            → Counts waiting (address c.gpr m + offset) → ⊥
+        by_place (inl own) offset inside off = λ _.
+            own-there (locate layout k m) _ _ size (locate-agrees base low outer layout room Shared permissions k c d alike m) own offset inside off
+        by_place (inr through) offset inside _ = (through-clear m size through offset inside).1
+    writing-fine (to_gpr _ ∷ rest) is = writing-fine rest is
+    writing-fine (to_vec _ ∷ rest) is = writing-fine rest is
+    writing-fine (to_whole _ ∷ rest) is = writing-fine rest is
+    writing-fine (to_mask _ ∷ rest) is = writing-fine rest is
+    writing-fine (to_counted _ _ ∷ rest) is = writing-fine rest is
+    writing-fine (to_spread _ ∷ rest) is = writing-fine rest is
+
+    row-fine : (is_steady with_flags : Bool) (row : Micro) → all_known extents layout k row.writes ≡ true → Fine (row_shows c is_steady with_flags row)
+    row-fine is_steady with_flags row is =
+        then-too (reading c row.reads) _ (reading-fine row.reads)
+          (then-too (writing c row.writes) _ (writing-fine row.writes is) (by_steady is_steady))
+      where
+        by_steady : (is_steady : Bool) → Fine (operands c is_steady with_flags row)
+        by_steady true = tt
+        by_steady false = tt
+
+    push-fine : (v : Value) → Agrees base low outer layout v (c.gpr rsp) (d.gpr rsp) → has_room extents layout v ≡ true
+        → Fine [ writes (below_top c) 8 ]
+    push-fine (frame top) (p, _, within) is =
+        let is : 8 ≤ top = grind_qf in
+        (λ offset inside off _. by_side offset inside off, tt)
+      where
+        by_side : (offset : ℕ) → offset < 8 → Elsewhere base low Shared layout (below_top c + offset) → ⊥
+        by_side offset inside (inl lower) = let is : 8 ≤ top = grind_qf in omega
+        by_side offset inside (inr upper) = let is : 8 ≤ top = grind_qf in omega
+    push-fine secret _ never = grind_qf
+    push-fine public _ never = grind_qf
+    push-fine (saved _) _ never = grind_qf
+    push-fine (kept _) _ never = grind_qf
+    push-fine (beyond _ _) _ never = grind_qf
+    push-fine (code _) _ never = grind_qf
+    push-fine home _ never = grind_qf
+    push-fine (number _) _ never = grind_qf
+
+    shows-fine : (steady : Op → Bool) (inst : Inst) → stores_known extents layout k inst ≡ true → Fine (shows c steady inst)
+    shows-fine steady (Inst.Op _ op) is = then-too (hints c op) _ (hints-fine op) (row-fine (steady op) _ (meaning op) is)
+      where
+        hints-fine : (op : Op) → Fine (hints c op)
+        hints-fine (Op.Prefetch _) = tt
+        hints-fine _ = tt
+    shows-fine _ (Inst.Sync o w m r) is = row-fine false false (synced o (width w) m r) is
+    shows-fine _ (Inst.Push _) is = push-fine (value_of layout k rsp) (alike.values rsp) is
+    shows-fine _ (Inst.Call _) is = push-fine (value_of layout k rsp) (alike.values rsp) is
+    shows-fine _ (Inst.CallTo _) is = push-fine (value_of layout k rsp) (alike.values rsp) is
+    shows-fine _ (Inst.Pop _) _ = tt
+    shows-fine _ Inst.Ret _ = tt
+    shows-fine _ (Inst.Jmp _) _ = tt
+    shows-fine _ (Inst.Jcc _ _) _ = tt
+    shows-fine _ (Inst.JmpTo _) _ = tt
+    shows-fine _ (Inst.LeaRip _ _) _ = tt
+    shows-fine _ Inst.Ud2 _ = tt
+    shows-fine _ Inst.Vzeroupper _ = tt
+    shows-fine _ Inst.Pause _ = tt
+
+in-slots-own : (base low : ℕ) (outer : Entered) (layout : Layout) (m n : ℕ → ℕ) (slots : List Slot) (a : ℕ)
+    → SlotsAgree base low outer layout m n slots
+    → InSlots low slots a
+    → (low ≤ a) × (a < low + layout.span)
+in-slots-own _ _ _ _ _ _ [] _ _ never = absurd never
+in-slots-own _ low _ layout _ _ (s ∷ _) a (first, _) (inl (from, to)) = let inside : s.at + s.size ≤ layout.span = first.inside in (omega, omega)
+in-slots-own base low outer layout m n (_ ∷ rest) a (_, others) (inr there) = in-slots-own base low outer layout m n rest a others there
+
+missed : (low : ℕ) (slots : List Slot) (from to a : ℕ)
+    → misses_all slots from to ≡ true
+    → low + from ≤ a → a < low + to
+    → InSlots low slots a → ⊥
+missed _ [] _ _ _ _ _ _ never = never
+missed low (s ∷ rest) from to a is above below (inl (left, right)) =
+    by_side (leb (s.at + s.size) from) (leb to s.at) refl refl (both (leb (s.at + s.size) from || leb to s.at) _ is).0
+  where
+    by_side : (before behind : Bool) → leb (s.at + s.size) from ≡ before → leb to s.at ≡ behind → (before || behind) ≡ true → ⊥
+    by_side true _ e _ _ = let e : s.at + s.size ≤ from = grind_qf in omega
+    by_side false true _ e _ = let e : to ≤ s.at = grind_qf in omega
+    by_side false false _ _ never = grind_qf
+missed low (s ∷ rest) from to a is above below (inr there) =
+    missed low rest from to a (both (leb (s.at + s.size) from || leb to s.at) _ is).1 above below there
+
+-- What is needed of every line that calls.
+abbrev pub CallsFine : (Op → Bool) → Certificate → (reach told apart : Reach) → Code → Type 0
+CallsFine steady it reach told apart lines =
+    (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line)
+    → part_at it nth ≡ some part
+    → look_up part.nodes name ≡ some node
+    → look_up lines node.at ≡ some line
+    → calls_fine steady it reach told apart nth part node line node.calls ≡ true
+
+mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (lines : Code) (fine : CallsFine steady it reach told apart lines)
+    (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (entry : ℕ → ℕ) where
+  -- The first function isn't called by another. What a function writes through its parameters misses its own part of the stack
+  -- and all that the calls count on that wait for it.
+  abbrev pub Promised : (nth : ℕ) → (first : ℕ → ℕ) → (low : ℕ) → List Waiting → Type 0
+  Promised nth first low waiting =
+      (nth ≡ 0 → waiting ≡ [])
+      × (((part : Part) → part_at it nth ≡ some part → Clear base Shared low part.layout waiting first (reached_by reach nth))
+        × (CountsOnSlots it waiting × (nth ≡ 0 → (r : ℕ) → first r ≡ entry r)))
+      × All Shared first (reached_by told nth)
+      × All (λ a. ¬ Shared a) first (reached_by apart nth)
+
+  mod _ (part g : Part) (low depth_there : ℕ) (waiting : List Waiting) (outer : Entered) (slots : List Slot) (w : Waiting) (k : Known) (c d : Core)
+      (extents ours unshared : List Extent) (first : ℕ → ℕ)
+      (room : low + part.layout.span < 2 ^ 64)
+      (inside : low + depth_there + g.layout.span ≤ low + part.layout.span)
+      (own : (a : ℕ) → InSlots w.low w.slots a → (low ≤ a) × (a < low + part.layout.span))
+      (above : (a : ℕ) → Counts waiting a → low + part.layout.span ≤ a)
+      (misses : (from to a : ℕ) → misses_all slots from to ≡ true → low + from ≤ a → a < low + to → InSlots w.low w.slots a → ⊥)
+      (clear : Clear base Shared low part.layout waiting outer.one extents) (opened : All Shared outer.one ours)
+      (beside : All (λ a. ¬ Shared a) outer.one unshared) (off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared part.layout a)
+      (alike : Alike base low outer part.layout Shared permissions k c d)
+      (passed : first ≡ c.gpr) where
+    abbrev Its : ℕ → Type 0
+    Its = Free base Shared (low + depth_there) g.layout (w ∷ waiting)
+
+    -- What is clear of the caller is clear of the function that it calls.
+    passes : (y : ℕ) → Free base Shared low part.layout waiting y → Its y
+    passes y (off, spared) = (by_side off, λ counts. by_count counts)
+      where
+        by_side : Elsewhere base low Shared part.layout y → Elsewhere base (low + depth_there) Shared g.layout y
+        by_side (inl lower) = inl omega
+        by_side (inr upper) = inr omega
+        not_own : Elsewhere base low Shared part.layout y → (low ≤ y) × (y < low + part.layout.span) → ⊥
+        not_own (inl lower) (p, q) = omega
+        not_own (inr upper) (p, q) = omega
+        by_count : Counts (w ∷ waiting) y → ⊥
+        by_count (inl there) = not_own off (own y there)
+        by_count (inr there) = spared there
+
+    one-handed : (v : Value) (a b from to : ℕ)
+        → Agrees base low outer part.layout v a b
+        → is_handed extents part.layout slots (depth_there + g.layout.span) v from to ≡ true
+        → (at offset : ℕ) → from ≤ at → at + offset < to
+        → Its ((a + at) % 2 ^ 64 + offset)
+    one-handed (frame j) a b from to (p, _, _) is at offset left right =
+        let (first, is) = both (leb (depth_there + g.layout.span) (j + from)) _ is in
+        let (last, free) = both (leb (j + to) part.layout.span) _ is in
+        let first : depth_there + g.layout.span ≤ j + from = grind_qf in
+        let last : j + to ≤ part.layout.span = grind_qf in
+        let e : (a + at) % 2 ^ 64 + offset ≡ low + (j + at) + offset = omega in
+        rw e (inr omega, λ counts. by_count free counts omega omega)
+      where
+        by_count : misses_all slots (j + from) (j + to) ≡ true
+            → Counts (w ∷ waiting) (low + (j + at) + offset)
+            → low + (j + from) ≤ low + (j + at) + offset
+            → low + (j + at) + offset < low + part.layout.span
+            → ⊥
+        by_count free (inl there) here _ = misses (j + from) (j + to) _ free here omega there
+        by_count _ (inr there) _ below = let h = above _ there in omega
+    one-handed (kept r) a b from to agree is at offset left right =
+        let (order, is) = both (leb from to) _ is in
+        let order : from ≤ to = grind_qf in
+        passes _ (given-clear base Shared (Free base Shared low part.layout waiting) low part.layout outer extents (kept r) a b from (to - from) clear agree is at offset left omega)
+    one-handed (beyond r j) a b from to agree is at offset left right =
+        let (order, is) = both (leb from to) _ is in
+        let order : from ≤ to = grind_qf in
+        passes _ (given-clear base Shared (Free base Shared low part.layout waiting) low part.layout outer extents (beyond r j) a b from (to - from) clear agree is at offset left omega)
+    one-handed secret _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-handed public _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-handed (saved _) _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-handed (code _) _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-handed home _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-handed (number _) _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+
+    handed-clear : (theirs : List Extent)
+        → all_handed extents part.layout k slots (depth_there + g.layout.span) theirs ≡ true
+        → Clear base Shared (low + depth_there) g.layout (w ∷ waiting) first theirs
+    handed-clear [] _ = tt
+    handed-clear (e ∷ rest) is =
+        let (this, others) =
+          both (is_handed extents part.layout slots (depth_there + g.layout.span) (value_of part.layout k e.register) e.from e.to) _ is in
+        (λ at offset left right.
+            subst (λ (f : ℕ → ℕ). Its ((f e.register + at) % 2 ^ 64 + offset)) (sym passed)
+              (one-handed (value_of part.layout k e.register) (c.gpr e.register) (d.gpr e.register) e.from e.to (alike.values e.register) this at
+                offset left right),
+          handed-clear rest others)
+
+    -- What the called function takes to be public is so, as its caller was told.
+    passed-open : (theirs : List Extent) → all_passed ours part.layout k theirs ≡ true → All Shared first theirs
+    passed-open [] _ = tt
+    passed-open (e ∷ rest) is =
+        let (this, others) = both (leb e.from e.to && is_given ours (value_of part.layout k e.register) e.from (e.to - e.from)) _ is in
+        let (order, this) = both (leb e.from e.to) _ this in
+        let order : e.from ≤ e.to = grind_qf in
+        (λ at offset left right.
+            subst (λ (f : ℕ → ℕ). Shared ((f e.register + at) % 2 ^ 64 + offset)) (sym passed)
+              (given-clear base Shared Shared low part.layout outer ours (value_of part.layout k e.register) (c.gpr e.register) (d.gpr e.register)
+                e.from (e.to - e.from) opened (alike.values e.register) this at offset left omega),
+          passed-open rest others)
+
+    -- And what it takes not to be public isn't.
+    one-beside : (v : Value) (a b from to : ℕ)
+        → Agrees base low outer part.layout v a b
+        → is_beside unshared part.layout v from to ≡ true
+        → (at offset : ℕ) → from ≤ at → at + offset < to
+        → ¬ Shared ((a + at) % 2 ^ 64 + offset)
+    one-beside (frame j) a b from to (p, _, _) is at offset left right =
+        let last : j + to ≤ part.layout.span = grind_qf in
+        λ there. on_stack omega omega (off_stack _ there)
+      where
+        on_stack : low ≤ (a + at) % 2 ^ 64 + offset
+            → (a + at) % 2 ^ 64 + offset < low + part.layout.span
+            → Elsewhere base low Shared part.layout ((a + at) % 2 ^ 64 + offset) → ⊥
+        on_stack above below (inl lower) = omega
+        on_stack above below (inr upper) = omega
+    one-beside (kept r) a b from to agree is at offset left right =
+        let (order, is) = both (leb from to) _ is in
+        let order : from ≤ to = grind_qf in
+        given-clear base Shared (λ a. ¬ Shared a) low part.layout outer unshared (kept r) a b from (to - from) beside agree is at offset left omega
+    one-beside (beyond r j) a b from to agree is at offset left right =
+        let (order, is) = both (leb from to) _ is in
+        let order : from ≤ to = grind_qf in
+        given-clear base Shared (λ a. ¬ Shared a) low part.layout outer unshared (beyond r j) a b from (to - from) beside agree is at offset left omega
+    one-beside secret _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-beside public _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-beside (saved _) _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-beside (code _) _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-beside home _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+    one-beside (number _) _ _ from to _ nope _ _ _ _ = absurd (nothing (leb from to) nope)
+      where
+        nothing : (b : Bool) → (b && false) ≡ true → ⊥
+        nothing true never = grind_qf
+        nothing false never = grind_qf
+
+    passed-beside : (theirs : List Extent) → all_beside unshared part.layout k theirs ≡ true → All (λ a. ¬ Shared a) first theirs
+    passed-beside [] _ = tt
+    passed-beside (e ∷ rest) is =
+        let (this, others) = both (is_beside unshared part.layout (value_of part.layout k e.register) e.from e.to) _ is in
+        (λ at offset left right.
+            subst (λ (f : ℕ → ℕ). ¬ Shared ((f e.register + at) % 2 ^ 64 + offset)) (sym passed)
+              (one-beside (value_of part.layout k e.register) (c.gpr e.register) (d.gpr e.register) e.from e.to (alike.values e.register) this at offset
+                left right),
+          passed-beside rest others)
+
+  pub handing : (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line) (there : Ahead) (callee : ℕ) (g : Part) (top onto' : ℕ)
+      (onto : Node) (left : Left) (low : ℕ) (waiting : List Waiting) (outer outer' : Entered) (c d : Core)
+      → part_at it nth ≡ some part
+      → look_up part.nodes name ≡ some node
+      → look_up lines node.at ≡ some line
+      → node.calls ≡ some callee
+      → part_at it callee ≡ some g
+      → follow part.layout steady node.marks line.inst line.next node.known ≡ some [ there ]
+      → node.ahead ≡ [ onto' ]
+      → look_up part.nodes onto' ≡ some onto
+      → value_of part.layout there.known rsp ≡ frame top
+      → enters part there g left top onto ≡ true
+      → Alike base low outer part.layout Shared permissions there.known c d
+      → outer'.one ≡ c.gpr
+      → Waits lines it base Shared permissions Promised (record { part = nth; low = low; onto = onto'; slots = onto.known.slots } ∷ waiting)
+        (low + (top - g.layout.depth) + g.layout.span) outer' g (low + (top - g.layout.depth)) c.mem d.mem
+      → Promised nth outer.one low waiting
+      → Promised callee outer'.one (low + (top - g.layout.depth))
+        (record { part = nth; low = low; onto = onto'; slots = onto.known.slots } ∷ waiting)
+  handing nth part name node line there callee g top onto' onto left low waiting outer outer' c d is_part is_there is_line called is_g follows
+        ahead is_onto at_top _ alike passed waits promised =
+      let is : calls_fine steady it reach told apart nth part node line (some callee) ≡ true =
+        subst (λ o. calls_fine steady it reach told apart nth part node line o ≡ true) called (fine nth part name node line is_part is_there is_line) in
+      let is : hands_to steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee (some [ there ]) node.ahead (part_at it callee) ≡ true =
+        subst (λ o. hands_to steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee o node.ahead (part_at it callee) ≡ true) follows is in
+      let is : hands_to steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee (some [ there ]) [ onto' ] (part_at it callee) ≡ true =
+        subst (λ l. hands_to steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee (some [ there ]) l (part_at it callee) ≡ true) ahead is in
+      let is : hands_to steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee (some [ there ]) [ onto' ] (some g) ≡ true =
+        subst (λ o. hands_to steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee (some [ there ]) [ onto' ] o ≡ true) is_g is in
+      let is : hands_at steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee there g (frame top) (look_up part.nodes onto') ≡ true =
+        subst (λ v. hands_at steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee there g v (look_up part.nodes onto') ≡ true) at_top is in
+      let is : hands_at steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee there g (frame top) (some onto) ≡ true =
+        subst (λ o. hands_at steady it reach told apart (reached_by reach nth) (reached_by told nth) (reached_by apart nth) part callee there g (frame top) o ≡ true) is_onto is in
+      let (other, is) = both (not (eqb callee 0)) _ is in
+      let (handed, handed_too) =
+        both (all_handed (reached_by reach nth) part.layout there.known onto.known.slots (top - g.layout.depth + g.layout.span) (reached_by reach callee))
+          _ is in
+      let (handed_open, handed_beside) = both (all_passed (reached_by told nth) part.layout there.known (reached_by told callee)) _ handed_too in
+      let same : waits.caller ≡ part = some-injective _ _ (sym waits.is_part ∙ is_part) in
+      let room : low + part.layout.span < 2 ^ 64 = subst (λ (p : Part). low + p.layout.span < 2 ^ 64) same waits.fits.room in
+      let off_stack : (a : ℕ) → Shared a → Elsewhere base low Shared part.layout a =
+        subst (λ (p : Part). (a : ℕ) → Shared a → Elsewhere base low Shared p.layout a) same waits.fits.off_stack in
+      let inside : low + (top - g.layout.depth) + g.layout.span ≤ low + part.layout.span =
+        subst (λ (p : Part). low + (top - g.layout.depth) + g.layout.span ≤ low + p.layout.span) same waits.inside in
+      let own : (a : ℕ) → InSlots low onto.known.slots a → (low ≤ a) × (a < low + part.layout.span) =
+        subst (λ (p : Part). (a : ℕ) → InSlots low onto.known.slots a → (low ≤ a) × (a < low + p.layout.span)) same
+          (λ a. in-slots-own base low waits.theirs waits.caller.layout c.mem d.mem onto.known.slots a waits.slots) in
+      let above : (a : ℕ) → Counts waiting a → low + part.layout.span ≤ a =
+        subst (λ (p : Part). (a : ℕ) → Counts waiting a → low + p.layout.span ≤ a) same
+          (λ a. counts-above lines it base Shared permissions Promised waiting _ waits.theirs waits.caller low c.mem d.mem a waits.others) in
+      (λ zero. absurd (not_first callee other zero),
+        (λ part' is_part'.
+          subst
+            (λ (p : Part). Clear base Shared (low + (top - g.layout.depth)) p.layout
+              (record { part = nth; low = low; onto = onto'; slots = onto.known.slots } ∷ waiting) outer'.one (reached_by reach callee))
+            (some-injective _ _ (sym is_g ∙ is_part'))
+            (handed-clear part g low (top - g.layout.depth) waiting outer onto.known.slots
+              (record { part = nth; low = low; onto = onto'; slots = onto.known.slots }) there.known c d (reached_by reach nth) (reached_by told nth) (reached_by apart nth)
+              outer'.one room inside own above (λ from to a. missed low onto.known.slots from to a) (promised.1.0 part is_part) promised.2 promised.3 off_stack alike
+              passed (reached_by reach callee) handed),
+          ((λ caller onto'' at_caller at_onto.
+            let same : part ≡ caller = some-injective _ _ (sym is_part ∙ at_caller) in
+            ap (λ (n : Node). n.known.slots)
+              (some-injective _ _ (sym is_onto ∙ subst (λ (p : Part). look_up p.nodes onto' ≡ some onto'') (sym same) at_onto)),
+            promised.1.1.0),
+            λ zero. absurd (not_first callee other zero))),
+        passed-open part g low (top - g.layout.depth) waiting outer onto.known.slots
+          (record { part = nth; low = low; onto = onto'; slots = onto.known.slots }) there.known c d (reached_by reach nth) (reached_by told nth) (reached_by apart nth)
+          outer'.one room inside own above (λ from to a. missed low onto.known.slots from to a) (promised.1.0 part is_part) promised.2 promised.3 off_stack alike
+          passed (reached_by told callee) handed_open,
+        passed-beside part g low (top - g.layout.depth) waiting outer onto.known.slots
+          (record { part = nth; low = low; onto = onto'; slots = onto.known.slots }) there.known c d (reached_by reach nth) (reached_by told nth)
+          (reached_by apart nth) outer'.one room inside own above (λ from to a. missed low onto.known.slots from to a) (promised.1.0 part is_part)
+          promised.2 promised.3 off_stack alike passed (reached_by apart callee) handed_beside)
+    where
+      not_first : (n : ℕ) → not (eqb n 0) ≡ true → n ≡ 0 → ⊥
+      not_first zero never _ = grind_qf
+      not_first (suc _) _ never = grind_qf
+
+  unfoldable pub pointing : Care steady lines it base Shared permissions
+  pointing = record { Promise = Promised; hands = handing }
+
+  -- Of each line, what the certificate claims is so.
+  mod _ (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true) where
+    pub settled-by : (given : List Given) (at : Position) (s t : State) (meet : Meets steady lines it certified base Shared permissions pointing at s t) (line : Line)
+        → is_open_with steady it reach told apart given at.part meet.part meet.node (some line) ≡ true
+        → ((n : ℕ) → meet.node.marks.reads ≡ some n → LoadsGive n s.core t.core line.inst)
+        → (meet.node.marks.never ≢ true)
+          × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+          × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+    unfolding pointing
+    settled-by given at s t meet line is give =
+        let (marks, is) = both (only_loads meet.node.marks && number_fine given at.part meet.part.layout meet.node.known meet.node.marks.reads line.inst) _ is in
+        let (marks, _) = both (only_loads meet.node.marks) _ marks in
+        let (through, is) =
+          both (not (is_some meet.node.marks.stray) || stores_through (reached_by reach at.part) meet.part.layout meet.node.known line.inst) _ is in
+        let (spares, is) = both (eqb at.part 0 || stores_known (reached_by reach at.part) meet.part.layout meet.node.known line.inst) _ is in
+        let (loads, is) = both (not meet.node.marks.constant || loads_open (reached_by told at.part) meet.part.layout meet.node.known line.inst) _ is in
+        let (misses, _) = both (not meet.node.marks.guarded || stores_through (reached_by apart at.part) meet.part.layout meet.node.known line.inst) _ is in
+        let marks : meet.node.marks ≡ only_with meet.node.marks.stray meet.node.marks.guarded meet.node.marks.constant meet.node.marks.reads = only-with-that meet.node.marks marks in
+        (λ e. never (sym (ap (λ (m : Marks). m.never) marks) ∙ e),
+          subst (λ m. AsMarked base at.low Shared meet.part.layout m s.core t.core line.inst) (sym marks)
+            (as-pointed base Shared at.low meet.part.layout meet.fits.room at.waiting meet.outer (reached_by reach at.part) (reached_by told at.part)
+              (reached_by apart at.part)
+              permissions meet.node.known s.core t.core clear meet.promised.2 meet.promised.3 meet.alike meet.node.marks.stray meet.node.marks.guarded
+              meet.node.marks.constant meet.node.marks.reads line.inst
+              (λ marked. then-so _ _ marked through) (λ marked. then-so _ _ marked loads) (λ marked. then-so _ _ marked misses) give),
+          by_number (eqb at.part 0) refl spares)
+      where
+        clear : Clear base Shared at.low meet.part.layout at.waiting meet.outer.one (reached_by reach at.part)
+        clear = meet.promised.1.0 meet.part meet.is_part
+        by_number : (first : Bool)
+            → eqb at.part 0 ≡ first
+            → (first || stores_known (reached_by reach at.part) meet.part.layout meet.node.known line.inst) ≡ true
+            → Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+        by_number true e _ =
+            subst (λ w. Spares base at.low Shared meet.part.layout w (shows s.core steady line.inst))
+              (sym (meet.promised.0 (same-key at.part 0 e)))
+              (nothing-waits base at.low Shared meet.part.layout (shows s.core steady line.inst))
+        by_number false _ is =
+            shows-fine base Shared at.low meet.part.layout meet.fits.room at.waiting meet.outer (reached_by reach at.part) (reached_by told at.part)
+              (reached_by apart at.part)
+              permissions meet.node.known s.core t.core clear meet.promised.2 meet.promised.3 meet.alike steady line.inst is
+
+-- ## Two calls
+
+pub off-clear : (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (first : ℕ → ℕ) (extents : List Extent)
+    → low + layout.span < 2 ^ 64
+    → OffStack base low Shared layout first extents
+    → Clear base Shared low layout [] first extents
+off-clear _ _ _ _ _ [] _ _ = tt
+off-clear base low Shared layout first (e ∷ rest) room (off, others) =
+    (λ at offset above below. (by_size at offset (off (at + offset) omega below), λ never. never),
+      off-clear base low Shared layout first rest room others)
+  where
+    by_size : (at offset : ℕ)
+        → Elsewhere base low Shared layout ((first e.register + (at + offset)) % 2 ^ 64)
+        → Elsewhere base low Shared layout ((first e.register + at) % 2 ^ 64 + offset)
+    by_size at offset (inl lower) = omega
+    by_size at offset (inr upper) = omega
+
+-- These bytes are public, and none of them is past the end of memory.
+abbrev pub Open : (Shared : ℕ → Type 0) (first : ℕ → ℕ) → List Extent → Type 0
+Open _ _ [] = Unit {0}
+Open Shared first (e ∷ rest) =
+    ((first e.register + e.to ≤ 2 ^ 64) × ((a : ℕ) → e.from ≤ a → a < e.to → Shared (first e.register + a))) × Open Shared first rest
+
+pub all-open : (Shared : ℕ → Type 0) (first : ℕ → ℕ) (extents : List Extent) → Open Shared first extents → All Shared first extents
+all-open _ _ [] _ = tt
+all-open Shared first (e ∷ rest) ((ends, told), others) =
+    (λ at offset above below.
+        let same : first e.register + (at + offset) ≡ (first e.register + at) % 2 ^ 64 + offset = omega in
+        subst Shared same (told (at + offset) omega below),
+      all-open Shared first rest others)
+
+-- None of these bytes is public, and none of them is past the end of memory.
+abbrev pub Beside : (Shared : ℕ → Type 0) (first : ℕ → ℕ) → List Extent → Type 0
+Beside Shared = Open (λ a. ¬ Shared a)
+
+pub calls-are-fine : (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (lines : Code)
+    → all_opened_with steady it reach told apart given lines ≡ true
+    → CallsFine steady it reach told apart lines
+calls-are-fine steady it reach told apart given lines pointed nth part name node line is_part is_there is_line =
+    let is : is_open_with steady it reach told apart given nth part node (some line) ≡ true =
+      subst (λ o. is_open_with steady it reach told apart given nth part node o ≡ true) is_line
+        (line-open steady it reach told apart given lines pointed nth part name node is_part is_there) in
+    let (_, is) = both (only_loads node.marks && number_fine given nth part.layout node.known node.marks.reads line.inst) _ is in
+    let (_, is) = both (not (is_some node.marks.stray) || stores_through (reached_by reach nth) part.layout node.known line.inst) _ is in
+    let (_, is) = both (eqb nth 0 || stores_known (reached_by reach nth) part.layout node.known line.inst) _ is in
+    let (_, is) = both (not node.marks.constant || loads_open (reached_by told nth) part.layout node.known line.inst) _ is in
+    (both (not node.marks.guarded || stores_through (reached_by apart nth) part.layout node.known line.inst) _ is).1
+
+nothing-given : (v : Value) (size n : ℕ) → is_that (given_by [] v size) n ≡ true
+    → (m m' : ℕ → ℕ) (a b : ℕ) → (load_bytes m size a ≡ n) × (load_bytes m' size b ≡ n)
+unfolding load_bytes
+nothing-given (kept _) zero n is _ _ _ _ = let e : 0 ≡ n = grind_qf in (e, e)
+nothing-given (beyond _ _) zero n is _ _ _ _ = let e : 0 ≡ n = grind_qf in (e, e)
+nothing-given (kept _) (suc _) _ never _ _ _ _ = grind_qf
+nothing-given (beyond _ _) (suc _) _ never _ _ _ _ = grind_qf
+nothing-given secret _ _ never _ _ _ _ = grind_qf
+nothing-given public _ _ never _ _ _ _ = grind_qf
+nothing-given (saved _) _ _ never _ _ _ _ = grind_qf
+nothing-given (frame _) _ _ never _ _ _ _ = grind_qf
+nothing-given (code _) _ _ never _ _ _ _ = grind_qf
+nothing-given home _ _ never _ _ _ _ = grind_qf
+nothing-given (number _) _ _ never _ _ _ _ = grind_qf
+
+nothing-loaded : (layout : Layout) (k : Known) (n : ℕ) (c d : Core) (from : List Src) → all_give [] layout k n from ≡ true → AllGive n c d from
+nothing-loaded _ _ _ _ _ [] _ = tt
+nothing-loaded layout k n c d (mem m size ∷ rest) is =
+    let (this, others) = both (is_that (given_by [] (locate layout k m) size) n) _ is in
+    (nothing-given (locate layout k m) size n this c.mem d.mem _ _, nothing-loaded layout k n c d rest others)
+nothing-loaded layout k n c d (gpr _ ∷ rest) is = nothing-loaded layout k n c d rest is
+nothing-loaded layout k n c d (vec _ ∷ rest) is = nothing-loaded layout k n c d rest is
+nothing-loaded layout k n c d (mask _ ∷ rest) is = nothing-loaded layout k n c d rest is
+nothing-loaded layout k n c d (literal _ ∷ rest) is = nothing-loaded layout k n c d rest is
+nothing-loaded layout k n c d (whole _ _ ∷ rest) is = nothing-loaded layout k n c d rest is
+nothing-loaded layout k n c d (counted _ _ ∷ rest) is = nothing-loaded layout k n c d rest is
+nothing-loaded layout k n c d (spread _ ∷ rest) is = nothing-loaded layout k n c d rest is
+nothing-loaded layout k n c d (address_of _ ∷ rest) is = nothing-loaded layout k n c d rest is
+
+nothing-gives : (layout : Layout) (k : Known) (n : ℕ) (c d : Core) (inst : Inst) → loads_give [] layout k n inst ≡ true → LoadsGive n c d inst
+nothing-gives layout k n c d (Inst.Op _ op) is = nothing-loaded layout k n c d (meaning op).reads is
+nothing-gives layout k n c d (Inst.Sync o w m r) is = nothing-loaded layout k n c d (synced o (width w) m r).reads is
+nothing-gives _ _ _ _ _ (Inst.Jcc _ _) _ = tt
+nothing-gives _ _ _ _ _ (Inst.Jmp _) _ = tt
+nothing-gives _ _ _ _ _ (Inst.JmpTo _) _ = tt
+nothing-gives _ _ _ _ _ (Inst.Call _) _ = tt
+nothing-gives _ _ _ _ _ (Inst.CallTo _) _ = tt
+nothing-gives _ _ _ _ _ (Inst.LeaRip _ _) _ = tt
+nothing-gives _ _ _ _ _ (Inst.Push _) _ = tt
+nothing-gives _ _ _ _ _ (Inst.Pop _) _ = tt
+nothing-gives _ _ _ _ _ Inst.Ret _ = tt
+nothing-gives _ _ _ _ _ Inst.Ud2 _ = tt
+nothing-gives _ _ _ _ _ Inst.Vzeroupper _ = tt
+nothing-gives _ _ _ _ _ Inst.Pause _ = tt
+
+pub fine-there : (given : List Given) (nth : ℕ) (layout : Layout) (k : Known) (figure : Option ℕ) (n : ℕ) (inst : Inst)
+    → figure ≡ some n → number_fine given nth layout k figure inst ≡ true → (nth ≡ 0) × (loads_give given layout k n inst ≡ true)
+fine-there _ _ _ _ none _ _ never _ = absurd (is_no_number never)
+fine-there given nth layout k (some x) n inst is fine =
+    let (first, gives) = both (eqb nth 0) _ fine in
+    (same-key nth 0 first, subst (λ y. loads_give given layout k y inst ≡ true) (some-injective _ _ is) gives)
+
+-- With nothing given, no load has a mark for its number, or it loads nothing.
+pub number-there : (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (lines : Code)
+    → all_opened_with steady it reach told apart given lines ≡ true
+    → (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line)
+    → part_at it nth ≡ some part → look_up part.nodes name ≡ some node → look_up lines node.at ≡ some line
+    → number_fine given nth part.layout node.known node.marks.reads line.inst ≡ true
+number-there steady it reach told apart given lines pointed nth part name node line is_part is_there is_line =
+    let is : is_open_with steady it reach told apart given nth part node (some line) ≡ true =
+      subst (λ o. is_open_with steady it reach told apart given nth part node o ≡ true) is_line
+        (line-open steady it reach told apart given lines pointed nth part name node is_part is_there) in
+    let (marks, _) = both (only_loads node.marks && number_fine given nth part.layout node.known node.marks.reads line.inst) _ is in
+    (both (only_loads node.marks) _ marks).1
+
+-- If all that a certificate claims is of stores through parameters, then the claims hold of any two calls where the pointers
+-- that the first function is given are off its own part of the stack.
+pub vouched-for : (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : Reach)
+    → check steady lines it ≡ true
+    → all_opened steady it reach told apart lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → OffStack base low Shared it.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → (steps : ℕ)
+    → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+unfolding pointing
+vouched-for steady lines it reach told apart checked pointed base low Shared s t placed same off public_there beside steps =
+    discharged steady lines it (certified_by steady lines it checked) base Shared s.core.perm care
+      (λ at u v meet line is_line.
+        settled-by steady it reach told apart lines fine base Shared s.core.perm s.core.gpr (certified_by steady lines it checked) [] at u v meet line
+          (subst (λ o. is_open_with steady it reach told apart [] at.part meet.part meet.node o ≡ true) is_line
+            (line-open steady it reach told apart [] lines pointed at.part meet.part at.name meet.node meet.is_part meet.is_there))
+          λ n is.
+            nothing-gives meet.part.layout meet.node.known n u.core v.core line.inst
+              (fine-there [] at.part meet.part.layout meet.node.known meet.node.marks.reads n line.inst is
+                (number-there steady it reach told apart [] lines pointed at.part meet.part at.name meet.node line meet.is_part meet.is_there is_line)).1)
+      steps _ s t
+      (meets-first steady lines it checked base low Shared s t care
+        (λ _. refl,
+          (λ part is_part.
+            subst (λ (p : Part). Clear base Shared low p.layout [] s.core.gpr (reached_by reach 0)) (some-injective _ _ is_part)
+              (off-clear base low Shared it.main.layout s.core.gpr (reached_by reach 0) placed.room off), (tt, λ _ _. refl)),
+          all-open Shared s.core.gpr (reached_by told 0) public_there,
+          all-open (λ a. ¬ Shared a) s.core.gpr (reached_by apart 0) beside)
+        placed same)
+  where
+    fine : CallsFine steady it reach told apart lines
+    fine = calls-are-fine steady it reach told apart [] lines pointed
+    care : Care steady lines it base Shared s.core.perm
+    care = pointing steady it reach told apart lines fine base Shared s.core.perm s.core.gpr
+
+-- And then they look the same to a watcher.
+pub same-with-memory : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (reach told apart : Reach)
+    → Careful steady
+    → check steady lines it ≡ true
+    → flags_settled labels lines it ≡ true
+    → are_inside it.main.layout lines ≡ true
+    → all_opened steady it reach told apart lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → OffStack base low Shared it.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → (steps : ℕ)
+    → watched steady lines base steps s ≡ watched steady lines base steps t
+same-with-memory steady lines it labels reach told apart careful checked settled inside pointed base low Shared s t room placed same off public_there beside steps =
+    same-to-a-watcher steady lines it labels careful checked settled inside base low Shared s t room placed same steps
+      (vouched-for steady lines it reach told apart checked pointed base low Shared s t placed same off public_there beside steps)

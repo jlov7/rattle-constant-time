@@ -72,7 +72,7 @@ abbrev stretch : ℕ → ℕ → Stretch
 stretch from to = record { from = from; to = to }
 abbrev marks : Option Stretch → (guarded constant : Bool) → Marks
 marks stray guarded constant =
-    record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none }
+    record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none; reads = none }
 abbrev plain : Marks
 plain = marks none false false
 abbrev off : Marks
@@ -87,9 +87,9 @@ abbrev told_public : Marks
 told_public = marks none false true
 -- No run comes to such a line in the state that is given.
 abbrev unreached : Marks
-unreached = record { stray = none; guarded = false; constant = false; released = false; never = true; jumps = none }
+unreached = record { stray = none; guarded = false; constant = false; released = false; never = true; jumps = none; reads = none }
 abbrev goes : List ℕ → Marks
-goes places = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = some places }
+goes places = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = some places; reads = none }
 abbrev node : ℕ → Known → Marks → List ℕ → Node
 node at known marks ahead = record { at = at; known = known; marks = marks; ahead = ahead; calls = none }
 -- A call of the function with this number.
@@ -101,7 +101,7 @@ unfolding little lay_head lay_vex lay_disp lay_rm
 as_compiled = refl
 
 pub accepted : check listed lines certificate ≡ true
-unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌
+unfolding meaning longer Rattle.x64.specs.Flags.holds Rattle.x64.specs.Values.alu_val Rattle.x64.specs.Values.alu_flags X86.Arith.Scalar.AluOp-apply X86.Arith.Scalar.addFlags X86.Arith.Scalar.subFlags X86.Arith.Scalar.resultFlags X86.Base.Bits.msb X86.Base.Bits.bit X86.Std.BitVec.toNat X86.Std.BitVec.ofNat X86.Std.BitVec.add X86.Std.BitVec.sub X86.Std.BitVec.getLsbD X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌&&&◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.◌^^^◌ X86.Std.BitVec.~~~◌ Rattle.x64.specs.Bitwise.shift_val Rattle.x64.specs.Bitwise.shift_flags Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.ShiftOp-apply X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Wide.low_half X86.Base.Bits.slice X86.Base.Bits.zext X86.Arith.Scalar.Sign-product X86.Std.BitVec.mul X86.Arith.Scalar.Sign-extend X86.Base.Bits.sext X86.Std.BitVec.signExtend X86.Std.BitVec.ofInt X86.Std.BitVec.toInt Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Wide.spills X86.Arith.Scalar.Sign-overflows
 accepted = refl
 
 pub constant_time : ConstantTime listed lines certificate

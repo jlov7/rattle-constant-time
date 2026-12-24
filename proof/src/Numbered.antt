@@ -1,0 +1,246 @@
+-- Two calls that look the same where the caller says what a few of the public bytes are.
+--
+-- What a function does often hangs on numbers that it reads through a parameter, such as how many rows a matrix has. Here the caller
+-- gives them, and a load of them is followed as the number that it gives (GivenBytes). Every store of every function misses what is
+-- public, so these bytes stay as they were all through the run (Unwritten). All else is as in Opened.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Checker use Certificate, Node, Part, are_labels, at_entry, check, each_holds, is_node, others_hold, part_at, part_holds
+from Timing.Discharge use discharged-with
+from Timing.GivenBytes use Given, all_give, given_by, is_that, loads_give
+from Timing.Known use Ahead, Known, Layout, Value, beyond, code, follow, frame, home, is_public, kept, locate, number, public, saved, secret
+from Timing.LabelCheck use Labels, flags_settled
+from Timing.Opened use
+    AllGive, Beside, CallsFine, LoadsGive, Open, all-open, all_opened_with, calls-are-fine, fine-there, is_open_with, line-open, number-there, off-clear, settled-by
+unfoldable from Timing.Opened use pointing
+from Timing.Pointed use Clear, OffStack, Reach, reached_by
+from Timing.Relation use Agrees, Alike, Entered, both, locate-agrees, same_of
+from Timing.Sound use Care, Leads, Meets, certified_by, followed, meets-first, node-holds, part-holds
+from Timing.Statement use AsMarked, Comparable, Placed, Position, Spares, Vouched
+from Timing.Together use Careful, are_inside, same-to-a-watcher
+from Timing.Untouched use untouched
+from Timing.Unwritten use
+    Are-given, Are-public, all_told, are-public, given-load, node-spares, nodes_spare, other-spares, others_spare, line_spares, public-missed, spares_public, still-given
+from Timing.Watched use Code, Line, look_up, shows, watched
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use exec, synced
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Src
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op
+from RattleLemmas.Instructions use address_of, counted, gpr, literal, mask, mem, spread, vec, whole
+from RattleLemmas.Memory use Permission, load_bytes
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some, some-injective, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The check
+
+abbrev pub all_numbered : (steady : Op → Bool) → Certificate → (reach told apart : Reach) → List Given → Code → Bool
+all_numbered steady it reach told apart given lines =
+    all_opened_with steady it reach told apart given lines
+    && (nodes_spare it.main.layout lines it.main.nodes && (others_spare lines it.others && all_told (reached_by told 0) given))
+
+spares-there : (it : Certificate) (lines : Code) (nth : ℕ) (part : Part) (name : ℕ) (node : Node) (line : Line)
+    → nodes_spare it.main.layout lines it.main.nodes ≡ true
+    → others_spare lines it.others ≡ true
+    → part_at it nth ≡ some part → look_up part.nodes name ≡ some node → look_up lines node.at ≡ some line
+    → spares_public part.layout node.marks node.known line.inst ≡ true
+spares-there it lines zero part name node line first _ is_part is_there is_line =
+    let e : it.main ≡ part = some-injective _ _ is_part in
+    let first : nodes_spare part.layout lines part.nodes ≡ true = subst (λ (p : Part). nodes_spare p.layout lines p.nodes ≡ true) e first in
+    subst (λ o. line_spares part.layout node o ≡ true) is_line (node-spares part.layout lines part.nodes name node first is_there)
+spares-there it lines (suc key) part name node line _ others is_part is_there is_line =
+    other-spares lines it.others key part name node line others is_part is_there is_line
+
+-- ## What a load gives
+
+that-one : (found : Option ℕ) (n : ℕ) → is_that found n ≡ true → found ≡ some n
+that-one none _ never = grind_qf
+that-one (some x) n is = let e : x ≡ n = grind_qf in ap some e
+
+given-public : (l : List Given) (v : Value) (size x : ℕ) → given_by l v size ≡ some x → is_public v ≡ true
+given-public _ (kept _) _ _ _ = refl
+given-public _ (beyond _ _) _ _ _ = refl
+given-public _ secret _ _ never = grind_qf
+given-public _ public _ _ never = grind_qf
+given-public _ (saved _) _ _ never = grind_qf
+given-public _ (frame _) _ _ never = grind_qf
+given-public _ (code _) _ _ never = grind_qf
+given-public _ home _ _ never = grind_qf
+given-public _ (number _) _ _ never = grind_qf
+
+mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (k : Known) (c d : Core)
+    (room : low + layout.span < 2 ^ 64) (alike : Alike base low outer layout Shared permissions k c d)
+    (first : ℕ → ℕ) (small : (r : ℕ) → first r < 2 ^ 64) (same : (r : ℕ) → outer.one r ≡ first r)
+    (given : List Given) (given_public : Are-public first Shared given) (one : Are-given first given c.mem) (n : ℕ) where
+  other : Are-given first given d.mem
+  other = still-given first Shared given c.mem d.mem (λ a is_shared. sym (alike.shared a is_shared)) given_public one
+
+  each-gives : (from : List Src) → all_give given layout k n from ≡ true → AllGive n c d from
+  each-gives [] _ = tt
+  each-gives (mem m size ∷ rest) is =
+      let (this, others) = both (is_that (given_by given (locate layout k m) size) n) _ is in
+      let found = that-one _ _ this in
+      let agree = locate-agrees base low outer layout room Shared permissions k c d alike m in
+      let e : address c.gpr m ≡ address d.gpr m = same_of base low outer layout (locate layout k m) _ _ (given-public given _ size n found) agree in
+      let gives = λ (cells : ℕ → ℕ) (are : Are-given first given cells).
+        given-load first base low outer layout Shared given cells (locate layout k m) size (address c.gpr m) (address d.gpr m) n small same given_public are agree found in
+      ((gives c.mem one, ap (load_bytes d.mem size) (sym e) ∙ gives d.mem other), each-gives rest others)
+  each-gives (gpr _ ∷ rest) is = each-gives rest is
+  each-gives (vec _ ∷ rest) is = each-gives rest is
+  each-gives (mask _ ∷ rest) is = each-gives rest is
+  each-gives (literal _ ∷ rest) is = each-gives rest is
+  each-gives (whole _ _ ∷ rest) is = each-gives rest is
+  each-gives (counted _ _ ∷ rest) is = each-gives rest is
+  each-gives (spread _ ∷ rest) is = each-gives rest is
+  each-gives (address_of _ ∷ rest) is = each-gives rest is
+
+  line-gives : (inst : Inst) → loads_give given layout k n inst ≡ true → LoadsGive n c d inst
+  line-gives (Inst.Op _ op) is = each-gives (meaning op).reads is
+  line-gives (Inst.Sync o w m r) is = each-gives (synced o (width w) m r).reads is
+  line-gives (Inst.Jcc _ _) _ = tt
+  line-gives (Inst.Jmp _) _ = tt
+  line-gives (Inst.JmpTo _) _ = tt
+  line-gives (Inst.Call _) _ = tt
+  line-gives (Inst.CallTo _) _ = tt
+  line-gives (Inst.LeaRip _ _) _ = tt
+  line-gives (Inst.Push _) _ = tt
+  line-gives (Inst.Pop _) _ = tt
+  line-gives Inst.Ret _ = tt
+  line-gives Inst.Ud2 _ = tt
+  line-gives Inst.Vzeroupper _ = tt
+  line-gives Inst.Pause _ = tt
+
+-- ## Along a run
+
+mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : Reach) (given : List Given)
+    (certified : (part_holds steady lines it it.main && others_hold steady lines it it.others) ≡ true)
+    (opened : all_opened_with steady it reach told apart given lines ≡ true)
+    (first_spares : nodes_spare it.main.layout lines it.main.nodes ≡ true) (others_spared : others_spare lines it.others ≡ true)
+    (base : ℕ) (Shared : ℕ → Type 0) (permissions : ℕ → Permission) (entry : ℕ → ℕ) (small : (r : ℕ) → entry r < 2 ^ 64)
+    (given_public : Are-public entry Shared given) where
+  fine : CallsFine steady it reach told apart lines
+  fine = calls-are-fine steady it reach told apart given lines opened
+
+  unfoldable care : Care steady lines it base Shared permissions
+  care = pointing steady it reach told apart lines fine base Shared permissions entry
+
+  abbrev Meet : Position → (s t : State) → Type 1
+  Meet = Meets steady lines it certified base Shared permissions care
+
+  abbrev Kept : Position → State → Type 0
+  Kept _ s = Are-given entry given s.core.mem
+
+  settled : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+      → look_up lines meet.node.at ≡ some line
+      → Kept at s
+      → (meet.node.marks.never ≢ true)
+        × AsMarked base at.low Shared meet.part.layout meet.node.marks s.core t.core line.inst
+        × Spares base at.low Shared meet.part.layout at.waiting (shows s.core steady line.inst)
+  unfolding care pointing
+  settled at s t meet line is_line are =
+      settled-by steady it reach told apart lines fine base Shared permissions entry certified given at s t meet line
+        (subst (λ o. is_open_with steady it reach told apart given at.part meet.part meet.node o ≡ true) is_line
+          (line-open steady it reach told apart given lines opened at.part meet.part at.name meet.node meet.is_part meet.is_there))
+        λ n is.
+          let (first, gives) =
+            fine-there given at.part meet.part.layout meet.node.known meet.node.marks.reads n line.inst is
+              (number-there steady it reach told apart given lines opened at.part meet.part at.name meet.node line meet.is_part meet.is_there is_line) in
+          line-gives base at.low meet.outer meet.part.layout Shared permissions meet.node.known s.core t.core meet.fits.room meet.alike entry small
+            (meet.promised.1.1.1 first) given given_public are n line.inst gives
+
+  each-of : (part : Part) → part_holds steady lines it part ≡ true → each_holds steady lines it part part.nodes ≡ true
+  each-of part holds =
+      (both (is_node part.nodes (record { pc = part.start; known = at_entry part }) (look_up part.nodes part.entry)) (each_holds steady lines it part part.nodes)
+        (both (leb (part.layout.depth + 8 + 8 * length part.arguments) part.layout.span) _
+          (both (are_labels part.parameters) _ holds).1).1).1
+
+  keeps : (at : Position) (s t : State) (meet : Meet at s t) (line : Line)
+      → look_up lines meet.node.at ≡ some line
+      → (to : Position) (s' t' : State)
+      → exec line.inst (base + line.next) s.core ≡ some s'
+      → Leads it at meet.part meet.node to
+      → Meet to s' t'
+      → Kept at s
+      → Kept to s'
+  keeps at s t meet line is_line to s' t' ran _ _ are =
+      let (reached, marked, _) = settled at s t meet line is_line are in
+      let here =
+        followed steady lines it certified base Shared permissions care meet.part meet.node (λ no_line. some-ne-none _ (sym is_line ∙ no_line)) reached
+          (node-holds steady lines it certified base Shared permissions care meet.part at.name meet.node
+            (each-of meet.part (part-holds steady lines it certified base Shared permissions care at.part meet.part meet.is_part)) meet.is_there) in
+      let follows : follow meet.part.layout steady meet.node.marks line.inst line.next meet.node.known ≡ some here.there =
+        subst (λ (x : Line). follow meet.part.layout steady meet.node.marks x.inst x.next meet.node.known ≡ some here.there)
+          (some-injective _ _ (sym here.is_line ∙ is_line)) here.follows in
+      still-given entry Shared given s.core.mem s'.core.mem
+        (λ a is_shared.
+          untouched a meet.part.layout steady meet.node.marks meet.node.known s.core line.inst line.next (base + line.next) here.there s' follows ran
+            (public-missed base at.low meet.outer meet.part.layout Shared permissions meet.node.known s.core t.core meet.fits.room meet.fits.off_stack
+              meet.alike meet.node.marks a is_shared steady line.inst marked
+              (spares-there it lines at.part meet.part at.name meet.node line first_spares others_spared meet.is_part meet.is_there is_line)))
+        given_public are
+
+-- ## Two calls
+
+pub vouched-with-numbers : (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart : Reach) (given : List Given)
+    → check steady lines it ≡ true
+    → all_numbered steady it reach told apart given lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → OffStack base low Shared it.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Are-given s.core.gpr given s.core.mem
+    → (steps : ℕ)
+    → Vouched steady base Shared lines it steps (record { part = 0; low = low; name = it.main.entry; waiting = [] }) s t
+unfolding care pointing
+vouched-with-numbers steady lines it reach told apart given checked is base low Shared s t placed same off public_there beside small are steps =
+    let certified = certified_by steady lines it checked in
+    let (opened, is) = both (all_opened_with steady it reach told apart given lines) _ is in
+    let (first_spares, is) = both (nodes_spare it.main.layout lines it.main.nodes) _ is in
+    let (others_spared, among) = both (others_spare lines it.others) _ is in
+    let given_public = are-public s.core.gpr Shared (reached_by told 0) given public_there among in
+    let its_care = care steady lines it reach told apart given certified opened first_spares others_spared base Shared s.core.perm s.core.gpr small given_public in
+    discharged-with steady lines it certified base Shared s.core.perm its_care
+      (Kept steady lines it reach told apart given certified opened first_spares others_spared base Shared s.core.perm s.core.gpr small given_public)
+      (keeps steady lines it reach told apart given certified opened first_spares others_spared base Shared s.core.perm s.core.gpr small given_public)
+      (settled steady lines it reach told apart given certified opened first_spares others_spared base Shared s.core.perm s.core.gpr small given_public)
+      steps _ s t
+      (meets-first steady lines it checked base low Shared s t its_care
+        (λ _. refl,
+          (λ part is_part.
+            subst (λ (p : Part). Clear base Shared low p.layout [] s.core.gpr (reached_by reach 0)) (some-injective _ _ is_part)
+              (off-clear base low Shared it.main.layout s.core.gpr (reached_by reach 0) placed.room off), (tt, λ _ _. refl)),
+          all-open Shared s.core.gpr (reached_by told 0) public_there,
+          all-open (λ a. ¬ Shared a) s.core.gpr (reached_by apart 0) beside)
+        placed same)
+      are
+
+-- They look the same to a watcher.
+pub same-with-numbers : (steady : Op → Bool) (lines : Code) (it : Certificate) (labels : Labels) (reach told apart : Reach) (given : List Given)
+    → Careful steady
+    → check steady lines it ≡ true
+    → flags_settled labels lines it ≡ true
+    → are_inside it.main.layout lines ≡ true
+    → all_numbered steady it reach told apart given lines ≡ true
+    → (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + it.main.layout.size < 2 ^ 47
+    → Placed base low Shared it.main.layout s
+    → Comparable base low Shared it.main.layout lines it.main.start it.main.parameters it.main.arguments s t
+    → OffStack base low Shared it.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Are-given s.core.gpr given s.core.mem
+    → (steps : ℕ)
+    → watched steady lines base steps s ≡ watched steady lines base steps t
+same-with-numbers steady lines it labels reach told apart given careful checked settled inside is base low Shared s t room placed same off public_there beside small are steps =
+    same-to-a-watcher steady lines it labels careful checked settled inside base low Shared s t room placed same steps
+      (vouched-with-numbers steady lines it reach told apart given checked is base low Shared s t placed same off public_there beside small are steps)

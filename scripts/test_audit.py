@@ -43,6 +43,7 @@ REFUSED = [
     ("give another size of the program", r"size = (\d+)", r"size = 1\1"),
     ("end the watch inside a function", r"exits = \(fork \d+ tt", r"exits = (fork 1 tt"),
     ("hide a write behind another tree", r"(?s)(\nreach = )(.*?)(\n\n)", r"\1(fork 0 [ record { register = 6; from = 0; to = 1 } ] leaf \2)\3"),
+    ("take away the node at an instruction", r"\(fork 0 \(node \d+ ", r"(fork 0 (node 1 "),
     # The bytes.
     ("change a byte", r"(\(fork \d{5} \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) ^ 1}"),
     ("write a byte that is none", r"(\(fork \d{5} \[ )(\d+)", lambda m: f"{m[1]}{int(m[2]) + 256}"),
@@ -216,6 +217,65 @@ ACROSS_OTHER = [
     ("the context's length may differ", r"(parameters = \[ (?:\w+, ){8})public", r"\1secret"),
 ]
 
+# These are for one where the caller says what a few public bytes are. Its nodes are worked out, so some of what is changed above isn't there.
+NOT_THERE = {
+    "import a looser list of steady instructions",
+    "take away the node at an instruction",
+    "reword a theorem",
+    "bind a name in the nodes",
+    "hide something in a comment",
+    "end a line with a comment",
+    "use the nodes of another part",
+}
+NUMBERS_REFUSED = [
+    *TREE_REFUSED,
+    ("import a looser list of steady instructions", r"use bitwise, bitwise-is-careful\n", r"use bitwise-is-careful\nfrom Timing.Steady use usual as bitwise\n"),
+    ("reword a theorem", r"≡ watched bitwise lines base steps t", r"≡ watched bitwise lines base steps s"),
+    ("bind a name in the stages", r"\nstages = ", r"\nstages = let secret : Value = public in "),
+    ("give `secret` another meaning after the stages", r"(\nstages = .*(?:\n .*)*)", r"\1\n  where\n    secret : Value\n    secret = public"),
+    ("hide something in a comment", r"abbrev stage ", r"{- x -}\nabbrev stage "),
+    ("end a line with a comment", r"r n = record", r"r n -- x\n = record"),
+    ("use other nodes", r"nodes = run;", r"nodes = leaf;"),
+    ("work out the nodes in another way", r"run = unrolled bitwise lines", r"run = unrolled (λ _. true) lines"),
+    ("use another layout", r"  layout = layout;", r"  layout = record layout { frozen = true };"),
+    ("leave out the layout", r"abbrev pub layout : .*\nlayout = .*\n", r""),
+    ("compute the layout", r"\nlayout = (.*)\n", r"\nlayout = (λ x. x) (\1)\n"),
+    ("leave out which flags are settled", r"(?s)abbrev pub seen : .*?\n\n", r"\n"),
+    ("ask for a byte that isn't said to be public", r"(\ngiven = \[ record \{ through = 7; place = )1;", r"\g<1>0;"),
+    ("ask for a byte by a register that there isn't", r"(\ngiven = \[ record \{ through = )7", r"\g<1>16"),
+    ("ask for a byte by another register", r"(\ngiven = \[ record \{ through = )7", r"\g<1>6"),
+    ("ask for a byte at an address that Rattle keeps", r"(?s)(\ngiven = \[ )(.*?)(\ntold = \(fork 0 \[ )", r"\1record { through = 15; place = 0; is = 7 }, \2\3record { register = 15; from = 0; to = 1 }, "),
+    (
+        "give ranges that don't fit into memory together",
+        r"(?s)(\ntold = \(fork 0 \[ )(.*?\napart = \(fork 0 \[ record \{ register = 1; from = 0; to = )32",
+        r"\1record { register = 7; from = 0; to = 140737488355328 }, \g<2>140737488355328",
+    ),
+    ("leave out that the proof goes over it all", r"pub followed : .*\n.*\nfollowed = refl\n\n", r""),
+    ("ask for a byte above 255", r"(\ngiven = \[ record \{ through = 7; place = 1; is = )3", r"\g<1>259"),
+    ("ask that a byte is two things", r"\ngiven = \[ ", r"\ngiven = [ record { through = 7; place = 1; is = 4 }, "),
+    ("compute what the caller says", r"(\ngiven = )(\[.*?\])\n", r"\1(λ x. x) \2\n"),
+    ("say twice what the caller says", r"(abbrev pub given : .*\n)(given = .*\n)", r"\1\2\1\2"),
+    ("leave out what the caller says", r"abbrev pub given : .*\ngiven = .*\n", r""),
+    ("hide what the caller has to see to from the statement", r"    → Are-given s\.core\.gpr given s\.core\.mem\n", r""),
+    ("hide what is asked of the result", r"    → Beside Shared s\.core\.gpr \(reached_by apart 0\)\n", r""),
+    ("ask that the same bytes are public and not", r"(\napart = \(fork 0 \[ )", r"\1record { register = 7; from = 5; to = 6 }, "),
+    ("ask that its own stack is public", r"(\ntold = \(fork 0 \[ )", r"\1record { register = 4; from = 0; to = 8 }, "),
+    ("hide what is public behind another tree", r"(\ntold = )(.*)\n", r"\1(fork 1 [ record { register = 7; from = 0; to = 1 } ] \2 leaf)\n"),
+    ("ask for a number that no register holds", r"(parameters = .*?number )1088", rf"\g<1>{2**64}"),
+    ("ask that an address is a number", r"(parameters = \[ \w+, )public", r"\1number 5"),
+    ("use the theorem without the bytes", r"same-with-numbers bitwise", r"same-with-pointers bitwise"),
+    ("say what else is asked", r"(\nabbrev pub given : )", r"\nabbrev pub rule : Option Rule\nrule = none\n\1"),
+]
+NUMBERS_OTHER = [
+    *TREE_OTHER,
+    ("a key of another size", r"(\ngiven = \[ record \{ through = 7; place = 1; is = )3", r"\g<1>4"),
+    ("nothing about the private part", r", record \{ through = 7; place = 13959; is = 1 \}", r""),
+    ("another length of the ciphertext", r"(parameters = .*?number )1088", r"\g<1>1568"),
+    ("any length of the ciphertext", r"(parameters = .*?)number 1088", r"\1public"),
+    ("more has to be public", r"(\ntold = .*?to = )6", r"\g<1>7"),
+    ("the result may be public", r"\napart = .*\n", r"\napart = leaf\n"),
+]
+
 # And these for one of them each.
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
@@ -244,6 +304,9 @@ def main() -> None:
             refused, other = STATE_REFUSED, STATE_OTHER
         if name.startswith("Ed448Sign"):
             refused, other = ACROSS_REFUSED, ACROSS_OTHER
+        everywhere = REFUSED
+        if expected.given:
+            everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], NUMBERS_REFUSED, NUMBERS_OTHER
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]
@@ -263,7 +326,7 @@ def main() -> None:
             continue
         if expected.tilt:
             refused = [*refused, ("put the stack where no caller has it", r"(layout = record \{ depth = )\d+", rf"\g<1>{expected.below + 1}")]
-        for changes, is_refused in ((REFUSED + refused, True), (OTHER_CLAIMS + other, False)):
+        for changes, is_refused in ((everywhere + refused, True), (OTHER_CLAIMS + other, False)):
             for what, pattern, new in changes:
                 if "exits" in pattern and not expected.exits:
                     continue

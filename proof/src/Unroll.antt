@@ -1,0 +1,145 @@
+-- The nodes of a certificate, worked out here and not written down.
+--
+-- Code whose loops run a known number of times is followed turn by turn, and then a certificate has a node for each step of the run.
+-- For a whole operation there are hundreds of thousands. But almost all of them follow from the one before. So a tool only gives what
+-- is known where the ways of the code part or meet, and `unrolled` fills in the rest.
+--
+-- Nothing rests on this file. What comes out is an ordinary certificate, and the checker goes over all of it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Timing.Checker use Node
+from Timing.GivenBytes use Given, given_by
+from Timing.Known use Ahead, Known, Layout, Marks, Value, follow, frame, locate
+from Timing.LabelCheck use Labels
+from Timing.Seen use Seen, nothing
+from Timing.Watched use Code, Line, Tree, fork, leaf, look_up
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Dst, Src
+from Rattle.x64.types use Inst, Op-Type as Op
+from RattleLemmas.Instructions use mem, to_mem
+from native.Bool use leb
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- A stretch of the run in which each step has one that follows it.
+pub record Stage : Type 0 where
+  -- How many nodes it has.
+  pub count : ℕ
+  pub at : ℕ
+  pub known : Known
+  -- The nodes that its last one leads to.
+  pub ahead : List ℕ
+
+-- ## What is claimed of a line
+
+abbrev is_frame : Value → Bool
+is_frame (frame _) = true
+is_frame _ = false
+
+-- Whether it writes anywhere but to a known place on the function's own stack.
+abbrev strays : Layout → Known → List Dst → Bool
+strays _ _ [] = false
+strays layout k (to_mem m _ ∷ rest) = not (is_frame (locate layout k m)) || strays layout k rest
+strays layout k (_ ∷ rest) = strays layout k rest
+
+abbrev loaded : List Given → Layout → Known → List Src → Option ℕ
+loaded _ _ _ [] = none
+loaded given layout k (mem m size ∷ _) = given_by given (locate layout k m) size
+loaded given layout k (_ ∷ rest) = loaded given layout k rest
+
+abbrev claims : (away : Bool) (reads : Option ℕ) → Marks
+claims away reads = record {
+  stray = cond away (some (record { from = 0; to = 0 })) none;
+  guarded = away;
+  constant = false;
+  released = false;
+  never = false;
+  jumps = none;
+  reads = reads;
+}
+
+abbrev claimed : List Given → Layout → Known → Inst → Marks
+claimed given layout k (Inst.Op _ op) = claims (strays layout k (meaning op).writes) (loaded given layout k (meaning op).reads)
+claimed _ _ _ _ = claims false none
+
+abbrev claimed_at : List Given → Layout → Known → Option Line → Marks
+claimed_at _ _ _ none = claims false none
+claimed_at given layout k (some line) = claimed given layout k line.inst
+
+-- ## The run
+
+record Walk : Type 0 where
+  name : ℕ
+  -- How many nodes this stage still has.
+  left : ℕ
+  at : ℕ
+  known : Known
+  ahead : List ℕ
+  rest : List Stage
+
+mod _ (steady : Op → Bool) (lines : Code) (layout : Layout) (given : List Given) where
+  -- The next stage that has any nodes.
+  abbrev begun : (name : ℕ) → (nowhere : Known) → List Stage → Walk
+  begun name nowhere [] = record { name = name; left = 0; at = 0; known = nowhere; ahead = []; rest = [] }
+  begun name _ (stage ∷ rest) =
+      record { name = name; left = stage.count; at = stage.at; known = stage.known; ahead = stage.ahead; rest = rest }
+
+  abbrev ends : (left : ℕ) → Bool
+  ends left = leb left 1
+
+  abbrev here : Walk → Node
+  here w = record {
+    at = w.at;
+    known = w.known;
+    marks = claimed_at given layout w.known (look_up lines w.at);
+    ahead = cond (ends w.left) w.ahead (suc w.name ∷ []);
+    calls = none;
+  }
+
+  -- If more than one place follows, or none, then the stage was too long, and the checker refuses what is made of it.
+  abbrev moved_to : Walk → Option (List Ahead) → Walk
+  moved_to w (some (there ∷ _)) =
+      record { name = suc w.name; left = w.left - 1; at = there.pc; known = there.known; ahead = w.ahead; rest = w.rest }
+  moved_to w _ = begun (suc w.name) w.known []
+
+  abbrev on_line : Walk → Option Line → Walk
+  on_line w none = begun (suc w.name) w.known []
+  on_line w (some line) =
+      moved_to w (follow layout steady (claimed given layout w.known line.inst) line.inst line.next w.known)
+
+  abbrev next : Walk → Walk
+  next w = cond (ends w.left) (begun (suc w.name) w.known w.rest) (on_line w (look_up lines w.at))
+
+  record Grown : Type 0 where
+    tree : Tree Node
+    walk : Walk
+
+  abbrev joined : Walk → (less : Tree Node) → Grown → Grown
+  joined w less more = record { tree = fork w.name (here w) less more.tree; walk = more.walk }
+
+  abbrev onward : Grown → (Walk → Grown) → Grown
+  onward less more = cond (leb less.walk.left 0) less (joined less.walk less.tree (more (next less.walk)))
+
+  -- A tree of this height, of the nodes from here on in order.
+  abbrev grown : (height : ℕ) → Walk → Grown
+  grown zero w = record { tree = leaf; walk = w }
+  grown (suc height) w = onward (grown height w) (grown height)
+
+  abbrev pub unrolled : (height : ℕ) → (nowhere : Known) → List Stage → Tree Node
+  unrolled height nowhere stages = (grown height (begun 0 nowhere stages)).tree
+
+-- ## Flags
+
+-- Which flags are known hangs only on the place in the code.
+abbrev seen_there : Option Seen → Seen
+seen_there none = nothing
+seen_there (some b) = b
+
+abbrev seen_in : Tree Seen → Tree Node → Tree Seen
+seen_in _ leaf = leaf
+seen_in seen (fork name node less more) =
+    fork name (seen_there (look_up seen node.at)) (seen_in seen less) (seen_in seen more)
+
+abbrev pub labels_by_place : Tree Seen → Tree Node → Labels
+labels_by_place seen nodes = fork 0 (seen_in seen nodes) leaf leaf

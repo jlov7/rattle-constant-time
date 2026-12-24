@@ -4,6 +4,7 @@
 -- was last stirred. All else from 2^24 on is secret, and so is the byte that is added.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Calls use no-numbers
 from Timing.AppendByte use certificate, lines, same_for_all
 from Timing.Known use is_public, secret
 from Timing.Statement use Comparable, Placed
@@ -115,7 +116,7 @@ theorem_applies n byte byte' one other steps below small =
       record { room = omega; code_room = omega; off_stack = λ _ (above, _). inr omega; frozen = λ never. absurd (no never); aligned = λ never. absurd (no never) }
       record {
         return_address = λ k under. outside n one other (low + certificate.main.layout.depth + k) (before _ omega);
-        returns_away = (omega, refl); starts = (refl, refl); public_parameters = public_so n byte byte' one other;
+        returns_away = (omega, refl); starts = (refl, refl); public_parameters = public_so n byte byte' one other; numbers = λ r n is. absurd (no-numbers certificate.main.parameters refl r n is);
         public_arguments = λ _ never. grind_qf; stack = (refl, refl);
         shared = λ a there. within n one other a there; permissions = refl;
       }

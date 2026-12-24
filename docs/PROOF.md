@@ -4,7 +4,7 @@ For readers who know some formal verification. The [README](../README.md) has th
 
 ## The theorem
 
-There are sixteen certificates, for ten functions: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, four each for Ed448's `public_key` and `sign`, [`Hash.antt`](../proof/src/Hash.antt) for `sha3_256`, [`Append.antt`](../proof/src/Append.antt) for how SHA-3 takes in a message, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt), [`AppendBytes.antt`](../proof/src/AppendBytes.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two and for `public_key`. Those for the steps of SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3), and so have [the whole hash](#a-whole-hash) and [Ed448's `sign`](#ed448). The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
+There are twenty certificates, for eleven functions: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, four each for Ed448's `public_key` and `sign` and for ML-KEM's `decapsulate`, [`Hash.antt`](../proof/src/Hash.antt) for `sha3_256`, [`Append.antt`](../proof/src/Append.antt) for how SHA-3 takes in a message, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt), [`AppendBytes.antt`](../proof/src/AppendBytes.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two and for `public_key`. Those for the steps of SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3), and so have [the whole hash](#a-whole-hash), [Ed448's `sign`](#ed448) and [ML-KEM](#ml-kem-768-decapsulation). The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
 
 **`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. For `secret_to_public` there are two pointers, `rdi` and `rsi`, and `rdx` may differ. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
 
@@ -63,9 +63,9 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 
 For SHA-3 all of these are needed too, except that [ranges](#ranges-the-steps-of-sha-3) take the place of `OffStack`.
 
-`aligned` is true only for [Ed448](#ed448), where a function rounds its stack pointer. For the others, the premise about it always holds.
+`aligned` is true only for [Ed448](#ed448) and [ML-KEM](#ml-kem-768-decapsulation), where a function rounds its stack pointer. For the others, the premise about it always holds.
 
-`Shared` stands for addresses that hold public constants. Those for X25519, Ed448 and the whole hash rely on none, so it can be taken as empty.
+`Shared` stands for addresses that hold public constants. Those for X25519, Ed448 and the whole hash rely on none, so it can be taken as empty. For ML-KEM it has to have six bytes of the key.
 
 `OffStack` is needed. [`Example.antt`](../proof/src/Example.antt) has a small function that stores a secret through a pointer. With the pointer elsewhere, the theorem applies to it for any two secrets (`theorem_applies`). With the pointer to its own stack, two runs look different (`is_needed`).
 
@@ -292,11 +292,74 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 
 </details>
 
+### ML-KEM-768 decapsulation
+
+This is the library's internal `decapsulate`, not the public `decapsulate_768`, which reads the key in from its bytes first. It gets the key in `rdi`, the ciphertext in `rsi` and its length in `rdx`, and where the shared secret goes in `rcx`, with its length in `r8`. In the two calls that are compared, the three pointers are the same, the lengths are 1,088 and 32, and `r14`, `r15`, the stack pointer, the return address, the permissions of memory and the public bytes are the same. The keys and the ciphertexts may differ in all but the six bytes below, except where they overlap something public or the return address. So it doesn't matter either whether a ciphertext was made for its key.
+
+**Six bytes of the key are given** (`given`, and `Are-given` in the statement). The key is a structure in memory that says which size of ML-KEM it is for. Bytes 1 to 5 from `rdi` have to be 3, 2, 2, 10 and 4, which is ML-KEM-768, and byte 13,959 has to be 1, which says that the private part is there. They have to be public (`told`), so they are the same in both calls. Loops and lengths hang on them. [`GivenBytes.antt`](../proof/src/GivenBytes.antt) and [`Unwritten.antt`](../proof/src/Unwritten.antt) prove that a load of them gives these numbers all through the run, as no store of the function goes to anything public. So `frozen` is false: the key may be in memory that can be written. [`Numbered.antt`](../proof/src/Numbered.antt) has the theorem.
+
+The 32 bytes of the shared secret (`reach`, `apart`) have to be off the function's own part of the stack, within memory, and not in `Shared`.
+
+**The policy is looser than for the others.** It is `bitwise` ([`Bitwise.antt`](../proof/src/Bitwise.antt)): `listed`, and `andps`, `andnps` and `orps`, which the compiler uses here for bits of whole numbers, also on secrets. Intel's list has `pand`, `pandn` and `por`, which compute the same bits, but not these three. AnTT refuses the certificate under `listed`.
+
+**The nodes are computed.** Every loop but the one in Keccak is followed turn by turn, which makes about 290,000 nodes. The certificate has 239 places where the ways of the code part or meet (`stages`), and AnTT works out the rest from them ([`Unroll.antt`](../proof/src/Unroll.antt)). Nothing rests on how: `check` goes over what comes out as if it had been written down.
+
+**Four certificates**, as for Ed448, since `decapsulate` rounds its own stack pointer down to a multiple of 64. `every_side` in [`MlKemExample.antt`](../proof/src/MlKemExample.antt) shows that one of them fits each stack pointer that keeps to the convention and is at least 20,552. They go down 20,504 to 20,552 bytes.
+
+The example file also has calls that meet all premises of `same_for_all`, for any two keys and any two ciphertexts, with fixed pointers, registers and permissions, in each of the four ways (`theorem_applies`). It follows one call to its end: it returns after 343,581 instructions and says that there was no error (`whole_run`). The key and the ciphertext there are made up and don't belong together, so this is most likely the way in which the ciphertext is rejected. A call with a ciphertext that was made for its key isn't followed. And it shows that a call with a key that says it has no private part leaves within 200 instructions and looks different (`is_needed`).
+
+<details>
+<summary>Both statements for <code>decapsulate</code>, as AnTT reads them</summary>
+
+```
+pub same_for_all : (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + certificate.main.layout.size < 2 ^ 47
+    → Placed base low Shared certificate.main.layout s
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters
+      certificate.main.arguments s t
+    → OffStack base low Shared certificate.main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Are-given s.core.gpr given s.core.mem
+    → (steps : ℕ)
+    → watched bitwise lines base steps s ≡ watched bitwise lines base steps t
+```
+
+```
+pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ → Bool)
+    → IsVersion3 machine
+    → (base low : ℕ) (Shared : ℕ → Type 0)
+    → HasText image base text
+    → base + certificate.main.layout.size < 2 ^ 47
+    → low + certificate.main.layout.span < 2 ^ 64
+    → (certificate.main.layout.aligned ≡ true → low % 64 ≡ 0)
+    → ((a : ℕ) → Shared a →
+      Elsewhere base low Shared certificate.main.layout a
+      × (certificate.main.layout.frozen ≡ true → can_write (permissions image (with_rights readable writable) a) ≡ false))
+    → (one other : Cpu Registers)
+    → Comparable base low Shared certificate.main.layout lines certificate.main.start certificate.main.parameters certificate.main.arguments
+      (state_of machine image readable writable one) (state_of machine image readable writable other)
+    → OffStack base low Shared certificate.main.layout (state_of machine image readable writable one).core.gpr (reached_by reach 0)
+    → Open Shared (state_of machine image readable writable one).core.gpr (reached_by told 0)
+    → Beside Shared (state_of machine image readable writable one).core.gpr (reached_by apart 0)
+    → ((r : ℕ) → (state_of machine image readable writable one).core.gpr r < 2 ^ 64)
+    → Are-given (state_of machine image readable writable one).core.gpr given (state_of machine image readable writable one).core.mem
+    → (count : ℕ) {end_one end_other : Cpu Registers}
+    → (goes_one : Steps machine image readable writable count one end_one) (goes_other : Steps machine image readable writable count other end_other)
+    → let seen = watched bitwise lines base count (state_of machine image readable writable one) in
+      (seen ≡ watched bitwise lines base count (state_of machine image readable writable other))
+      × Begins (addresses seen.events) (went machine image readable writable goes_one)
+      × Begins (addresses seen.events) (went machine image readable writable goes_other)
+```
+
+</details>
+
 ### What it doesn't give
 
 - Neither theorem says that a run gets to the end. Both runs could fault, at the same step.
 - The watch ends when the function returns, or goes to `_overflow`, which is where Rattle's own check of the stack leads. That check compares the stack pointer with `r15`.
-- `all_pointed`, `all_ranged`, `all_inside`, `all_across`, `check` and the other tests in the file are computed by AnTT on each certificate. They say nothing about other code.
+- `all_pointed`, `all_ranged`, `all_inside`, `all_across`, `all_numbered`, `all_followed`, `check` and the other tests in the file are computed by AnTT on each certificate. They say nothing about other code.
 
 ## How the proof goes
 
@@ -304,7 +367,7 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 2. **Soundness.** If it accepts, two runs that start alike stay alike, by induction on the steps. For X25519, the certificate has a part for each function, so one that is called a hundred times is checked once.
 3. **Both fault or neither** (`flags_settled`, `are_inside`). `exec` has no result for some steps, for example one that uses a flag that Intel leaves undefined. Runs that use the same addresses, and settled flags, have a result at the same steps. So the theorem needs no premise about faults.
 4. **Stores through pointers** (`all_pointed`). A function writes its result where the caller says. If that were on its own stack, a secret could go over something that it relies on. Each function lists the bytes that it writes through its parameters. At each call AnTT computes that what is handed over is clear of what the calling functions still need. Only the first function's pointers are left as a premise.
-5. **Loads and stores in ranges** (`all_ranged`), for SHA-3 in place of 4. At each instruction the certificate says what is known of the registers: that one still holds a pointer as it was passed, or that an index is below the length, which AnTT works out from the comparisons in the code. It says the same of what the function has saved on its stack, so an index is still known to be in range after the call that stirs the state. And it says how the number in memory and the registers stand to the rule, if there is one, and for `append` and the whole hash how much of the message is left. The test for the whole hash is `all_inside`, which takes the place of `all_ranged`, and that for Ed448's `sign` is `all_across`, which also does what 4 does. From that AnTT computes that each load of something public, and each store, stays in its range. The function that is called is followed as if its code stood at the call.
+5. **Loads and stores in ranges** (`all_ranged`), for SHA-3 in place of 4. At each instruction the certificate says what is known of the registers: that one still holds a pointer as it was passed, or that an index is below the length, which AnTT works out from the comparisons in the code. It says the same of what the function has saved on its stack, so an index is still known to be in range after the call that stirs the state. And it says how the number in memory and the registers stand to the rule, if there is one, and for `append` and the whole hash how much of the message is left. The test for the whole hash is `all_inside`, which takes the place of `all_ranged`, and that for Ed448's `sign` is `all_across`, which also does what 4 does. For ML-KEM it is `all_numbered`, which does what 4 does and also asks that loads and stores marked as public or not are among the bytes that the caller speaks for, that no store goes to anything public, and that a load that is said to give a number reads bytes that the caller gave. From that AnTT computes that each load of something public, and each store, stays in its range. The function that is called is followed as if its code stood at the call.
 6. **The processor** (`are_real`, `spelled`). Rattle proves that when `exec` has a result, the processor's step agrees with it. This proof uses that theorem as it is.
 
 | Files in `proof/src` | |
@@ -319,18 +382,19 @@ pub on_the_processor : (machine : Host) (image : Image) (readable writable : ℕ
 | `Exact`, `Inside` | what is known exactly, and a state that a function keeps on its own stack |
 | `Across`, `Resting`, `Restart` | a state on its own stack together with calls to functions that have parts of their own, and following one length after another |
 | `Returned` | what holds of the number in memory once a call has returned |
-| `X25519`, `PublicKey`, `Ed448Key8` to `Ed448Sign56`, `Hash`, `Append`, `AppendReturned`, `AppendLanes`, `AppendByte`, `AppendBytes`, `ExtractLanes` | the results |
-| `ExampleCode`, `Example`; `Ed448KeyExample`, `Ed448SignExample`, `HashExample`, `AppendExample`, `AppendLanesExample`, `AppendByteExample`, `AppendBytesExample`, `ExtractLanesExample` | the examples |
+| `Opened`, `GivenBytes`, `Unwritten`, `Numbered`, `Unroll`, `Followed`, `Bitwise` | public bytes at fixed places, bytes that the caller gives a value, that no store changes them, the theorem for that, how nodes are computed and that there is one at every instruction, and the looser policy |
+| `X25519`, `PublicKey`, `Ed448Key8` to `Ed448Sign56`, `MlKem8` to `MlKem56`, `Hash`, `Append`, `AppendReturned`, `AppendLanes`, `AppendByte`, `AppendBytes`, `ExtractLanes` | the results |
+| `ExampleCode`, `Example`; `Ed448KeyExample`, `Ed448SignExample`, `MlKemExample`, `HashExample`, `AppendExample`, `AppendLanesExample`, `AppendByteExample`, `AppendBytesExample`, `ExtractLanesExample` | the examples |
 
 ## What has to be trusted
 
 - **AnTT**, with its built-in arithmetic. It reports that nothing is assumed.
 - **Rattle's model of the processor**, and that a real one shows no more than the watcher sees.
-- **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. The X25519 code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names. On what may be secret, the SHA-3 code uses only moves, `xor`, `andn` and `rorx`, and in `append`, `append_byte`, `append_bytes` and the whole hash also `shlx`. The whole hash uses `shrx` too, and moves the result with `vmovups`. It and `append` also clear a vector register with `vxorps`. Ed448 uses nothing beyond the kinds of instruction named here.
-- **`scripts/audit.py`**, which compares the bytes in the certificates with the libraries, and checks the parts of each that belong to the statement. The bytes are those of whole functions. The proof doesn't go over an instruction that it shows neither call to come to, and the script says how many bytes that is: 5 for the whole hash, 707 for `public_key` and 1,293 for `sign`. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), in [`scripts/frame-ranges.antt`](../scripts/frame-ranges.antt) for a certificate with ranges, in [`scripts/frame-state.antt`](../scripts/frame-state.antt) for the whole hash, or in [`scripts/frame-across.antt`](../scripts/frame-across.antt) for Ed448's `sign`, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the libraries.
+- **The list of steady instructions** (`listed` in `Steady.antt`). It goes by name, and lists what is refused. The X25519 code uses moves, `mulx` and `imul`, additions and subtractions with and without carry, bitwise operations, comparisons, shifts by constants and one `shrx`, `setcc`, `cmovcc`, and vector moves with a few vector operations. Intel's list has `movups` and `xorps` but, when read on 21 December 2026, not `vmovups` and `vxorps`. The proof accepts those on the strength of the shorter names. On what may be secret, the SHA-3 code uses only moves, `xor`, `andn` and `rorx`, and in `append`, `append_byte`, `append_bytes` and the whole hash also `shlx`. The whole hash uses `shrx` too, and moves the result with `vmovups`. It and `append` also clear a vector register with `vxorps`. Ed448 uses nothing beyond the kinds of instruction named here. ML-KEM also adds, subtracts, multiplies, shifts, packs, widens and moves about whole numbers in vector registers, all of which were on the list when it was read on 23 December 2026. It uses `vmovss` too, where the list has `movss`. And it uses `andps`, `andnps` and `orps`, which aren't on the list in any form ([above](#ml-kem-768-decapsulation)).
+- **`scripts/audit.py`**, which compares the bytes in the certificates with the libraries, and checks the parts of each that belong to the statement. The bytes are those of whole functions. The proof doesn't go over an instruction that it shows neither call to come to, and the script says how many bytes that is: 5 for the whole hash, 707 for `public_key`, 1,293 for `sign` and 8,423 for ML-KEM, where much of the code is for other sizes. All that isn't data has to be as in [`scripts/frame.antt`](../scripts/frame.antt), in [`scripts/frame-ranges.antt`](../scripts/frame-ranges.antt) for a certificate with ranges, in [`scripts/frame-state.antt`](../scripts/frame-state.antt) for the whole hash, in [`scripts/frame-across.antt`](../scripts/frame-across.antt) for Ed448's `sign`, or in [`scripts/frame-numbers.antt`](../scripts/frame-numbers.antt) for ML-KEM, and the data can only be written with numbers, names like `Op.Mov` and a short list of words, so that it can't change what any of them means. AnTT never sees the libraries.
 - **The statement itself.** A proof is only as good as what it says, so please read it.
 
-The analysis in the certificates doesn't have to be trusted, nor the tools that wrote them (the [one here](../search/README.md) for X25519, and a newer one for SHA-3 and Ed448, for which I chose the rules, or where the state is, by hand), nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, where the result goes, the three lists of ranges, and the rule. `scripts/audit.py` checks that they are what this page says.
+The analysis in the certificates doesn't have to be trusted, nor the tools that wrote them (the [one here](../search/README.md) for X25519, and a newer one for SHA-3, Ed448 and ML-KEM, for which I chose the rules, where the state is, or the six bytes, by hand), nor the compiler. Some parts of the certificate do belong to the statement: where the code starts, what is public, where the watch may end, how much stack is the function's own, where the result goes, the three lists of ranges, the rule, and the bytes and numbers that the caller has to see to. `scripts/audit.py` checks that they are what this page says.
 
 ## The libraries
 
@@ -339,6 +403,8 @@ The analysis in the certificates doesn't have to be trusted, nor the tools that 
 `sha3/library.elf` was made in the same way from rattle-sha3, at the commit in NOTICE. Its SHA-256 is `7926de036846c93e350f38770e59a8e69ec65ec9651adc8a9b7a6af0224b4d28`.
 
 `ed448/library.elf` was made in the same way from rattle-ed448, at the commit in NOTICE, with the version of rattle-sha3 that it brings. Its SHA-256 is `48c341652e52f2d1755dd1b893c157d4a8c4cb5716e3fcf3cf91db9be78386ce`.
+
+`mlkem/library.elf` was made in the same way from rattle-x25519mlkem768, which has rattle-mlkem compiled in, at the commits in NOTICE. Those of the libraries that it brings are the ones given there, not the ones that it names itself. Its SHA-256 is `086fbfef0dfe8dd69a0d893c503620e17df6cf2407e27c182e26f2967520e6ed`.
 
 ## Related work
 
