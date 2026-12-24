@@ -86,6 +86,7 @@ WORDS_OUT = Range("rsi", 0, 0, 8, "rcx")
 KEY_DEPTHS = {8: 4680, 24: 4696, 40: 4648, 56: 4664}
 SIGN_DEPTHS = {8: 6088, 24: 6104, 40: 6056, 56: 6072}
 KEM_DEPTHS = {8: 20552, 24: 20504, 40: 20520, 56: 20536}
+ENCAPS_DEPTHS = {8: 14216, 24: 14232, 40: 14248, 56: 14264}
 CLAIMS = {
     "X25519": Claim("x25519::curve25519_51::ecdh", ("rdx", "rsi", "rdi", "r14", "r15"), 1464, 8, RESULT, ("_overflow",)),
     "PublicKey": Claim("x25519::curve25519_51::secret_to_public", ("rsi", "rdi", "r14", "r15"), 1432, 8, RESULT, ("_overflow",)),
@@ -196,6 +197,25 @@ CLAIMS = {
         )
         for tilt, depth in KEM_DEPTHS.items()
     },
+    **{
+        f"MlKemEncaps{tilt}": Claim(
+            "mlkem::encapsulate_ex",
+            ("rdx", "rsi", "rdi", "r8", "r14", "r15"),
+            depth,
+            8,
+            (Range("rdx", 0, 32), Range("r8", 0, 1088)),
+            ("_overflow",),
+            tilt=tilt,
+            told=(Range("rdi", 1, 6),),
+            apart=(Range("rdx", 0, 32), Range("r8", 0, 1088)),
+            read_only=False,
+            numbers=(("rcx", 32), ("r9", 1088)),
+            # A key for ML-KEM-768.
+            given=(("rdi", 1, 3), ("rdi", 2, 2), ("rdi", 3, 2), ("rdi", 4, 10), ("rdi", 5, 4)),
+            bitwise=True,
+        )
+        for tilt, depth in ENCAPS_DEPTHS.items()
+    },
 }
 # The compiled program that each is about.
 PROGRAMS = {
@@ -208,7 +228,7 @@ PROGRAMS = {
     "Append": "sha3/library.elf",
     "Hash": "sha3/library.elf",
     **{f"Ed448{what}{tilt}": "ed448/library.elf" for what in ("Key", "Sign") for tilt in KEY_DEPTHS},
-    **{f"MlKem{tilt}": "mlkem/library.elf" for tilt in KEM_DEPTHS},
+    **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps") for tilt in KEM_DEPTHS},
 }
 # The part that the theorem is about, in full.
 PART = re.compile(

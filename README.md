@@ -3,7 +3,7 @@
 
 # Constant time for compiled Rattle
 
-**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the step of ML-KEM-768 that uses the secret key, and SHA3-256 of a whole message.**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses whatever the secrets are. They cover the two things that X25519 does with a secret key, the two that Ed448 does, the two steps of ML-KEM-768 that agree on a key, and SHA3-256 of a whole message.**
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Proof guide](docs/PROOF.md)
 
@@ -66,7 +66,17 @@ What the observer sees may depend on where things are in memory, but not on whet
 
 The key has to be in the form that the library keeps in memory. Six of its bytes say that it is for ML-KEM-768 and has its secret part. Those six are public. All the rest may be secret. The ciphertext has to be 1,088 bytes, the size for ML-KEM-768. The other conditions are like those for Ed448: the 32 bytes of the result must not land on the function's own part of the stack, or on something that is taken to be public, the program must be loaded where ordinary programs are, and the stack must start where the usual rule has it, with about 20,600 bytes of room.
 
-**This one rests on one more assumption than the others.** The compiler used three instructions here, also on secrets, that Intel's list of steady instructions doesn't have: `andps`, `andnps` and `orps`. The list does have three others that compute the same bits. I take the three to be steady as well, but Intel doesn't say so. Without that assumption, the proof checker refuses the certificate.
+**This one, and encapsulation below, rest on one more assumption than the others.** The compiler used three instructions here, also on secrets, that Intel's list of steady instructions doesn't have: `andps`, `andnps` and `orps`. The list does have three others that compute the same bits. I take the three to be steady as well, but Intel doesn't say so. Without that assumption, the proof checker refuses the certificate.
+
+### ML-KEM-768 encapsulation
+
+This is the other side's step: making the locked box. The sender picks 32 random bytes, and both the shared key and the box are worked out from them and the receiver's public key. **Whoever learns those random bytes has the shared key**, so they must not show in the timing.
+
+The function is `encapsulate_ex` of the same library. It is internal too: the public `encapsulate_768` first reads the public key in from its bytes, and that step isn't covered. With all that it calls, it is 16 functions, 27,006 bytes of compiled code, most of them also part of decapsulation, which makes a box as well.
+
+> Call the function twice, from the same place and with the same pointers, but with **different random bytes**. The observer **sees exactly the same both times.**
+
+The key has to be in the form that the library keeps in memory, and five of its bytes have to say that it is for ML-KEM-768. Those five are public. The proof lets all else about the key differ as well, though a public key isn't secret. The other conditions are like those for decapsulation, here for both results, the shared key and the 1,088 bytes of the box, with about 14,300 bytes of room on the stack. It rests on the same extra assumption about `andps`, `andnps` and `orps`. How the random bytes are made isn't part of this function, and they have to be good ones.
 
 ### SHA3-256 of a whole message
 
@@ -187,6 +197,12 @@ ok              MlKem8: with no axioms, no gaps and nothing assumed
 ok              MlKem24: with no axioms, no gaps and nothing assumed
 ok              MlKem40: with no axioms, no gaps and nothing assumed
 ok              MlKem56: with no axioms, no gaps and nothing assumed
+ok      proved: ML-KEM-768 encapsulation is constant-time, for each way that the stack can lie
+ok              MlKemEncapsExample: with no axioms, no gaps and nothing assumed
+ok              MlKemEncaps8: with no axioms, no gaps and nothing assumed
+ok              MlKemEncaps24: with no axioms, no gaps and nothing assumed
+ok              MlKemEncaps40: with no axioms, no gaps and nothing assumed
+ok              MlKemEncaps56: with no axioms, no gaps and nothing assumed
 ok      key agreement: a copy of the certificate is accepted
 ok      key agreement: refused if the code has another first byte
 ok      key agreement: refused if it writes 31 bytes, not 32
@@ -240,7 +256,13 @@ ok      ML-KEM decapsulation: refused if it writes 31 bytes, not 32
 ok      ML-KEM decapsulation: refused if `andps`, `andnps` and `orps` don't count as steady
 ok      ML-KEM decapsulation: refused if it lists an instruction that the proof doesn't go over
 ok      ML-KEM decapsulation: refused if the ciphertext's address may differ too
-All as claimed, in 591 seconds.
+ok      ML-KEM encapsulation: a copy of the certificate is accepted
+ok      ML-KEM encapsulation: refused if the code has another first byte
+ok      ML-KEM encapsulation: refused if the key is for another size of ML-KEM
+ok      ML-KEM encapsulation: refused if it writes 1,087 bytes of ciphertext, not 1,088
+ok      ML-KEM encapsulation: refused if `andps`, `andnps` and `orps` don't count as steady
+ok      ML-KEM encapsulation: refused if the random bytes' address may differ too
+All as claimed, in 617 seconds.
 ```
 
 </details>
@@ -256,14 +278,14 @@ node search/find.mjs program my::function my.antt    # looks for a certificate
 scripts/verify.py program my.antt                    # checks it, and says what it claims
 ```
 
-It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. The certificates for SHA-3, Ed448 and ML-KEM came from a newer version that isn't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, for `sha3_256` and `sign` where on the stack the state is, and for ML-KEM what the six bytes of the key are. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
+It doesn't know which values are secret. It works out which parameters have to be the same in both calls, and whether those are public is for you to judge. It can't handle all code, and code that uses the heap is mostly out of its reach. The certificates for SHA-3, Ed448 and ML-KEM came from a newer version that isn't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, for `sha3_256` and `sign` where on the stack the state is, and for ML-KEM what the five or six public bytes of the key are. That takes nothing from the proofs, which don't rely on the tool. If the tool finds nothing, that doesn't show that a function leaks. The [guide](search/README.md) says how to read the answer.
 
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. Apart from [three that ML-KEM uses](#ml-kem-768-decapsulation), all that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`, `vmovss`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault, or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these eleven functions are covered.** Of ML-KEM, making a key isn't, nor encapsulation, the other side's step, when a program calls it directly, nor reading a key in from its bytes, which the public `decapsulate_768` does first, nor the other sizes. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+- **Only these twelve functions are covered.** Of ML-KEM, making a key isn't, nor reading a key in from its bytes, which the public `decapsulate_768` and `encapsulate_768` do first, nor the other sizes. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own builds of the libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -286,6 +308,7 @@ A **certificate** lists, for every instruction, what two calls with different se
 | `Ed448Key8`, `24`, `40`, `56`, and `Ed448Sign8`, `24`, `40`, `56` | the same for Ed448, one for each way that the stack can lie (up to 101,000 lines each) |
 | [`Ed448KeyExample.antt`](proof/src/Ed448KeyExample.antt), [`Ed448SignExample.antt`](proof/src/Ed448SignExample.antt) | that one of the four fits wherever a caller that keeps to the rules has its stack, and calls that meet the conditions |
 | `MlKem8`, `24`, `40`, `56`, and [`MlKemExample.antt`](proof/src/MlKemExample.antt) | the same for ML-KEM-768 decapsulation, and one call followed from beginning to end |
+| `MlKemEncaps8`, `24`, `40`, `56`, and [`MlKemEncapsExample.antt`](proof/src/MlKemEncapsExample.antt) | the same for encapsulation |
 | [`Hash.antt`](proof/src/Hash.antt) | the same for SHA3-256 of a whole message (23,800 lines) |
 | [`Append.antt`](proof/src/Append.antt), [`AppendLanes.antt`](proof/src/AppendLanes.antt), [`AppendByte.antt`](proof/src/AppendByte.antt), [`AppendBytes.antt`](proof/src/AppendBytes.antt), [`ExtractLanes.antt`](proof/src/ExtractLanes.antt) | the same for the steps of SHA-3 |
 | [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |
