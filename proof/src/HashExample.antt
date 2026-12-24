@@ -3,6 +3,7 @@
 -- The result goes to 2^24, and the message is at 2^25. All from there on is secret. The 32 bytes behind the result are public.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Calls use no-numbers
 from Timing.Hash use certificate, lines, reach, same_for_all
 from Timing.Ranged use Every
 from Timing.Returned use gets_to
@@ -82,7 +83,7 @@ comparable : (length to : ℕ) (one other : ℕ → ℕ)
 unfolding load_bytes
 comparable length to one other = record {
   return_address = λ k below. outside one other (low + certificate.main.layout.depth + k) omega;
-  returns_away = (omega, refl); starts = (refl, refl); public_parameters = λ _ _. refl;
+  returns_away = (omega, refl); starts = (refl, refl); public_parameters = λ _ _. refl; numbers = λ r n is. absurd (no-numbers certificate.main.parameters refl r n is);
   public_arguments = λ _ never. grind_qf; stack = (refl, refl);
   shared = λ a (_, below). outside one other a omega; permissions = refl;
 }

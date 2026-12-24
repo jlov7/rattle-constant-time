@@ -4,6 +4,7 @@
 --     mov [rsp - 8], rdi; mov [rdi], rsi; mov rax, [rsp - 8]; test rax, rax; je 1f; pause; 1: ret
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Timing.Calls use no-numbers
 from Timing.ExampleCode use accepted, certificate, lines
 from Timing.Known use is_public, secret
 from Timing.LabelCheck use Labels, flags_settled
@@ -84,7 +85,7 @@ comparable : (pointer v w : ℕ)
       certificate.main.arguments (start pointer v) (start pointer w)
 unfolding load_bytes
 comparable pointer v w = record {
-  return_address = λ _ _. refl; returns_away = (omega, refl); starts = (refl, refl); public_parameters = agree;
+  return_address = λ _ _. refl; returns_away = (omega, refl); starts = (refl, refl); public_parameters = agree; numbers = λ r n is. absurd (no-numbers certificate.main.parameters refl r n is);
   public_arguments = λ _ never. grind_qf; stack = (refl, refl); shared = λ _ never. absurd never; permissions = refl;
 }
   where

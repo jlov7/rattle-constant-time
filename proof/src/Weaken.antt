@@ -4,7 +4,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Timing.Checker use
     all_bits, all_values, covers, gives_flags, gives_value, has_slot, has_slots, is_covered, is_part, on_from, reaches, same_flag
 from Timing.Known use
-    Known, Layout, Slot, Value, code, frame, home, is_public, beyond, kept, number, numbered, part_of, public, saved, secret
+    Known, Layout, Slot, Value, code, frame, home, is_public, beyond, kept, number, numbered, part_of, piece, public, saved, secret
 from Timing.Relation use Agrees, Alike, Entered, SlotAgrees, SlotsAgree, both, by_test, bytes_of-digit, part-agrees, same_of
 from Rattle.x64.specs.Flags use Flags
 from Rattle.x64.specs.State use Core
@@ -171,7 +171,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
   public-before (saved _) (number _) never _ = grind_qf
 
   -- Only a number says that something is that number.
-  number-given : (have need : Value) (j : ℕ) → gives_value have need ≡ true → need ≡ number j → have ≡ number j
+  pub number-given : (have need : Value) (j : ℕ) → gives_value have need ≡ true → need ≡ number j → have ≡ number j
   number-given have need j gives is = by_value have (subst (λ w. gives_value have w ≡ true) is gives)
     where
       by_value : (v : Value) → gives_value v (number j) ≡ true → v ≡ number j
@@ -188,6 +188,17 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
   numbered-is : (x j : ℕ) → numbered x ≡ number j → x ≡ j
   numbered-is x j =
       by_test (λ v. v ≡ number j → x ≡ j) (ltb x (2 ^ 64)) (number x) public (λ _ same. grind_qf) λ _ never. grind_qf
+
+  gives-itself : (v : Value) → gives_value v v ≡ true
+  gives-itself secret = refl
+  gives-itself public = refl
+  gives-itself home = refl
+  gives-itself (frame _) = grind_qf
+  gives-itself (code _) = grind_qf
+  gives-itself (number _) = grind_qf
+  gives-itself (saved _) = grind_qf
+  gives-itself (kept _) = grind_qf
+  gives-itself (beyond _ _) = grind_qf
 
   part-found : (m n : ℕ → ℕ) (s need : Slot)
       → is_part s need ≡ true
@@ -233,6 +244,16 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
       by_whole _ _ _ (saved _) _ never _ _ = grind_qf
       by_whole _ _ _ (kept _) _ never _ _ = grind_qf
       by_whole _ _ _ (beyond _ _) _ never _ _ = grind_qf
+
+  pub piece-agrees : (m n : ℕ → ℕ) (s : Slot) (at size : ℕ)
+      → SlotAgrees base low outer layout m n s
+      → is_public s.value ≡ true
+      → s.at ≤ at
+      → at + size ≤ s.at + s.size
+      → SlotAgrees base low outer layout m n (piece layout s at size)
+  piece-agrees m n s at size first known starts ends =
+      let whole : is_part s (piece layout s at size) ≡ true = rw (known, gives-itself (part_of s.value (at - s.at) size)) grind_qf in
+      part-found m n s (piece layout s at size) whole first
 
   pub slot-found : (m n : ℕ → ℕ) (have : List Slot) (need : Slot)
       → has_slot have need ≡ true

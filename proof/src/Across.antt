@@ -24,8 +24,9 @@ from Timing.Pointed use
     CallsFine, Clear, Reach, calls_fine, is_pointed, node-pointed, off-clear, other-pointed, others_pointed, reached_by, settled-by
 unfoldable from Timing.Pointed use pointing
 use Timing.Pointed as P
+from Timing.Opened use only, only-that, only_memory
 from Timing.Ranged use
-    Every, Span, Standing, at_first, cannot, count_at, facts_at, gone, is_gone, only, only-that, only_memory, rest_at, rest_is, spills_at, stores_in
+    Every, Span, Standing, at_first, cannot, count_at, facts_at, gone, is_gone, rest_at, rest_is, spills_at, stores_in
 from Timing.Relation use Agrees, Alike, Held, both
 from Timing.Restart use begins-again, restarts
 from Timing.Resting use count-still, count_rests, exact-still, exact_rests, facts-still, facts_rest, left_rests, next-still, spills-still, spills_rest

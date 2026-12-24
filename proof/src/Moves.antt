@@ -109,7 +109,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
   -- ## The stack
 
   abbrev no_marks : Marks
-  no_marks = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = none }
+  no_marks = record { stray = none; guarded = false; constant = false; released = false; never = false; jumps = none; reads = none }
 
   mod _ (k : Known) (c d : Core) (alike : Same k c d) where
     -- The stack pointer, if it is known.

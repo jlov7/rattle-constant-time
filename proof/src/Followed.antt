@@ -1,0 +1,33 @@
+-- Whether a proof goes over every instruction that its certificate lists.
+--
+-- The checker doesn't ask for this. A certificate could list instructions that no node is at, and its theorem would hold all the same.
+-- But then `scripts/audit.py` would say that the proof goes over more of the code than it does. Where the nodes are written down, the
+-- script looks at them itself. Where AnTT works them out, the certificate has to prove this.
+
+from Prim.Native.Nat use ℕ
+from Timing.Checker use Node
+from Timing.Watched use Code, Tree, fork, leaf
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+
+abbrev unmarked : {A : Type 0} → Tree A → Tree Bool
+unmarked leaf = leaf
+unmarked (fork key _ less more) = fork key false (unmarked less) (unmarked more)
+
+abbrev marked : ℕ → Tree Bool → Tree Bool
+marked _ leaf = leaf
+marked n (fork key was less more) =
+    cond (eqb n key) (fork key true less more)
+      (cond (ltb n key) (fork key was (marked n less) more) (fork key was less (marked n more)))
+
+-- Marks each place that a node is at.
+abbrev marked_by : Tree Node → Tree Bool → Tree Bool
+marked_by leaf marks = marks
+marked_by (fork _ node less more) marks = marked_by more (marked_by less (marked node.at marks))
+
+abbrev all_marked : Tree Bool → Bool
+all_marked leaf = true
+all_marked (fork _ is less more) = is && (all_marked less && all_marked more)
+
+abbrev pub all_followed : Tree Node → Code → Bool
+all_followed nodes lines = all_marked (marked_by nodes (unmarked lines))

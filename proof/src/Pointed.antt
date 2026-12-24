@@ -12,7 +12,7 @@ from Timing.Discharge use discharged
 from Timing.Known use
     Ahead, Known, Layout, Marks, Slot, Stretch, Value, beyond, code, follow, frame, home, kept, locate, number, public, saved, secret, value_of
 from Timing.LabelCheck use Labels, flags_settled
-from Timing.Relation use Agrees, Alike, Entered, SlotsAgree, both, locate-agrees
+from Timing.Relation use is_no_number, Agrees, Alike, Entered, SlotsAgree, both, locate-agrees
 from Timing.Sound use Care, Meets, certified_by, meets-first
 from Timing.Statement use
     AsMarked, Comparable, Counts, Elsewhere, InSlots, Placed, Position, ReadsAsMarked, Spares, StaysIn, Vouched, Waiting, WritesAsMarked
@@ -85,7 +85,8 @@ misses_all (s ∷ rest) from to = (leb (s.at + s.size) from || leb to s.at) && m
 mod _ (extents : List Extent) (layout : Layout) where
   abbrev pub goes_through : Known → Mem → (size : ℕ) → Bool
   goes_through k (Mem.Base b z) size = is_given extents (value_of layout k b.n) (of_ℤ w64 z) size
-  goes_through _ _ _ = false
+  goes_through k (Mem.Indexed b i f z) size = is_given extents (locate layout k (Mem.Indexed b i f z)) 0 size
+  goes_through k (Mem.Scaled i f z) size = is_given extents (locate layout k (Mem.Scaled i f z)) 0 size
 
   abbrev pub is_own : Value → (size : ℕ) → Bool
   is_own (frame j) size = leb (j + size) layout.span
@@ -129,9 +130,14 @@ mod _ (extents : List Extent) (layout : Layout) where
   all_handed _ _ _ [] = true
   all_handed k slots limit (e ∷ rest) = is_handed slots limit (value_of layout k e.register) e.from e.to && all_handed k slots limit rest
 
+pub address-small : (registers : ℕ → ℕ) (m : Mem) → address registers m < 2 ^ 64
+address-small _ (Mem.Base _ _) = omega
+address-small _ (Mem.Indexed _ _ _ _) = omega
+address-small _ (Mem.Scaled _ _ _) = omega
+
 -- Nothing is claimed of the line but where it stores.
 abbrev pub only_stores : Marks → Bool
-only_stores marks = not marks.guarded && (not marks.constant && (not marks.released && (not marks.never && not (is_some marks.jumps))))
+only_stores marks = not marks.guarded && (not marks.constant && (not marks.released && (not marks.never && (not (is_some marks.jumps) && not (is_some marks.reads)))))
 
 mod _ (steady : Op → Bool) (it : Certificate) (reach : Reach) where
   abbrev pub hands_at : (extents : List Extent) (part : Part) (callee : ℕ) (there : Ahead) (g : Part) → Value → Option Node → Bool
@@ -177,21 +183,22 @@ never : false ≡ true → ⊥
 never is = grind_qf
 
 abbrev only : Option Stretch → Marks
-only stray = record { stray = stray; guarded = false; constant = false; released = false; never = false; jumps = none }
+only stray = record { stray = stray; guarded = false; constant = false; released = false; never = false; jumps = none; reads = none }
 
 only-that : (marks : Marks) → only_stores marks ≡ true → marks ≡ only marks.stray
-only-that marks is = by_parts marks.guarded marks.constant marks.released marks.never marks.jumps is
+only-that marks is = by_parts marks.guarded marks.constant marks.released marks.never marks.jumps marks.reads is
   where
-    by_parts : (guarded constant released no_run : Bool) (jumps : Option (List ℕ))
-        → (not guarded && (not constant && (not released && (not no_run && not (is_some jumps))))) ≡ true
-        → record { stray = marks.stray; guarded = guarded; constant = constant; released = released; never = no_run; jumps = jumps }
+    by_parts : (guarded constant released no_run : Bool) (jumps : Option (List ℕ)) (reads : Option ℕ)
+        → (not guarded && (not constant && (not released && (not no_run && (not (is_some jumps) && not (is_some reads)))))) ≡ true
+        → record { stray = marks.stray; guarded = guarded; constant = constant; released = released; never = no_run; jumps = jumps; reads = reads }
           ≡ only marks.stray
-    by_parts false false false false none _ = refl
-    by_parts true _ _ _ _ never = grind_qf
-    by_parts false true _ _ _ never = grind_qf
-    by_parts false false true _ _ never = grind_qf
-    by_parts false false false true _ never = grind_qf
-    by_parts false false false false (some _) never = grind_qf
+    by_parts false false false false none none _ = refl
+    by_parts true _ _ _ _ _ never = grind_qf
+    by_parts false true _ _ _ _ never = grind_qf
+    by_parts false false true _ _ _ never = grind_qf
+    by_parts false false false true _ _ never = grind_qf
+    by_parts false false false false (some _) _ never = grind_qf
+    by_parts false false false false none (some _) never = grind_qf
 
 same-key : (a b : ℕ) → eqb a b ≡ true → a ≡ b
 same-key _ _ is = grind_qf
@@ -319,6 +326,17 @@ mod _ (base : ℕ) (Shared : ℕ → Type 0) where
   mod _ (low : ℕ) (layout : Layout) (room : low + layout.span < 2 ^ 64) (waiting : List Waiting) (outer : Entered) (extents : List Extent)
       (permissions : ℕ → Permission) (k : Known) (c d : Core)
       (clear : Clear low layout waiting outer.one extents) (alike : Alike base low outer layout Shared permissions k c d) where
+    at_place : (m : Mem) (size : ℕ)
+        → is_given extents (locate layout k m) 0 size ≡ true
+        → (offset : ℕ) → offset < size
+        → Free low layout waiting (address c.gpr m + offset)
+    at_place m size is offset inside =
+        let small = address-small c.gpr m in
+        let e : (address c.gpr m + 0) % 2 ^ 64 + offset ≡ address c.gpr m + offset = omega in
+        subst (Free low layout waiting) e
+          (given-clear low layout waiting outer extents (locate layout k m) (address c.gpr m) (address d.gpr m) 0 size clear
+            (locate-agrees base low outer layout room Shared permissions k c d alike m) is 0 offset omega omega)
+
     through-clear : (m : Mem) (size : ℕ)
         → goes_through extents layout k m size ≡ true
         → (offset : ℕ) → offset < size
@@ -326,8 +344,8 @@ mod _ (base : ℕ) (Shared : ℕ → Type 0) where
     through-clear (Mem.Base b z) size is offset inside =
         given-clear low layout waiting outer extents (value_of layout k b.n) (c.gpr b.n) (d.gpr b.n) (of_ℤ w64 z) size clear (alike.values b.n) is
           (of_ℤ w64 z) offset omega omega
-    through-clear (Mem.Indexed _ _ _ _) _ never _ _ = grind_qf
-    through-clear (Mem.Scaled _ _ _) _ never _ _ = grind_qf
+    through-clear (Mem.Indexed b i f z) size is offset inside = at_place (Mem.Indexed b i f z) size is offset inside
+    through-clear (Mem.Scaled i f z) size is offset inside = at_place (Mem.Scaled i f z) size is offset inside
 
     mod _ (stray : Option Stretch) where
       stays : (a : ℕ) → Elsewhere base low Shared layout a → (stray : Option Stretch) → StaysIn base low Shared layout stray a
@@ -350,7 +368,7 @@ mod _ (base : ℕ) (Shared : ℕ → Type 0) where
 
       reads-so : (from : List Src) → ReadsAsMarked base low Shared layout (only stray) c d from
       reads-so [] = tt
-      reads-so (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is)), reads-so rest)
+      reads-so (mem _ _ ∷ rest) = ((λ _ _ is. absurd (never is), λ is. absurd (never is), λ _ is. absurd (is_no_number is)), reads-so rest)
       reads-so (gpr _ ∷ rest) = (tt, reads-so rest)
       reads-so (vec _ ∷ rest) = (tt, reads-so rest)
       reads-so (mask _ ∷ rest) = (tt, reads-so rest)

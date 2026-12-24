@@ -10,6 +10,7 @@ pub mod AppendExample
 pub mod AppendLanes
 pub mod AppendLanesExample
 pub mod AppendReturned
+pub mod Bitwise
 pub mod Bounds
 pub mod Branch
 pub mod Calls
@@ -31,7 +32,9 @@ pub mod Example
 pub mod ExampleCode
 pub mod ExtractLanes
 pub mod ExtractLanesExample
+pub mod Followed
 pub mod Given
+pub mod GivenBytes
 pub mod Hash
 pub mod HashExample
 pub mod Inside
@@ -41,7 +44,14 @@ pub mod LabelsHold
 pub mod Level
 pub mod Lines
 pub mod LinesCheck
+pub mod MlKem24
+pub mod MlKem40
+pub mod MlKem56
+pub mod MlKem8
+pub mod MlKemExample
 pub mod Moves
+pub mod Numbered
+pub mod Opened
 pub mod Ordinary
 pub mod Outcomes
 pub mod Pointed
@@ -66,7 +76,9 @@ pub mod Text
 pub mod There
 pub mod Together
 pub mod Unmarked
+pub mod Unroll
 pub mod Untouched
+pub mod Unwritten
 pub mod Watched
 pub mod Weaken
 pub mod Writing

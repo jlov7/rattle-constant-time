@@ -757,7 +757,7 @@ known-first steady lines it Promise is base low Shared s t placed same =
       off_stack = placed.off_stack;
       is_frozen = placed.frozen;
     },
-      begins lines it base Shared s.core.perm Promise it.main low (Away lines base) s.core t.core labelled omega same.public_parameters same.stack
+      begins lines it base Shared s.core.perm Promise it.main low (Away lines base) s.core t.core labelled omega same.public_parameters same.numbers same.stack
         (record {
           bytes = λ _. same.return_address;
           inside = omega;

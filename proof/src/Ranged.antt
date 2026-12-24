@@ -19,7 +19,8 @@ from Timing.Discharge use discharged-with
 from Timing.Given use bound-gives, facts-give, gives, gives_spills, spills-give
 from Timing.Known use Ahead, Known, Layout, Marks, Slot, Stretch, follow, frame, locate, value_of
 from Timing.LabelCheck use Labels, flags_settled
-from Timing.Relation use Agrees, Alike, Entered, both, locate-agrees
+from Timing.Opened use only, only-that, only_memory, then-so
+from Timing.Relation use is_no_number, Agrees, Alike, Entered, both, locate-agrees
 from Timing.Remaining use Next, Rest, begins, cannot-go, leads_rest, never_after, numbers, numbers-small, rest-first, rest-step
 from Timing.Sound use
     Care, IsOneOf, Leads, Meets, back_to, certified_by, followed, into_call, is_first, is_later, meets-first, node-holds, onto_node, part-holds
@@ -71,29 +72,6 @@ Every P first (s ∷ rest) =
     ((first s.register + ends first s ≤ 2 ^ 64) × ((a : ℕ) → s.from ≤ a → a < ends first s → P (first s.register + a))) × Every P first rest
 
 -- ## The check
-
--- Nothing is claimed of the line but where it stores, and that what it loads is public.
-abbrev pub only_memory : Marks → Bool
-only_memory marks = not marks.released && (not marks.never && not (is_some marks.jumps))
-
-abbrev pub only : Option Stretch → (guarded constant : Bool) → Marks
-only stray guarded constant = record { stray = stray; guarded = guarded; constant = constant; released = false; never = false; jumps = none }
-
-pub only-that : (marks : Marks) → only_memory marks ≡ true → marks ≡ only marks.stray marks.guarded marks.constant
-only-that marks is = by_parts marks.released marks.never marks.jumps is
-  where
-    by_parts : (released no_run : Bool) (jumps : Option (List ℕ))
-        → (not released && (not no_run && not (is_some jumps))) ≡ true
-        → record { stray = marks.stray; guarded = marks.guarded; constant = marks.constant; released = released; never = no_run; jumps = jumps }
-          ≡ only marks.stray marks.guarded marks.constant
-    by_parts false false none _ = refl
-    by_parts true _ _ never = grind_qf
-    by_parts false true _ never = grind_qf
-    by_parts false false (some _) never = grind_qf
-
-then-so : (a b : Bool) → a ≡ true → (not a || b) ≡ true → b ≡ true
-then-so true _ _ is = is
-then-so false _ never _ = grind_qf
 
 -- Whether an access of that size is among those bytes. The pointer has to be the parameter itself, and an index at least so far
 -- below the parameter that counts them.
@@ -680,7 +658,7 @@ mod _ (base low : ℕ) (Shared : ℕ → Type 0) (layout : Layout) (reach told a
   reads-so [] _ = tt
   reads-so (mem m size ∷ rest) is =
       ((λ offset inside marked. opened m size (both (told m size) _ (is marked)).0 offset inside,
-          λ is. absurd (never is)),
+          λ is. absurd (never is), λ _ is. absurd (is_no_number is)),
         reads-so rest λ marked. (both (told m size) _ (is marked)).1)
   reads-so (gpr _ ∷ rest) is = (tt, reads-so rest is)
   reads-so (vec _ ∷ rest) is = (tt, reads-so rest is)

@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use
-    Known, Layout, Marks, Slot, Value, all_public, code, frame, freed, home, in_slots, is_public, loaded, locate, part_of,
+    given, Known, Layout, Marks, Slot, Value, all_public, code, frame, freed, home, in_slots, is_public, loaded, locate, part_of,
     may_read, beyond, kept, number, public, saved, secret, source
 from Timing.Relation use
     Agrees, Alike, Entered, SlotsAgree, both, by_test, found_value, locate-agrees, numbered_agrees, part-agrees, public_agrees,
@@ -20,7 +20,7 @@ from native.Bool use eqb, leb
 from native.List use get_or
 from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌
-from std.Option use some, some-injective
+from std.Option use none, Option, some, some-injective
 from std.Path use ap, ap₂, refl, subst, ◌∙◌, ◌≡◌
 
 mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
@@ -123,6 +123,13 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
             alike.shared (a + offset) (shared offset below is)
             ∙ ap (λ x. d.mem (x + offset)) (same_of base low outer layout (number at) a b refl agree)) released)
 
+    given-agrees : (reads : Option ℕ) (v : Value) (x y : ℕ)
+        → Agrees base low outer layout v x y
+        → ((n : ℕ) → reads ≡ some n → (x ≡ n) × (y ≡ n))
+        → Agrees base low outer layout (given layout reads v) x y
+    given-agrees none _ _ _ agree _ = agree
+    given-agrees (some n) _ _ _ _ are = let (p, q) = are n refl in rw (p, q) (numbered_agrees base low outer layout n)
+
     mod _ (room : low + layout.span < 2 ^ 64) (marks : Marks) where
       pub source-agrees : (from : Src) (x y : ℕ)
           → ReadAsMarked base low Shared layout marks c d from
@@ -153,8 +160,9 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
           rw (← p, ← q) (locate-agrees base low outer layout room Shared permissions k c d alike m)
       source-agrees (mem m size) x y shared p q =
           rw (← found_value _ _ _ p, ← found_value _ _ _ q)
-            (loaded-agrees marks (locate layout k m) size _ _
-              (locate-agrees base low outer layout room Shared permissions k c d alike m) shared.0 shared.1)
+            (given-agrees marks.reads _ _ _
+              (loaded-agrees marks (locate layout k m) size _ _
+                (locate-agrees base low outer layout room Shared permissions k c d alike m) shared.0 shared.1) shared.2)
       source-agrees (mask _) _ _ _ _ _ = tt
       source-agrees (counted _ _) _ _ _ _ _ = tt
       source-agrees (spread _) _ _ _ _ _ = tt

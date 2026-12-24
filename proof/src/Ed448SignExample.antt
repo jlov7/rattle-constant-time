@@ -4,6 +4,7 @@
 -- The 32 bytes behind the signature are public, and nothing may write there.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Calls use no-numbers, no_numbers
 from Timing.Ed448Sign8 use certificate as certificate_8, lines, reach, signature, same_for_all as same_8
 from Timing.Ed448Sign24 use certificate as certificate_24, same_for_all as same_24
 from Timing.Ed448Sign40 use certificate as certificate_40, same_for_all as same_40
@@ -167,6 +168,13 @@ outside one other a below = by_test (leb key a) (is a below)
     by_test false _ = refl
     by_test true never = grind_qf
 
+-- No parameter is one that the certificate gives as a number.
+none_given : (side : Side) → no_numbers (certificate side).main.parameters ≡ true
+none_given at_8 = refl
+none_given at_24 = refl
+none_given at_40 = refl
+none_given at_56 = refl
+
 -- Two calls with any two keys, messages and contexts, if the lengths are the same.
 comparable : (side : Side) (length wide : ℕ) (one other : ℕ → ℕ)
     → Comparable 4096 low place (certificate side).main.layout lines (certificate side).main.start (certificate side).main.parameters
@@ -177,7 +185,7 @@ comparable side length wide one other = let (deep, wide, size) = sizes side in r
   returns_away =
     let is = returns one (low + (certificate side).main.layout.depth) omega in
     subst (λ n. (n < 2 ^ 64) × (line_at lines 4096 n ≡ none)) (sym is) (omega, nowhere);
-  starts = (refl, refl); public_parameters = λ _ _. refl;
+  starts = (refl, refl); public_parameters = λ _ _. refl; numbers = λ r n is. absurd (no-numbers (certificate side).main.parameters (none_given side) r n is);
   public_arguments = λ _ never. grind_qf; stack = (refl, refl);
   shared = λ a (_, below). outside one other a omega; permissions = refl;
 }

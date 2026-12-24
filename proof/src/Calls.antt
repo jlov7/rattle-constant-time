@@ -3,7 +3,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Checker use
-    as_given, as_passed, Certificate, Left, Node, Part, all_above, all_values, are_labels, argument_slots, at_entry, by_register, covers, enters, gives_value,
+    passed_as, as_given, as_passed, Certificate, Left, Node, Part, all_above, all_values, are_labels, argument_slots, at_entry, by_register, covers, enters, gives_value,
     has_slot, has_slots, is_label, known_in_caller, known_left, known_of, labels_in, part_at
 from Timing.Known use
     Ahead, Known, Layout, Slot, Value, code, frame, home, is_public, beyond, kept, number, public, public_if, saved, secret, value_of
@@ -13,7 +13,7 @@ from Timing.Statement use Counts, Elsewhere, InSlots, Spares, Waiting
 from Timing.Untouched use Misses
 from Timing.Watched use
     Away, Code, Event, depends_on, hidden, look_up, prefetches, reads, runs, writes
-from Timing.Weaken use public-before, slot-found, slots-found, values-give, weaken
+from Timing.Weaken use number-given, public-before, slot-found, slots-found, values-give, weaken
 from Timing.Writing use slot-kept
 from Rattle.x64.specs.State use Core, rsp
 from RattleLemmas.Memory use Permission, can_write, load_bytes
@@ -73,16 +73,22 @@ labels-are (v ∷ rest) is zero = (both (is_label v) _ is).0
 labels-are (v ∷ rest) is (suc r) = labels-are rest (both (is_label v) _ is).1 r
 
 mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
-  by-label : {a b : ℕ} (v : Value) → is_label v ≡ true → (is_public v ≡ true → a ≡ b) → Agrees base low outer layout v a b
-  by-label secret _ _ = tt
-  by-label public _ agree = agree refl
-  by-label (frame _) never _ = grind_qf
-  by-label (code _) never _ = grind_qf
-  by-label home never _ = grind_qf
-  by-label (number _) never _ = grind_qf
-  by-label (saved _) never _ = grind_qf
-  by-label (kept _) never _ = grind_qf
-  by-label (beyond _ _) never _ = grind_qf
+  passed-agrees : (r : ℕ) (v : Value) (x y : ℕ)
+      → is_label v ≡ true
+      → (is_public v ≡ true → x ≡ y)
+      → ((n : ℕ) → v ≡ number n → x ≡ n)
+      → outer.one r ≡ x
+      → outer.other r ≡ y
+      → Agrees base low outer layout (passed_as r v) x y
+  passed-agrees _ secret _ _ _ _ _ _ _ = tt
+  passed-agrees _ public _ _ _ same _ p q = (same refl, inl (sym p, sym q))
+  passed-agrees _ (number n) _ _ small same is _ _ = (is n refl, sym (same refl) ∙ is n refl, grind_qf)
+  passed-agrees _ (frame _) _ _ never _ _ _ _ = grind_qf
+  passed-agrees _ (code _) _ _ never _ _ _ _ = grind_qf
+  passed-agrees _ home _ _ never _ _ _ _ = grind_qf
+  passed-agrees _ (saved _) _ _ never _ _ _ _ = grind_qf
+  passed-agrees _ (kept _) _ _ never _ _ _ _ = grind_qf
+  passed-agrees _ (beyond _ _) _ _ never _ _ _ _ = grind_qf
 
   -- A register that a function put back, or its last eight bytes, is known as it was before.
   still-agrees : low + layout.span < 2 ^ 64
@@ -265,18 +271,19 @@ mod _ (lines : Code) (it : Certificate) (base : ℕ) (Shared : ℕ → Type 0) (
       → are_labels part.parameters ≡ true
       → part.layout.depth ≤ part.layout.span
       → ((r : ℕ) → is_public (get_or part.parameters r secret) ≡ true → c.gpr r ≡ d.gpr r)
+      → ((r n : ℕ) → get_or part.parameters r secret ≡ number n → c.gpr r ≡ n)
       → (c.gpr rsp ≡ low + part.layout.depth) × (d.gpr rsp ≡ low + part.layout.depth)
       → SlotsAgree base low (record { away = away; one = c.gpr; other = d.gpr }) part.layout c.mem d.mem (at_entry part).slots
       → ((a : ℕ) → Shared a → c.mem a ≡ d.mem a)
       → (c.perm ≡ permissions) × (d.perm ≡ permissions)
       → Alike base low (record { away = away; one = c.gpr; other = d.gpr }) part.layout Shared permissions (at_entry part) c d
-  begins part low away c d labelled inside same (p, q) slots shared rights = record {
+  begins part low away c d labelled inside same numbers (p, q) slots shared rights = record {
     values =
       by-register (λ r _ v. Agrees base low outer part.layout v (c.gpr r) (d.gpr r)) (λ r. get_or part.parameters r secret) (as_given part.parameters)
         (as_passed part.parameters) (as_given part.parameters) (frame part.layout.depth) (frame part.layout.depth)
         (λ r.
-          by_test (λ v. Agrees base low outer part.layout v (c.gpr r) (d.gpr r)) (is_public (get_or part.parameters r secret)) _ _
-            (λ is_so. (same r is_so, inl (refl, refl))) λ _. tt)
+          passed-agrees base low outer part.layout r (get_or part.parameters r secret) _ _ (labels-are part.parameters labelled r)
+            (same r) (numbers r) refl refl)
         (λ r.
           by_test (λ v. Agrees base low outer part.layout v (c.gpr r) (d.gpr r)) (is_public (get_or part.parameters r secret)) _ _
             (λ is_so. (same r is_so, inl (refl, refl))) λ _. inl (refl, refl))
@@ -420,6 +427,11 @@ mod _ (lines : Code) (it : Certificate) (base : ℕ) (Shared : ℕ → Type 0) (
                 (public-before base low outer part.layout (value_of part.layout there.known r) (get_or g.parameters r secret)
                   (values-give there.known.values g.parameters parameters r) is_so)
                 (alike.values r))
+            (λ r n is_so.
+              (subst (λ v. Agrees base low outer part.layout v (c.gpr r) (d.gpr r))
+                (number-given base low outer part.layout (value_of part.layout there.known r) (get_or g.parameters r secret) n
+                  (values-give there.known.values g.parameters parameters r) is_so)
+                (alike.values r)).0)
             (p, q)
             (record {
               bytes = λ _ offset below. rw (← e) (back_there.bytes refl offset below);
@@ -473,3 +485,29 @@ mod _ (lines : Code) (it : Certificate) (base : ℕ) (Shared : ℕ → Type 0) (
           → Elsewhere base (low + (top - g.layout.depth)) Shared g.layout a
       off (inl lower) _ = inl omega
       off (inr upper) inside = inr omega
+
+-- Where only labels are given, there is no number to be right about.
+abbrev pub no_numbers : List Value → Bool
+no_numbers [] = true
+no_numbers (number _ ∷ _) = false
+no_numbers (_ ∷ rest) = no_numbers rest
+
+pub no-numbers : (list : List Value) → no_numbers list ≡ true → (r n : ℕ) → get_or list r secret ≡ number n → ⊥
+no-numbers [] _ _ _ never = grind_qf
+no-numbers (number _ ∷ _) never _ _ _ = grind_qf
+no-numbers (secret ∷ rest) _ zero _ never = grind_qf
+no-numbers (secret ∷ rest) is (suc r) n found = no-numbers rest is r n found
+no-numbers (public ∷ rest) _ zero _ never = grind_qf
+no-numbers (public ∷ rest) is (suc r) n found = no-numbers rest is r n found
+no-numbers (frame _ ∷ rest) _ zero _ never = grind_qf
+no-numbers (frame _ ∷ rest) is (suc r) n found = no-numbers rest is r n found
+no-numbers (code _ ∷ rest) _ zero _ never = grind_qf
+no-numbers (code _ ∷ rest) is (suc r) n found = no-numbers rest is r n found
+no-numbers (home ∷ rest) _ zero _ never = grind_qf
+no-numbers (home ∷ rest) is (suc r) n found = no-numbers rest is r n found
+no-numbers (saved _ ∷ rest) _ zero _ never = grind_qf
+no-numbers (saved _ ∷ rest) is (suc r) n found = no-numbers rest is r n found
+no-numbers (kept _ ∷ rest) _ zero _ never = grind_qf
+no-numbers (kept _ ∷ rest) is (suc r) n found = no-numbers rest is r n found
+no-numbers (beyond _ _ ∷ rest) _ zero _ never = grind_qf
+no-numbers (beyond _ _ ∷ rest) is (suc r) n found = no-numbers rest is r n found

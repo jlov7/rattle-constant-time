@@ -1,0 +1,61 @@
+-- Bytes behind a pointer that the caller has given a value, such as how many rows a matrix has.
+--
+-- A load of them is a number that the certificate can name, if the address is known to be a parameter, or so far above one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from Timing.Known use Known, Layout, Value, beyond, kept, locate
+from Rattle.machine.specs.Sizes use width
+from Rattle.x64.specs.Exec use synced
+from Rattle.x64.specs.Meaning use meaning
+from Rattle.x64.specs.Places use Src
+from Rattle.x64.types use Inst
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Instructions use mem
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- The byte at `place` from what the register `through` held on entry is this.
+pub record Given : Type 0 where
+  pub through : ℕ
+  pub place : ℕ
+  pub is : ℕ
+
+abbrev pub given_at : List Given → (r k : ℕ) → Option ℕ
+given_at [] _ _ = none
+given_at (g ∷ rest) r k = cond (eqb g.through r && eqb g.place k) (some g.is) (given_at rest r k)
+
+abbrev pub given_from : List Given → (r size k : ℕ) → Option ℕ
+given_from _ _ zero _ = some 0
+given_from l r (suc size) k = given_at l r k >>= λ b. given_from l r size (suc k) >>= λ more. some (b + 256 * more)
+
+abbrev pub given_by : List Given → Value → (size : ℕ) → Option ℕ
+given_by l (kept r) size = given_from l r size 0
+given_by l (beyond r k) size = given_from l r size k
+given_by _ _ _ = none
+
+abbrev pub none_given : List Given → Bool
+none_given [] = true
+none_given (_ ∷ _) = false
+
+abbrev pub is_that : Option ℕ → ℕ → Bool
+is_that none _ = false
+is_that (some x) n = eqb x n
+
+mod _ (given : List Given) (layout : Layout) (k : Known) (n : ℕ) where
+  abbrev pub all_give : List Src → Bool
+  all_give [] = true
+  all_give (mem m size ∷ rest) = is_that (given_by given (locate layout k m) size) n && all_give rest
+  all_give (_ ∷ rest) = all_give rest
+
+  -- Every load of the line gives that number.
+  abbrev pub loads_give : Inst → Bool
+  loads_give (Inst.Op _ op) = all_give (meaning op).reads
+  loads_give (Inst.Sync o w m r) = all_give (synced o (width w) m r).reads
+  loads_give _ = true
+
+-- What a mark says that a load gives. Only the first function's parameters are the caller's.
+abbrev pub number_fine : List Given → (nth : ℕ) → Layout → Known → Option ℕ → Inst → Bool
+number_fine _ _ _ _ none _ = true
+number_fine given nth layout k (some n) inst = eqb nth 0 && loads_give given layout k n inst

@@ -11,6 +11,7 @@ from RattleIntegers.Integer use ℤ, negsuc, pos
 from RattleLanguage.Options use only_if
 from RattleLemmas.Memory use Permission, load_bytes
 from RattleLemmas.Proofs.Memory use load_bytes_alike
+from RattleLemmas.Widths use of_ℤ, w64
 from RattleLemmas.Words use displace
 from X86.State.Control use Flag
 from native.Bool use leb, ltb
@@ -23,6 +24,10 @@ from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## Tests
+
+-- A load without a mark for its number claims none.
+pub is_no_number : {n : ℕ} → none ≡ some n → ⊥
+is_no_number never = grind_qf
 
 pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
 both true true _ = (refl, refl)
@@ -232,15 +237,28 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
     number-is (kept _) _ _ _ never _ = grind_qf
     number-is (beyond _ _) _ _ _ never _ = grind_qf
 
+    onward : (x o more : ℕ) → (x + more + o) % 2 ^ 64 ≡ (x + (more + o) % 2 ^ 64) % 2 ^ 64
+    onward x o more = omega only
+
+    cut-onward : (x o more : ℕ) → (x % 2 ^ 64 + more + o) % 2 ^ 64 ≡ (x + (more + o) % 2 ^ 64) % 2 ^ 64
+    cut-onward x o more = omega only
+
+    onward' : (x o k more : ℕ) → ((x + k) % 2 ^ 64 + more + o) % 2 ^ 64 ≡ (x + (k + more + o) % 2 ^ 64) % 2 ^ 64
+    onward' x o k more = omega only
+
     further-agrees : (v : Value) (more a b : ℕ) (z : ℤ)
         → Agrees v a b
         → Agrees (further layout v more z) (displace (a + more) z) (displace (b + more) z)
     further-agrees (frame k) more a b z (p, q, _) =
-        by_test (λ v. Agrees v (displace (a + more) z) (displace (b + more) z)) (leb (k + more) layout.span) _ _
+        by_test (λ v. Agrees v (displace (a + more) z) (displace (b + more) z)) (leb (displace (k + more) z) layout.span) _ _
           (λ fits.
-            let fits : k + more ≤ layout.span = grind_qf in
-            moved-agrees (frame (k + more)) (a + more) (b + more) z (rw p omega, rw q omega, fits))
+            let fits : displace (k + more) z ≤ layout.span = grind_qf only fits in
+            let there : displace (low + k + more) z ≡ low + displace (k + more) z = around (of_ℤ w64 z) k more fits in
+            (rw p there, rw q there, fits))
           λ _. rw (p, q)
+      where
+        around : (o k more : ℕ) → (k + more + o) % 2 ^ 64 ≤ layout.span → (low + k + more + o) % 2 ^ 64 ≡ low + (k + more + o) % 2 ^ 64
+        around o k more fits = omega only (room, fits)
     further-agrees (number n) more a b z (p, q, _) =
         subst (λ x. Agrees (numbered (displace (n + more) z)) (displace (x + more) z) (displace (b + more) z)) (sym p)
           (subst (λ y. Agrees (numbered (displace (n + more) z)) (displace (n + more) z) (displace (y + more) z)) (sym q)
@@ -250,8 +268,9 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) where
     further-agrees public more a b z same = ap (λ x. displace (x + more) z) same
     further-agrees home more a b z (same, _, _) = ap (λ x. displace (x + more) z) same
     further-agrees (code k) more a b z agree = ap (λ x. displace (x + more) z) (same_of (code k) a b refl agree)
-    further-agrees (kept _) more a b z (same, _) = ap (λ x. displace (x + more) z) same
-    further-agrees (beyond _ _) more a b z (same, _) = ap (λ x. displace (x + more) z) same
+    further-agrees (kept _) more a b z (same, inl (p, _)) = (ap (λ x. displace (x + more) z) same, rw p (onward _ (of_ℤ w64 z) more))
+    further-agrees (kept _) more a b z (same, inr (p, _)) = (ap (λ x. displace (x + more) z) same, rw p (cut-onward _ (of_ℤ w64 z) more))
+    further-agrees (beyond _ k) more a b z (same, p) = (ap (λ x. displace (x + more) z) same, rw p (onward' _ (of_ℤ w64 z) k more))
 
     indexed-agrees : (v w : Value) (f a b x y : ℕ) (z : ℤ)
         → Agrees v a b

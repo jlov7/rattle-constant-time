@@ -28,6 +28,8 @@ STEPS = ("--step-limit", "1000000000")
 # How many checks run side by side. Each uses two or three cores, and the largest about 6 GB of memory.
 MEMORY = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
 AT_ONCE = max(1, min((os.cpu_count() or 1) // 4, MEMORY // (6 * 2**30)))
+# How many files AnTT checks side by side for ML-KEM, where each of the four certificates takes up to 4 GB.
+SIDE_BY_SIDE = ("-j", str(max(1, min(4, MEMORY // (7 * 2**30)))))
 # Whether it went as it should, what to say, and what to show if it didn't.
 Result = tuple[bool, str, str]
 
@@ -51,6 +53,7 @@ MODULES = {
     "HashExample": ("theorem_applies", "any two messages of one length meet its conditions, and runs of it that return"),
     "Ed448KeyExample": ("every_side", "making an Ed448 public key is constant-time, for each way that the stack can lie"),
     "Ed448SignExample": ("every_side", "signing with Ed448 is constant-time, for each way that the stack can lie"),
+    "MlKemExample": ("every_side", "ML-KEM-768 decapsulation is constant-time, for each way that the stack can lie"),
 }
 # What is false, where, the change, and the declaration that AnTT then has to refuse.
 FalseClaim = tuple[str, str, str | Callable[[re.Match[str]], str], str]
@@ -102,6 +105,20 @@ SIGN = [
     ("the hash's state is 8 bytes further up", r"(^place_of_state = record \{ at = )(\d+)", lambda m: f"{m[1]}{int(m[2]) + 8}", "across"),
     ("the message's length may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+, ){2})public", r"\1secret", "accepted"),
 ]
+KEM = [
+    FIRST_BYTE,
+    ("the key is for another size of ML-KEM", r"(^given = .*?place = 1; is = )3", r"\g<1>4", "accepted"),
+    ("nothing is said of whether the key has a private part", r"(^given = .*), record \{ through = 7; place = 13959; is = 1 \}", r"\1", "accepted"),
+    ("it writes 31 bytes, not 32", r"(^reach = .*?to = )32", r"\g<1>31", "numbered"),
+    (
+        "`andps`, `andnps` and `orps` don't count as steady",
+        r"^from Timing\.Bitwise use bitwise, bitwise-is-careful$",
+        "from Timing.Steady use listed as bitwise\nfrom Timing.Together use listed-is-careful as bitwise-is-careful",
+        "accepted",
+    ),
+    ("it lists an instruction that the proof doesn't go over", r"(?s)(^lines = .*?)leaf", r"\1(fork 1 (line (Inst.Ret) 2) leaf leaf)", "followed"),
+    ("the ciphertext's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
+]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
@@ -114,6 +131,7 @@ CERTIFICATES = {
     "Hash": (16704, "SHA3-256", HASH),
     "Ed448Key8": (12320, "Ed448 public key", KEY),
     "Ed448Sign8": (12320, "Ed448 signature", SIGN),
+    "MlKem8": (17040, "ML-KEM decapsulation", KEM),
 }
 NOTHING = "        with no axioms, no gaps and nothing assumed"
 
@@ -132,7 +150,7 @@ def expect(ok: bool, what: str, detail: str = "") -> None:
 def check(project: Path, module: str) -> tuple[bool, str]:
     """Whether AnTT accepts all of a module. An empty or unfinished check doesn't count."""
     # Without --no-cache, AnTT takes what an earlier run checked on trust.
-    ok, said = antt(project, "check", "--no-cache", *STEPS, f"src/{module}.antt")
+    ok, said = antt(project, "check", "--no-cache", *(SIDE_BY_SIDE if module == "MlKemExample" else ()), *STEPS, f"src/{module}.antt")
     source = (project / f"src/{module}.antt").read_text()
     counts = re.search(rf"{module}\.antt: (\d+) declaration\(s\) admitted, 0 rejected, 0 with holes", said)
     declared = len(re.findall(r"^(?:abbrev )?(?:pub )?(?:data )?[\w'-]+ : ", source, re.M))
@@ -198,7 +216,7 @@ def proved(module: str, theorem: str, what: str) -> list[Result]:
     accepted, said = check(PROOF, module)
     results = [(accepted and f"\npub {theorem} : " in source, f"proved: {what}", said)]
     # A check goes over everything in the files that a proof uses, but a report only over what the proof itself uses.
-    used = [f"{module.removesuffix('Example')}{tilt}" for tilt in (8, 24, 40, 56)] if module.startswith("Ed448") else []
+    used = [f"{module.removesuffix('Example')}{tilt}" for tilt in (8, 24, 40, 56)] if module.startswith(("Ed448", "MlKem")) else []
     for part in [module, *used] if accepted else []:
         clean, report = assumes_nothing(PROOF, part)
         results.append((clean, f"        {part}: {NOTHING.strip()}" if used else NOTHING, report))

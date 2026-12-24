@@ -1,0 +1,31 @@
+-- `listed`, and three operations more: `andps`, `andnps` and `orps`.
+--
+-- The compiler writes these for bits of whole numbers as well. Intel's list has `pand`, `pandn` and `por`, which compute the same
+-- bits, but not these three. So under this policy a result rests on one more assumption: that they take a steady time too.
+
+from Timing.Steady use listed
+from Timing.Together use Careful
+from Rattle.x64.types use
+    Op-Type as Op, WideOp, vector-Long as Long, vector-PackedOp as PackedOp, vector-Whole as Whole
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub is_bitwise : Whole → Bool
+is_bitwise (Whole.Packed PackedOp.Andps) = true
+is_bitwise (Whole.Packed PackedOp.Andnps) = true
+is_bitwise (Whole.Packed PackedOp.Orps) = true
+is_bitwise _ = false
+
+abbrev or_else : Bool → Bool → Bool
+or_else true _ = true
+or_else false other = other
+
+abbrev pub bitwise : Op → Bool
+bitwise (Op.Vector by to one other) = or_else (is_bitwise by) (listed (Op.Vector by to one other))
+bitwise (Op.Long (Long.Vector by to one other)) = or_else (is_bitwise by) (listed (Op.Long (Long.Vector by to one other)))
+bitwise op = listed op
+
+pub bitwise-is-careful : Careful bitwise
+bitwise-is-careful (Op.Wide WideOp.Div _ _) _ = refl
+bitwise-is-careful (Op.Wide WideOp.Idiv _ _) _ = refl
+bitwise-is-careful _ never = grind_qf

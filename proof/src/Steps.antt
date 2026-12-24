@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Timing.Known use
-    carried, Known, Layout, Leaves, Marks, Value, after_op, after_sync, all_public, clears, code, counts, exact_after, flags_after, mixed_flags, frame, home, is_public, keeps,
+    carried, Known, Layout, Leaves, Marks, Value, after_op, after_sync, all_public, clears, code, counts, exact_after, flags_after, mixed_flags, frame, gap_between, low_bits, home, is_public, keeps,
     leaves, locate, may_hint, may_read, mixes, moved, precise, public, beyond, kept, saved, secret, sets, source, stored, taken_off,
     uncarried_after, is_simple, number, numbers, result_of, rounded, sets_flags, worked_out, written, zero_for
 from Timing.Outcomes use Both, Matches, SameUncarried, clearing, counting, free, gives-zero, keeping
@@ -27,10 +27,11 @@ from RattleLemmas.Memory use Permission, can_write
 from RattleLemmas.Options use IfSome
 from RattleLemmas.Processor use set_flags
 from RattleLemmas.Proofs.Options use by_bind
-from RattleLemmas.Widths use Width as Bits, of_ℤ, w64
-from RattleLemmas.Words use displace, wrapping_sub
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Widths use Width as Bits, of_ℤ, w32, w64
+from RattleLemmas.Words use displace, truncate, wrapping_sub
 from X86.State.Control use Flag
-from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_not
+from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_and-two-pow-sub-one, bit_not
 from native.Bool use eqb, leb
 from native.List use get_or
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -194,6 +195,54 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
     single _ _ (_ ∷ _) [] _ _ _ never _ = absurd never
     single _ _ (x ∷ _) (y ∷ _) _ _ _ (first, _) each = (each x y first, tt)
 
+    gap-agrees : (v w : Value) (x y x' y' : ℕ)
+        → Agrees base low outer layout v x y → Agrees base low outer layout w x' y'
+        → alu_val AluOp.Sub 0 w64 x x' ≡ alu_val AluOp.Sub 0 w64 y y'
+        → Agrees base low outer layout (gap_between layout v w) (alu_val AluOp.Sub 0 w64 x x') (alu_val AluOp.Sub 0 w64 y y')
+    gap-agrees (frame j) (frame i) x y x' y' (p, q, in_j) (p', q', in_i) _ =
+        let e : (low + j + 2 ^ 64 - (low + i)) % 2 ^ 64 ≡ (j + 2 ^ 64 - i) % 2 ^ 64 = omega in
+        let one : alu_val AluOp.Sub 0 w64 (low + j) (low + i) ≡ (j + 2 ^ 64 - i) % 2 ^ 64 =
+          sub_is w64 (low + j) (low + i) (omega only (room, in_i)) ∙ e in
+        rw (p, q, p', q', one) (numbered_agrees base low outer layout _)
+    gap-agrees _ _ _ _ _ _ _ _ same = same
+
+    abbrev low_of : ℕ → ℕ → ℕ
+    low_of x n = alu_val AluOp.And 0 w32 (truncate w32 x) (truncate w32 n)
+
+    low-agrees : (v : Value) (n x y : ℕ)
+        → Agrees base low outer layout v x y
+        → low_of x n ≡ low_of y n
+        → Agrees base low outer layout (low_bits layout v n) (low_of x n) (low_of y n)
+    low-agrees (frame j) n x y (p, q, inside) same =
+        by_test (λ v. Agrees base low outer layout v (low_of x n) (low_of y n)) (layout.aligned && eqb n 31) _ _
+          (λ is.
+            let even : low % 64 ≡ 0 = aligned (grind_qf only is) in
+            let e : n ≡ 31 = grind_qf only is in
+            let one : low_of (low + j) 31 ≡ j % 32 =
+              and_is w32 (truncate w32 (low + j)) 31 omega ∙ bit_and-two-pow-sub-one 5 (truncate w32 (low + j)) ∙ omega only even in
+            rw (p, q, e, one) (numbered_agrees base low outer layout _))
+          λ _. same
+    low-agrees _ _ _ _ _ same = same
+
+    first-low : (v : Value) (rest : List Value) (xs ys : List ℕ) (n : ℕ)
+        → AllAgree base low outer layout Shared permissions k c d alike room marks (v ∷ rest) xs ys
+        → low_of (get_or xs 0 0) n ≡ low_of (get_or ys 0 0) n
+        → Results (low_bits layout v n) [ low_of (get_or xs 0 0) n ] [ low_of (get_or ys 0 0) n ]
+    first-low _ _ [] _ _ never _ = absurd never
+    first-low _ _ (_ ∷ _) [] _ never _ = absurd never
+    first-low v _ (x ∷ _) (y ∷ _) n (first, _) same = (low-agrees v n x y first same, tt)
+
+    first-gap : (v w : Value) (rest : List Value) (xs ys : List ℕ)
+        → AllAgree base low outer layout Shared permissions k c d alike room marks (v ∷ (w ∷ rest)) xs ys
+        → alu_val AluOp.Sub 0 w64 (get_or xs 0 0) (get_or xs 1 0) ≡ alu_val AluOp.Sub 0 w64 (get_or ys 0 0) (get_or ys 1 0)
+        → Results (gap_between layout v w) [ alu_val AluOp.Sub 0 w64 (get_or xs 0 0) (get_or xs 1 0) ]
+          [ alu_val AluOp.Sub 0 w64 (get_or ys 0 0) (get_or ys 1 0) ]
+    first-gap _ _ _ [] _ never _ = absurd never
+    first-gap _ _ _ (_ ∷ _) [] never _ = absurd never
+    first-gap _ _ _ (_ ∷ []) (_ ∷ _) (_, never) _ = absurd never
+    first-gap _ _ _ (_ ∷ (_ ∷ _)) (_ ∷ []) (_, never) _ = absurd never
+    first-gap v w _ (x ∷ (x' ∷ _)) (y ∷ (y' ∷ _)) (first, (second, _)) same = (gap-agrees v w x y x' y' first second same, tt)
+
     pub precise-agrees : (op : Op) (values : List Value) (xs ys us ws : List ℕ) (f g fl gl : Flags)
         → AllAgree base low outer layout Shared permissions k c d alike room marks values xs ys
         → us ≡ ws
@@ -230,6 +279,14 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
             ← ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q))
           (single v rest xs ys (λ x. cut x z) (λ x. cut x z) (rounded layout v z) agree λ x y same.
             rounded-agrees v x y z same)
+    precise-agrees (Op.AluImm AluOp.And _ (Imm.I32 n)) (v ∷ rest) xs ys us ws f g fl gl agree same p q =
+        let l = ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p) in
+        let r = ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q) in
+        rw (← l, ← r) (first-low v rest xs ys n agree (ap (λ s. get_or s 0 0) (l ∙ same ∙ sym r)))
+    precise-agrees (Op.Alu AluOp.Sub Width.W64 _ _) (v ∷ (w ∷ rest)) xs ys us ws f g fl gl agree same p q =
+        let l = ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ p) in
+        let r = ap (λ (o : List ℕ × Flags). o.0) (some-injective _ _ q) in
+        rw (← l, ← r) (first-gap v w rest xs ys agree (ap (λ s. get_or s 0 0) (l ∙ same ∙ sym r)))
     precise-agrees _ _ _ _ us ws _ _ _ _ _ same _ _ =
         all-are base low outer layout Shared permissions room off_stack is_frozen us ws same
 
@@ -457,28 +514,40 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
 
       -- The model's run on the known numbers is what both did.
       both-ran : (u : List ℕ) (f : Flags)
-          → worked_out op (known_of op) ≡ some (u, f)
+          → worked_out op (known_of op) k.exact ≡ some (u, f)
           → Matches (leaves op) (us, fl) (u, f) × Matches (leaves op) (ws, gl) (u, f)
       both-ran u f is =
-          let (allowed, is) = found_test (is_simple op && not (reads_flags op)) _ is in
-          let (_, unread) = both (is_simple op) _ allowed in
-          let unread : reads_flags op ≡ false = grind_qf in
+          let (_, is) = found_test (is_simple op) _ is in
           by_bind (numbers (known_of op)) _ is λ ns at_ns is.
             let (p, q) = numbers-are (known_of op) xs ys ns agree at_ns in
-            (of_both (leaves op) _ _ us u fl f (free op ns c.flags undefined unread)
-                (ap (λ l. (meaning op).run l c.flags) (sym p) ∙ runs_c) is,
-              of_both (leaves op) _ _ ws u gl f (free op ns d.flags undefined unread)
-                (ap (λ l. (meaning op).run l d.flags) (sym q) ∙ runs_d) is)
+            by_flags ns p q (reads_flags op) refl is
         where
+          alike-both : {xs' : List ℕ} {fx : Flags} → ◌≡◌ {A = Option (List ℕ × Flags)} (some (xs', fx)) (some (u, f)) → Matches (leaves op) (xs', fx) (u, f)
+          alike-both {xs'} {fx} same =
+              let e : (xs', fx) ≡ (u, f) = some-injective _ _ same in
+              (ap (λ (o : List ℕ × Flags). o.0) e, λ _. ap (λ (o : List ℕ × Flags). o.1) e)
+          by_flags : (ns : List ℕ) → xs ≡ ns → ys ≡ ns → (uses : Bool) → reads_flags op ≡ uses
+              → cond uses (k.exact >>= λ f. (meaning op).run ns f) ((meaning op).run ns undefined) ≡ some (u, f)
+              → Matches (leaves op) (us, fl) (u, f) × Matches (leaves op) (ws, gl) (u, f)
+          by_flags ns p q false unread is =
+              (of_both (leaves op) _ _ us u fl f (free op ns c.flags undefined unread)
+                  (ap (λ l. (meaning op).run l c.flags) (sym p) ∙ runs_c) is,
+                of_both (leaves op) _ _ ws u gl f (free op ns d.flags undefined unread)
+                  (ap (λ l. (meaning op).run l d.flags) (sym q) ∙ runs_d) is)
+          by_flags ns p q true _ is =
+              by_bind k.exact _ is λ e at_e is.
+                let (at_c, at_d) = alike.exact e at_e in
+                (alike-both (sym runs_c ∙ ap₂ (meaning op).run p at_c ∙ is),
+                  alike-both (sym runs_d ∙ ap₂ (meaning op).run q at_d ∙ is))
           found_test : (test : Bool) (it : Option (List ℕ × Flags)) → cond test it none ≡ some (u, f)
               → (test ≡ true) × (it ≡ some (u, f))
           found_test true _ is = (refl, is)
           found_test false _ never = grind_qf
 
-      ran-agrees : (v : Value) → Results v us ws → Results (result_of (worked_out op (known_of op)) v) us ws
-      ran-agrees v otherwise = by_ran (worked_out op (known_of op)) refl
+      ran-agrees : (v : Value) → Results v us ws → Results (result_of (worked_out op (known_of op) k.exact) v) us ws
+      ran-agrees v otherwise = by_ran (worked_out op (known_of op) k.exact) refl
         where
-          by_ran : (ran : Option (List ℕ × Flags)) → worked_out op (known_of op) ≡ ran → Results (result_of ran v) us ws
+          by_ran : (ran : Option (List ℕ × Flags)) → worked_out op (known_of op) k.exact ≡ ran → Results (result_of ran v) us ws
           by_ran none _ = otherwise
           by_ran (some ([], _)) _ = otherwise
           by_ran (some ((_ ∷ (_ ∷ _)), _)) _ = otherwise
@@ -486,12 +555,12 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
               let (p, q) = both-ran [ u ] f is in rw (p.0, q.0) (numbered_agrees base low outer layout u, tt)
 
       pub exact-agree : (f : Flags)
-          → exact_after (leaves op) (worked_out op (known_of op)) (mixed_flags op (known_of op) k.exact) k.exact ≡ some f
+          → exact_after (leaves op) (worked_out op (known_of op) k.exact) (mixed_flags op (known_of op) k.exact) k.exact ≡ some f
           → (fl ≡ f) × (gl ≡ f)
-      exact-agree f = by_kind (leaves op) refl (worked_out op (known_of op)) refl
+      exact-agree f = by_kind (leaves op) refl (worked_out op (known_of op) k.exact) refl
         where
           by_kind : (kind : Leaves) → leaves op ≡ kind
-              → (ran : Option (List ℕ × Flags)) → worked_out op (known_of op) ≡ ran
+              → (ran : Option (List ℕ × Flags)) → worked_out op (known_of op) k.exact ≡ ran
               → exact_after kind ran (mixed_flags op (known_of op) k.exact) k.exact ≡ some f
               → (fl ≡ f) × (gl ≡ f)
           by_kind keeps is _ _ known =
@@ -525,7 +594,7 @@ mod _ (base low : ℕ) (outer : Entered) (layout : Layout) (room : low + layout.
           Results
             (cond all_the_same
               (cond (clears op) (zero_for op)
-                (result_of (worked_out op (known_of op)) (precise layout op (known_of op))))
+                (result_of (worked_out op (known_of op) k.exact) (precise layout op (known_of op))))
               (carried layout op (known_of op)))
             us ws
       results-agree =

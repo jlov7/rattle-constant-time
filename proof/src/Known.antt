@@ -137,6 +137,8 @@ pub record Marks : Type 0 where
   pub never : Bool
   -- A jump to an address that was worked out goes to one of these places.
   pub jumps : Option (List ℕ)
+  -- What it reads from memory is this number in both runs.
+  pub reads : Option ℕ
 
 -- `xor r, r`, `xorps x, x` and `vxorps y, x, x` give zero, whatever was there.
 abbrev pub clears : Op → Bool
@@ -209,6 +211,10 @@ is_simple (Op.Shift _ _ _ _) = true
 is_simple (Op.Unary _ _ _) = true
 is_simple (Op.Lea _ _ _) = true
 is_simple (Op.AluTo _ _ _ _) = true
+is_simple (Op.Imul _ _ _) = true
+is_simple (Op.ImulImm _ _ _ _) = true
+is_simple (Op.Three _ _ _ _ _) = true
+is_simple (Op.Cmov _ _ _ _) = true
 is_simple _ = false
 
 abbrev pub numbers : List Value → Option (List ℕ)
@@ -216,9 +222,13 @@ numbers [] = some []
 numbers (number n ∷ rest) = numbers rest >>= λ ns. some (n ∷ ns)
 numbers _ = none
 
-abbrev pub worked_out : Op → List Value → Option (List ℕ × Flags)
-worked_out op values =
-    cond (is_simple op && not (reads_flags op)) (numbers values >>= λ ns. (meaning op).run ns undefined) none
+-- One that reads the flags is only run if it is known how they were.
+abbrev pub worked_out : Op → List Value → (before : Option Flags) → Option (List ℕ × Flags)
+worked_out op values before =
+    cond (is_simple op)
+      (numbers values >>= λ ns.
+        cond (reads_flags op) (before >>= λ f. (meaning op).run ns f) ((meaning op).run ns undefined))
+      none
 
 abbrev pub result_of : Option (List ℕ × Flags) → Value → Value
 result_of (some ((u ∷ []), _)) _ = numbered u
@@ -290,9 +300,12 @@ mod _ (layout : Layout) where
   as_number (number n) = some n
   as_number _ = none
 
-  -- An address with this much added, and then moved.
+  -- An address with this much added, and then moved. An index may stand for a negative number, so the sum wraps around.
   abbrev pub further : Value → (more : ℕ) → ℤ → Value
-  further (frame k) more z = cond (leb (k + more) layout.span) (moved (frame (k + more)) z) public
+  further (frame k) more z =
+      cond (leb (displace (k + more) z) layout.span) (frame (displace (k + more) z)) public
+  further (kept r) more z = beyond r (displace more z)
+  further (beyond r k) more z = beyond r (displace (k + more) z)
   further (number n) more z = numbered (displace (n + more) z)
   further base _ _ = public_if (is_public base)
 
@@ -320,6 +333,16 @@ mod _ (layout : Layout) where
   rounded secret _ = secret
   rounded (saved _) _ = secret
   rounded _ _ = public
+
+  -- How far one place on the stack is above another.
+  abbrev pub gap_between : (upper lower : Value) → Value
+  gap_between (frame j) (frame k) = numbered ((j + 2 ^ 64 - k) % 2 ^ 64)
+  gap_between _ _ = public
+
+  -- What `and` with 31 leaves of an address: where it lies in its 32 bytes.
+  abbrev pub low_bits : Value → ℕ → Value
+  low_bits (frame k) n = cond (layout.aligned && eqb n 31) (numbered (k % 32)) public
+  low_bits _ _ = public
 
   mod _ (k : Known) where
     abbrev pub value_of : (register : ℕ) → Value
@@ -356,12 +379,16 @@ mod _ (layout : Layout) where
   loaded _ _ secret _ = secret
   loaded _ _ (saved _) _ = secret
 
+  abbrev pub given : (reads : Option ℕ) → Value → Value
+  given none v = v
+  given (some n) _ = numbered n
+
   abbrev pub source : Known → Marks → Src → Value
   source k _ (gpr r) = value_of k r
   source k _ (vec r) = public_if (get_or k.vectors r false)
   source k _ (whole r _) = public_if (get_or k.vectors r false && get_or k.highs r false)
   source _ _ (literal n) = numbered n
-  source k marks (mem m size) = loaded k marks (locate k m) size
+  source k marks (mem m size) = given marks.reads (loaded k marks (locate k m) size)
   source k _ (address_of m) = locate k m
   source _ _ (mask _) = secret
   source _ _ (counted _ _) = secret
@@ -386,12 +413,22 @@ mod _ (layout : Layout) where
 
   -- ## Stores
 
-  -- The slots that miss a store of `size` bytes at `at`.
+  abbrev pub piece : Slot → (at size : ℕ) → Slot
+  piece s at size = record { at = at; size = size; value = part_of s.value (at - s.at) size }
+
+  -- What is left of a slot below a store at `at`, and above one that ends at `end`.
+  abbrev pub below_it : (at : ℕ) → Slot → List Slot → List Slot
+  below_it at s rest = cond (is_public s.value && ltb s.at at) (piece s s.at (at - s.at) ∷ rest) rest
+
+  abbrev pub above_it : (end : ℕ) → Slot → List Slot → List Slot
+  above_it end s rest = cond (is_public s.value && ltb end (s.at + s.size)) (piece s end (s.at + s.size - end) ∷ rest) rest
+
+  -- The slots, and parts of slots, that miss a store of `size` bytes at `at`.
   abbrev pub clear_of : (at size : ℕ) → List Slot → List Slot
   clear_of _ _ [] = []
   clear_of at size (s ∷ rest) =
       cond (leb (s.at + s.size) at || leb (at + size) s.at) (s ∷ clear_of at size rest)
-        (clear_of at size rest)
+        (below_it at s (above_it (at + size) s (clear_of at size rest)))
 
   -- Eight bytes can hold an address. Of a part of one, only that it is the same is known. A number may need fewer.
   abbrev pub is_short : (size : ℕ) → Value → Bool
@@ -475,6 +512,8 @@ mod _ (layout : Layout) where
   precise (Op.AluImm AluOp.Add _ (Imm.I64 z)) (v ∷ _) = moved v z
   precise (Op.AluImm AluOp.Sub _ (Imm.I64 z)) (v ∷ _) = taken_off v z
   precise (Op.AluImm AluOp.And _ (Imm.I64 z)) (v ∷ _) = rounded v z
+  precise (Op.AluImm AluOp.And _ (Imm.I32 n)) (v ∷ _) = low_bits v n
+  precise (Op.Alu AluOp.Sub Width.W64 _ _) (v ∷ (w ∷ _)) = gap_between v w
   precise _ _ = public
 
   -- A register that is saved to the stack, or put back from there, is what it was, whatever that is.
@@ -490,7 +529,7 @@ mod _ (layout : Layout) where
       let values = map (source k marks) row.reads in
       let flags_serve = not (reads_flags op) || k.flags in
       let all_same = (clears op || all_public values) && flags_serve in
-      let ran = worked_out op values in
+      let ran = worked_out op values k.exact in
       let result = cond all_same (cond (clears op) (zero_for op) (result_of ran (precise op values))) (carried op values) in
       cond (may_hint k op && (may_read k row.reads && (is_steady || (all_public values && flags_serve))))
         (written k (record k {
