@@ -301,7 +301,20 @@ function sideOf(run) {
     astray =
       stray &&
       `it writes through a pointer that isn't a parameter, or not at a place that is known (${stray.x.fn}+${stray.x.at})`;
-  return { ...where, astray, tilt: run.tilt, total, lines, exits, stages: said, settled: settledAt(map), wrote: run.wrote };
+  // A state gives all of the flags or none, and this search would go on from some of them.
+  const open = stages.find(({ first }) => first.s.xf?.includes('-'))?.first,
+    halfway = open && `it goes on from only some of the flags, which a certificate has no words for (${open.x.fn}+${open.x.at})`;
+  return {
+    ...where,
+    astray: astray ?? halfway,
+    tilt: run.tilt,
+    total,
+    lines,
+    exits,
+    stages: said,
+    settled: settledAt(map),
+    wrote: run.wrote,
+  };
 }
 
 // ## The certificate

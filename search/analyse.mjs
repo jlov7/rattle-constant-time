@@ -46,7 +46,8 @@ export const split = (e, [a, b] = []) => {
 const named = value => value && Object.keys(value).length > 0;
 const moved = (value, by) => {
   if (value.f !== undefined) return { f: value.f + by };
-  if (value.arg !== undefined && value.by + by >= 0) return { arg: value.arg, by: value.by + by, off: true };
+  // The checker loses track of a parameter that moves back, even to a place above where it was.
+  if (value.arg !== undefined && by >= 0) return { arg: value.arg, by: value.by + by, off: true };
   if (value.n !== undefined) return { n: String(cut(BigInt(value.n) + BigInt(by), 64)) };
   return {};
 };
@@ -145,6 +146,8 @@ const zeroes = x => {
 // What an operation gives on known numbers, and the flags after it. The checker computes this with Rattle's own model.
 const WIDTH = { S8: 8, S16: 16, W8: 8, W16: 16, S32: 32, S64: 64, W32: 32, W64: 64, I8: 8, I16: 16, I32: 32, I64: 64 };
 const cut = (value, width) => BigInt.asUintN(width, value);
+// What a place that held `old` holds after such a write: under 32 bits the rest of a register stays.
+const put = (old, result, width) => (width < 32 ? ((old >> BigInt(width)) << BigInt(width)) | result : result);
 function counted(x, values, before, exactly) {
   const t = x.text,
     name = x.name;
@@ -191,7 +194,7 @@ function counted(x, values, before, exactly) {
       half = 1n << BigInt(width - 1),
       result = cut(up ? low + 1n : low - 1n, width),
       over = up ? result === half : low === half;
-    return { n: result, flags: before ? flagsOf(before[0], result, over ? 1 : 0) : undefined };
+    return { n: put(v[0], result, width), flags: before ? flagsOf(before[0], result, over ? 1 : 0) : undefined };
   }
 
   const op = name.startsWith('Test') ? 'And' : t.match(/AluOp\.(\w+)/)[1],
@@ -205,7 +208,7 @@ function counted(x, values, before, exactly) {
   const carry = adds ? (a + b) >> BigInt(width) : subtracts && a < b ? 1n : 0n,
     over = (adds ? top(a) === top(b) : subtracts && top(a) !== top(b)) && top(result) !== top(a);
   return {
-    n: name.startsWith('Test') || op === 'Cmp' ? undefined : result,
+    n: name.startsWith('Test') || op === 'Cmp' ? undefined : put(v[0], result, width),
     flags: [carry, ones % 2 ? 0 : 1, result === 0n ? 1 : 0, top(result), over ? 1 : 0].join(''),
   };
 }
@@ -269,7 +272,7 @@ function exact(x, values, before, tilt) {
       a = cut(v[0], width);
     return { n: /Shlx/.test(t) ? cut(a << k, width) : a >> k };
   }
-  if (x.name === 'Unary' && /UnaryOp\.Not/.test(t)) return { n: cut(~v[0], width) };
+  if (x.name === 'Unary' && /UnaryOp\.Not/.test(t)) return { n: put(v[0], cut(~v[0], width), width) };
   return null;
 }
 for (const [is, not] of Object.entries({ O: 'No', B: 'Ae', E: 'Ne', Be: 'A', S: 'Ns', P: 'Np', L: 'Ge', Le: 'G' }))
