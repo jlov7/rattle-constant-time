@@ -166,8 +166,8 @@ int main(int argc, char **argv) {
 
     // The example of RFC 7748, section 6.1, shows that the function is called in the right way.
     uint8_t mine[32], theirs[32], shared[32], out[32];
-    unhex(mine, "77076d0a7318a57d3c16c17251b26645df4c2f92ebc0992ac177fba51db92c2a");
-    unhex(theirs, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+    unhex(mine, "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    unhex(theirs, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
     unhex(shared, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
     for (int i = 0; i < 1000; i++) timed(ecdh, out, mine, theirs, 64);
     if (memcmp(out, shared, 32)) fail("ecdh doesn't give the result in RFC 7748");
