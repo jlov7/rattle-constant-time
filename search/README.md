@@ -86,3 +86,7 @@ Some instructions aren't on Intel's list of steady ones (see [`Steady.antt`](../
 | [`find.mjs`](find.mjs) | the command |
 
 The two certificates for X25519 in `proof/src` and the eight for `decapsulate` and `encapsulate_ex` are exactly what this tool writes for those functions. The check on GitHub makes those for X25519 and for ML-KEM encapsulation again and compares.
+
+## Which certificates here it can find
+
+It finds the certificates for X25519 by itself, and those for `decapsulate` and `encapsulate_ex` if you [tell it the public sizes](#if-you-know-the-sizes). With the sizes of ML-KEM-1024 it found certificates for that too, which the proof checker accepts. Those for SHA-3, for Ed448, for the sender's whole ML-KEM operation and for X25519MLKEM768 came from versions that aren't ready to share yet, and this one can't find them. For the functions that take a message in, I also had to say by hand what the rule is, for `sha3_256` and `sign` where on the stack the state is, and for X25519MLKEM768 at which places two calls may part. That takes nothing from the proofs, which don't rely on the tool.
