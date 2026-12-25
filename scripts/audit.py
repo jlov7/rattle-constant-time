@@ -103,6 +103,8 @@ KEYS_DEPTHS = {8: 46024, 24: 46040, 40: 46056, 56: 46008}
 CLIENT_DEPTHS = {8: 52232, 24: 52248, 40: 52200, 56: 52216}
 KEM_DEPTHS = {8: 20552, 24: 20504, 40: 20520, 56: 20536}
 ENCAPS_DEPTHS = {8: 14216, 24: 14232, 40: 14248, 56: 14264}
+RECEIVE_DEPTHS = {8: 48520, 24: 48536, 40: 48488, 56: 48504}
+MAKE_DEPTHS = {8: 42312, 24: 42328, 40: 42344, 56: 42360}
 CLAIMS = {
     "X25519": Claim("x25519::curve25519_51::ecdh", ("rdx", "rsi", "rdi", "r14", "r15"), 1464, 8, RESULT, ("_overflow",)),
     "PublicKey": Claim("x25519::curve25519_51::secret_to_public", ("rsi", "rdi", "r14", "r15"), 1432, 8, RESULT, ("_overflow",)),
@@ -256,6 +258,50 @@ CLAIMS = {
         for tilt, depth in SEND_DEPTHS.items()
     },
     **{
+        f"MlKemReceive{tilt}": Claim(
+            "mlkem::workflow::alice_decapsulate",
+            ("rcx", "rsi", "r9", "r14", "r15"),
+            depth,
+            8,
+            (Range("r9", 0, 32),),
+            ("_overflow",),
+            tilt=tilt,
+            # The public key that is in the private one, and its hash.
+            told=(Range("rsi", 1152, 2368),),
+            apart=(Range("r9", 0, 32),),
+            read_only=False,
+            # The size of ML-KEM, by its number in the library, and the lengths of the key and of the ciphertext.
+            numbers=(("rdx", 2400), ("rdi", 0), ("r8", 1088)),
+            bitwise=True,
+            table=(8448, 192),
+            # Whether a number in the key is too large.
+            partings=(43308,),
+        )
+        for tilt, depth in RECEIVE_DEPTHS.items()
+    },
+    **{
+        f"MlKemKeys{tilt}": Claim(
+            "mlkem::workflow::alice_setup",
+            ("rdx", "rsi", "r8", "r14", "r15"),
+            depth,
+            8,
+            (Range("rdx", 0, 1184), Range("r8", 0, 2400)),
+            ("_overflow",),
+            tilt=tilt,
+            told=(),
+            apart=(Range("rdx", 0, 1184), Range("r8", 0, 2400)),
+            read_only=False,
+            # The size of ML-KEM, by its number in the library, and the lengths of the two keys.
+            numbers=(("rcx", 1184), ("rdi", 0), ("r9", 2400)),
+            bitwise=True,
+            table=(8448, 192),
+            # Where the public seed is first read, which is a part of the public key.
+            partings=(26489,),
+            reads=(13200, 32),
+        )
+        for tilt, depth in MAKE_DEPTHS.items()
+    },
+    **{
         f"Server{tilt}": Claim(
             "x25519mlkem768::server_respond",
             ("rcx", "rdx", "rsi", "rdi", "r8", "r14", "r15"),
@@ -326,7 +372,7 @@ PROGRAMS = {
     "Append": "sha3/library.elf",
     "Hash": "sha3/library.elf",
     **{f"Ed448{what}{tilt}": "ed448/library.elf" for what in ("Key", "Sign") for tilt in KEY_DEPTHS},
-    **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps", "Send") for tilt in KEM_DEPTHS},
+    **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps", "Send", "Receive", "Keys") for tilt in KEM_DEPTHS},
     **{f"{who}{tilt}": "mlkem/library.elf" for who in ("Server", "Client", "ClientKeys") for tilt in SERVER_DEPTHS},
 }
 # The part that the theorem is about, in full.
