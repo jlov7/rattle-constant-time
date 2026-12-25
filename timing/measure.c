@@ -156,16 +156,15 @@ static int differs(const char *name, int plant) {
     qsort(sorted, calls, sizeof *sorted, ascending);
     struct sums all[2] = {{0}};
     for (size_t i = 0; i < calls; i++) add(&all[kind[i]], ticks[i]);
-    double most = fabs(welch(all)), shift = 0;
+    double most = fabs(welch(all));
     for (int c = 1; c <= CUTS; c++) {
         uint64_t cut = sorted[(size_t)((1 - pow(0.5, 10.0 * c / CUTS)) * (calls - 1))];
         struct sums s[2] = {{0}};
         for (size_t i = 0; i < calls; i++)
             if (ticks[i] < cut) add(&s[kind[i]], ticks[i]);
         if (fabs(welch(s)) > most) most = fabs(welch(s));
-        if (c == 20) shift = s[0].mean - s[1].mean;  // the fastest three quarters
     }
-    printf("%-28s median %7lu ticks, shift %+7.1f, largest |t| %6.1f: %s\n", name, sorted[calls / 2], shift, most,
+    printf("%-28s median %7lu ticks, largest |t| %6.1f: %s\n", name, sorted[calls / 2], most,
            most < LIMIT ? "no difference seen" : "different");
     fflush(stdout);
     return most >= LIMIT;
@@ -215,13 +214,13 @@ static void fill(struct input *in, int tamper) {
     now = *in;
     target.turns = 1;
     timed(&target);
-    if (target.result || !memcmp(result, shared, 32) == tamper) fail("decapsulate doesn't give the result that it should");
+    if (target.result || (memcmp(result, shared, 32) != 0) != tamper) fail("decapsulate doesn't give the result that it should");
 }
 // A new key and a box for it.
 static void mlkem(struct input *in) {
     uint8_t seed[64];
     randoms(seed, 64);
-    struct call room = {.rdi = number(1), .r11 = in->one, .function = find("mlkem::key::key_allocate"), .turns = 1};
+    struct call room = {.rdi = number(0), .r11 = in->one, .function = find("mlkem::key::key_allocate"), .turns = 1};
     timed(&room);
     struct call make = {.rdi = seed, .rsi = number(64), .rdx = number(0), .rcx = in->one, .function = find("mlkem::key_set_value"), .turns = 1};
     timed(&make);
