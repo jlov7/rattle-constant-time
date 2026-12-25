@@ -6,6 +6,7 @@
 3. AnTT refuses each certificate when one thing in it is made false, in several ways, so an acceptance means something.
 
 usage: scripts/verify.py
+       scripts/verify.py --half 1|2                 every other one of these checks, to share them between two machines
        scripts/verify.py PROGRAM CERTIFICATE...    checks others, such as search/find.mjs writes: only 1 and 2, and it says
                                                    what each claims
 """
@@ -19,6 +20,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from itertools import islice
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +56,8 @@ MODULES = {
     "MlKemExample": ("every_side", "ML-KEM-768 decapsulation is constant-time, for each way that the stack can lie"),
     "MlKemEncapsExample": ("every_side", "ML-KEM-768 encapsulation is constant-time, for each way that the stack can lie"),
     "MlKemSendExample": ("every_side", "the sender's whole ML-KEM-768 operation is constant-time, for each way that the stack can lie"),
+    "MlKemReceiveExample": ("every_side", "the receiver's whole ML-KEM-768 operation is constant-time up to one branch, for each way that the stack can lie"),
+    "MlKemKeysExample": ("only_the_seed", "nothing shows of the secret that an ML-KEM-768 key pair is made from, but for the public seed"),
     "ServerExample": ("every_side", "the server's half of X25519MLKEM768 is constant-time up to one branch, for each way that the stack can lie"),
     "ClientExample": ("every_side", "the client's last step of X25519MLKEM768 is constant-time up to two branches, for each way that the stack can lie"),
     "ClientKeysExample": ("only_the_seed", "nothing shows of the secrets that the client's key pair is made from, but for the public seed"),
@@ -140,6 +144,15 @@ SEND = [
     STEADY,
     ("the random bytes' address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){1})public", r"\1secret", "accepted"),
 ]
+RECEIVE = [
+    FIRST_BYTE,
+    ("two calls look the same though a number in one key is too large", r"^  places = partings;$", "  places = [];", "carried"),
+    ("nothing marks the branch where two calls may part", r"\(may_part_at partings grown\.nodes\)", "grown.nodes", "accepted"),
+    ("the last byte of the public key's hash may be secret", r"(^told = .*?to = )2368", r"\g<1>2367", "accepted"),
+    ("it writes 31 bytes of shared secret, not 32", r"(^reach = .*?to = )32", r"\g<1>31", "carried"),
+    STEADY,
+    ("the ciphertext's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){1})public", r"\1secret", "accepted"),
+]
 SERVER = [
     FIRST_BYTE,
     ("two calls look the same whatever X25519 gives", r"^  places = partings;$", "  places = [];", "carried"),
@@ -175,6 +188,16 @@ CLIENT_KEYS = [
     STEADY,
     ("the X25519 secret's address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
 ]
+MAKE_KEYS = [
+    FIRST_BYTE,
+    *CLIENT_KEYS[1:4],
+    ("one more number is said to be public at that load", r"(?s)(^at_parting = known\n    \[ number 64, )secret", r"\1public", "known_there"),
+    CLIENT_KEYS[5],
+    ("it writes 2,399 bytes of private key, not 2,400", r"(^reach = .*?register = 8; from = 0; to = )2400", r"\g<1>2399", "carried"),
+    ("it writes 1,183 bytes of public key, not 1,184", r"(^reach = .*?register = 2; from = 0; to = )1184", r"\g<1>1183", "carried"),
+    STEADY,
+    ("the random bytes' address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
+]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
@@ -190,6 +213,8 @@ CERTIFICATES = {
     "MlKem8": (17040, "ML-KEM decapsulation", KEM),
     "MlKemEncaps8": (45008, "ML-KEM encapsulation", ENCAPS),
     "MlKemSend8": (44672, "ML-KEM, the sender", SEND),
+    "MlKemReceive8": (58208, "ML-KEM, the receiver", RECEIVE),
+    "MlKemKeys8": (21760, "ML-KEM key pair", MAKE_KEYS),
     "Server8": (76656, "X25519MLKEM768, the server", SERVER),
     "Client8": (78832, "X25519MLKEM768, the client", CLIENT),
     "ClientKeys8": (75440, "X25519MLKEM768, the client's key pair", CLIENT_KEYS),
@@ -206,7 +231,7 @@ def threads(module: str) -> tuple[str, str]:
     """How many threads AnTT may use for a module. For the large certificates, each one more takes up to 5 GB more."""
     if not module.startswith(("MlKem", "Server", "Client")):
         return "-j", "4"
-    return "-j", "1" if module in ("ClientExample", "ClientKeysExample") or MEMORY < 14 * 2**30 else "2"
+    return "-j", "1" if module in ("ClientExample", "ClientKeysExample", "MlKemKeysExample", "MlKemReceiveExample") or MEMORY < 14 * 2**30 else "2"
 
 
 def expect(ok: bool, what: str, detail: str = "") -> None:
@@ -270,13 +295,14 @@ def check_others(program: Path, certificates: list[Path], project: Path) -> None
 def main() -> None:
     if not ANTT.exists():
         sys.exit("verify: AnTT isn't built yet. Run scripts/setup.sh first.")
-    if len(sys.argv) == 2:
-        sys.exit("usage: scripts/verify.py [PROGRAM CERTIFICATE...]")
+    half = {("--half", "1"): 0, ("--half", "2"): 1}.get(tuple(sys.argv[1:]))
+    if len(sys.argv) == 2 or (sys.argv[1:2] == ["--half"] and half is None):
+        sys.exit("usage: scripts/verify.py [--half 1|2 | PROGRAM CERTIFICATE...]")
     with tempfile.TemporaryDirectory(dir=ROOT / "deps", prefix="certificates-") as folder:
-        if len(sys.argv) > 2:
+        if len(sys.argv) > 2 and half is None:
             check_others(Path(sys.argv[1]), [Path(name) for name in sys.argv[2:]], scratch_project(Path(folder) / "others"))
         else:
-            check_ours(Path(folder))
+            check_ours(Path(folder), half)
 
 
 def proved(module: str, theorem: str, what: str) -> list[Result]:
@@ -312,8 +338,8 @@ def refuses(project: Path, module: str, first: int, name: str, claim: FalseClaim
     return [(right, f"{name}: refused if {what}", said[:2000])]
 
 
-def check_ours(folder: Path) -> None:
-    """The proofs of the README, and false claims."""
+def check_ours(folder: Path, half: int | None) -> None:
+    """The proofs of the README, and false claims. All of them, or every other one from the first (0) or the second (1)."""
     start = time.time()
 
     audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py"], capture_output=True, text=True)
@@ -329,13 +355,13 @@ def check_ours(folder: Path) -> None:
 
     pool = ThreadPoolExecutor(AT_ONCE)
     try:
-        for results in pool.map(lambda job: job(), checks()):
+        for results in pool.map(lambda job: job(), checks() if half is None else islice(checks(), half, None, 2)):
             for result in results:
                 expect(*result)
     finally:
         pool.shutdown(cancel_futures=True)
 
-    print(f"All as claimed, in {time.time() - start:.0f} seconds.")
+    print(f"{'All' if half is None else 'This half is'} as claimed, in {time.time() - start:.0f} seconds.")
 
 
 if __name__ == "__main__":

@@ -69,6 +69,16 @@ pub mod MlKemEncaps56
 pub mod MlKemEncaps8
 pub mod MlKemEncapsExample
 pub mod MlKemExample
+pub mod MlKemKeys24
+pub mod MlKemKeys40
+pub mod MlKemKeys56
+pub mod MlKemKeys8
+pub mod MlKemKeysExample
+pub mod MlKemReceive24
+pub mod MlKemReceive40
+pub mod MlKemReceive56
+pub mod MlKemReceive8
+pub mod MlKemReceiveExample
 pub mod MlKemSend24
 pub mod MlKemSend40
 pub mod MlKemSend56

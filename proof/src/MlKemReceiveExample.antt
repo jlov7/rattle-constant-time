@@ -1,0 +1,399 @@
+-- What the theorem asks can be met, for the receiver's whole operation of ML-KEM-768 as it was compiled, whatever the public key in its
+-- private key is, whatever its secrets are, and whatever the ciphertext is. And two calls can part at the one branch.
+--
+-- The shared secret goes to 2^24. The private key is at 2^25 and the ciphertext at 2^26. The code is at 4096, with its table of
+-- constants. Of memory, the public key in the private key, its hash and that table are public. All of it below 2^47 may be written.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Timing.Bitwise use bitwise
+from Timing.Known use Value, beyond, code, frame, home, kept, number, public, saved, secret
+from Timing.Parting use Part-ways
+from Timing.Checker use Certificate
+from Timing.MlKemReceive8 use apart, certificate as certificate_8, given, lines, partings, reach, same_or_parted as same_8, table, told
+from Timing.MlKemReceive24 use certificate as certificate_24, same_or_parted as same_24
+from Timing.MlKemReceive40 use certificate as certificate_40, same_or_parted as same_40
+from Timing.MlKemReceive56 use certificate as certificate_56, same_or_parted as same_56
+from Timing.Copied use Small
+from Timing.Opened use Beside, Open
+from Timing.Pointed use OffStack, reached_by
+from Timing.Relation use both
+from Timing.Returned use gets_to
+from Timing.Statement use Comparable, Placed
+from Timing.Unwritten use Are-given
+from Timing.Watched use Watched, leaves, line_at, watched
+from Timing.Within use Tabled
+unfoldable from Rattle.x64.specs.Exec use exec
+unfoldable from Rattle.x64.specs.Flags use holds
+unfoldable from Rattle.x64.specs.Meaning use longer, meaning
+from Rattle.x64.specs.State use State
+unfoldable from Rattle.x64.specs.Values use alu_flags, alu_val
+unfoldable from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use readable, writable
+unfoldable from RattleLemmas.Memory use allowed, load_bytes, store_bytes, update
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+unfoldable from X86.Arith.Scalar use AluOp-apply, resultFlags
+unfoldable from X86.Base.Bits use bit
+unfoldable from X86.Std.BitVec use ofNat, toNat, ◌&&&◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The function rounds its stack pointer down to a multiple of 64. So there is a certificate for each place that it can start from.
+pub data Side : Type 0 where
+  at_8 at_24 at_40 at_56 : Side
+
+abbrev pub certificate : Side → Certificate
+certificate at_8 = certificate_8
+certificate at_24 = certificate_24
+certificate at_40 = certificate_40
+certificate at_56 = certificate_56
+
+-- Whatever the secrets are, two calls that can be compared look the same for any number of steps, or part at that branch.
+pub same_or_parted : (side : Side) (base low : ℕ) (Shared : ℕ → Type 0) (s t : State)
+    → base + (certificate side).main.layout.size < 2 ^ 47
+    → Placed base low Shared (certificate side).main.layout s
+    → Comparable base low Shared (certificate side).main.layout lines (certificate side).main.start (certificate side).main.parameters
+      (certificate side).main.arguments s t
+    → OffStack base low Shared (certificate side).main.layout s.core.gpr (reached_by reach 0)
+    → Open Shared s.core.gpr (reached_by told 0)
+    → Beside Shared s.core.gpr (reached_by apart 0)
+    → ((r : ℕ) → s.core.gpr r < 2 ^ 64)
+    → Are-given s.core.gpr given s.core.mem
+    → Small s.core.mem
+    → Small t.core.mem
+    → Tabled base Shared table
+    → (steps : ℕ)
+    → (watched bitwise lines base steps s ≡ watched bitwise lines base steps t)
+      ⊎ ((p : Part-ways lines base partings steps s t) × (watched bitwise lines base p.at_step s ≡ watched bitwise lines base p.at_step t))
+same_or_parted at_8 =
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_8 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
+same_or_parted at_24 =
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_24 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
+same_or_parted at_40 =
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_40 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
+same_or_parted at_56 =
+    λ base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tabled.
+    same_56 base low Shared s t room placed same off public_there beside small given_there bytes bytes_other tt tabled
+
+-- One of the four is there for each stack pointer that keeps to the convention and has room below it.
+pub every_side : (top : ℕ) → top % 16 ≡ 8 → 48536 ≤ top
+    → (side : Side) × (low : ℕ) × ((top ≡ low + (certificate side).main.layout.depth) × (low % 64 ≡ 0))
+every_side top even room = by_rest (eqb (top % 64) 8) (eqb (top % 64) 24) (eqb (top % 64) 40) refl refl refl
+  where
+    by_rest : (a b c : Bool) → eqb (top % 64) 8 ≡ a → eqb (top % 64) 24 ≡ b → eqb (top % 64) 40 ≡ c
+        → (side : Side) × (low : ℕ) × ((top ≡ low + (certificate side).main.layout.depth) × (low % 64 ≡ 0))
+    by_rest true _ _ here _ _ = let left : top % 64 ≡ 8 = grind_qf in (at_8, top - 48520, (omega, omega))
+    by_rest false true _ _ here _ = let left : top % 64 ≡ 24 = grind_qf in (at_24, top - 48536, (omega, omega))
+    by_rest false false true _ _ here = let left : top % 64 ≡ 40 = grind_qf in (at_40, top - 48488, (omega, omega))
+    by_rest false false false one two three =
+        let one : (top % 64 ≡ 8) → ⊥ = grind_qf in
+        let two : (top % 64 ≡ 24) → ⊥ = grind_qf in
+        let three : (top % 64 ≡ 40) → ⊥ = grind_qf in
+        (at_56, top - 48504, (omega, omega))
+
+abbrev result : ℕ
+result = 16777216
+
+abbrev key : ℕ
+key = 33554432
+
+-- Where the public part of the key begins, 1152 bytes into it. It has 1216 bytes.
+abbrev open_part : ℕ
+open_part = 33555584
+
+abbrev ciphertext : ℕ
+ciphertext = 67108864
+
+abbrev low : ℕ
+low = 1048576
+
+-- Where the table is.
+abbrev rows : ℕ
+rows = 12544
+
+abbrev is_open_part : ℕ → Bool
+is_open_part a = leb open_part a && ltb a (open_part + 1216)
+
+abbrev is_row : ℕ → Bool
+is_row a = leb rows a && ltb a (rows + 192)
+
+-- As the compiled file has them.
+abbrev constants : List ℕ
+constants = [ 1, 32898, 9223372036854808714, 9223372039002292224, 32907, 2147483649, 9223372039002292353, 9223372036854808585, 138, 136, 2147516425, 2147483658, 2147516555, 9223372036854775947, 9223372036854808713, 9223372036854808579, 9223372036854808578, 9223372036854775936, 32778, 9223372039002259466, 9223372039002292353, 9223372036854808704, 2147483649, 9223372039002292232 ]
+
+abbrev row : ℕ → ℕ
+row k = get_or constants (k / 8) 0 / 256 ^ (k % 8) % 256
+
+abbrev top : Side → ℕ
+top side = low + (certificate side).main.layout.depth
+
+-- `known_part` is the public part of the key, and `secrets` are the rest of it, the ciphertext and all else.
+abbrev memory : Side → (known_part secrets : ℕ → ℕ) → ℕ → ℕ
+memory side known_part secrets a =
+    cond (is_open_part a) (known_part (a - open_part) % 256)
+      (cond (is_row a) (row (a - rows))
+        (cond (ltb a key) 0 (secrets a % 256)))
+
+abbrev holding : (side : Side) → ℕ → ℕ
+holding side r =
+    cond (eqb r 6) key (cond (eqb r 1) ciphertext (cond (eqb r 9) result (cond (eqb r 2) 2400 (cond (eqb r 8) 1088 (cond (eqb r 4) (top side) 0)))))
+
+abbrev start : (side : Side) → (known_part secrets : ℕ → ℕ) → State
+start side known_part secrets = record {
+  core = record {
+    gpr = holding side;
+    vec = λ _. 0;
+    high = λ _. 0;
+    mask = λ _. 0;
+    flags = record { cf = none; pf = none; zf = none; sf = none; of = none };
+    mem = memory side known_part secrets;
+    perm = λ a. cond (ltb a (2 ^ 47)) writable readable;
+  };
+  pc = 4096 + (certificate side).main.start;
+}
+
+abbrev place : ℕ → Type 0
+place a = (is_open_part a || is_row a) ≡ true
+
+-- What the four ways have in common.
+sizes : (side : Side)
+    → ((certificate side).main.layout.depth ≤ 48536) × ((certificate side).main.layout.span ≤ 48544) × ((certificate side).main.layout.size ≡ 117940)
+sizes at_8 = (omega, omega, refl)
+sizes at_24 = (omega, omega, refl)
+sizes at_40 = (omega, omega, refl)
+sizes at_56 = (omega, omega, refl)
+
+-- 0 is where the function returns to: no instruction is there.
+nowhere : line_at lines 4096 0 ≡ none
+nowhere = refl
+
+nothing : load_bytes (λ _. 0) 8 0 ≡ 0
+unfolding load_bytes
+nothing = refl
+
+-- What isn't public and lies before the key is the same whatever the secrets are.
+before_the_key : (side : Side) (known_part one other : ℕ → ℕ) (a : ℕ) → a < key → memory side known_part one a ≡ memory side known_part other a
+before_the_key side known_part one other a under = let is : ltb a key ≡ true = grind_qf in rw is refl
+
+-- The return address is 0.
+at_top : (side : Side) (known_part one : ℕ → ℕ) (k : ℕ) → k < 8 → memory side known_part one (top side + k) ≡ 0
+at_top side known_part one k few =
+    let (deep, _, _) = sizes side in
+    let not_open : is_open_part (top side + k) ≡ false = by_leb open_part (top side + k) (open_part + 1216) (inl omega) in
+    let not_row : is_row (top side + k) ≡ false = by_leb rows (top side + k) (rows + 192) (inr omega) in
+    let under : ltb (top side + k) key ≡ true = grind_qf in
+    rw (not_open, not_row, under) refl
+  where
+    by_leb : (from a to : ℕ) → (a < from) ⊎ (to ≤ a) → (leb from a && ltb a to) ≡ false
+    by_leb from a to (inl under) = grind_qf
+    by_leb from a to (inr over) = grind_qf
+
+returns : (side : Side) (known_part one : ℕ → ℕ) → load_bytes (memory side known_part one) 8 (top side) ≡ 0
+returns side known_part one = load_bytes_alike (memory side known_part one) (λ _. 0) 8 (top side) 0 (λ k under. at_top side known_part one k under) ∙ nothing
+
+-- Nothing is asked of whether what is public may be written.
+thawed : (side : Side) → (certificate side).main.layout.frozen ≡ true → ⊥
+thawed at_8 never = grind_qf
+thawed at_24 never = grind_qf
+thawed at_40 never = grind_qf
+thawed at_56 never = grind_qf
+
+small_code : (side : Side) → 4096 + (certificate side).main.layout.size < 2 ^ 47
+small_code side = let (_, _, size) = sizes side in omega
+
+-- What is public is in the key or in the table.
+lies : (a : ℕ) → place a → ((open_part ≤ a) × (a < open_part + 1216)) ⊎ ((rows ≤ a) × (a < rows + 192))
+lies a is = by_open (is_open_part a) refl
+  where
+    by_open : (test : Bool) → is_open_part a ≡ test → ((open_part ≤ a) × (a < open_part + 1216)) ⊎ ((rows ≤ a) × (a < rows + 192))
+    by_open true here = inl (grind_qf, grind_qf)
+    by_open false here = let there : is_row a ≡ true = grind_qf in inr (grind_qf, grind_qf)
+
+placed : (side : Side) (known_part secrets : ℕ → ℕ) → Placed 4096 low place (certificate side).main.layout (start side known_part secrets)
+placed side _ _ = let (deep, wide, size) = sizes side in record {
+  room = omega; code_room = omega; off_stack = λ a there. away a (lies a there); frozen = λ asked. absurd (thawed side asked); aligned = λ _. refl;
+}
+  where
+    away : (a : ℕ) → ((open_part ≤ a) × (a < open_part + 1216)) ⊎ ((rows ≤ a) × (a < rows + 192)) → (a < low) ⊎ (low + (certificate side).main.layout.span ≤ a)
+    away a (inl (from, _)) = inr (let (deep, wide, size) = sizes side in omega)
+    away a (inr (_, to)) = inl omega
+
+settings : (side : Side) (known_part one other : ℕ → ℕ) (a : ℕ) → place a → memory side known_part one a ≡ memory side known_part other a
+settings side known_part one other a is = same (is_open_part a) (is_row a) is
+  where
+    same : (p q : Bool) → (p || q) ≡ true
+        → cond p (known_part (a - open_part) % 256) (cond q (row (a - rows)) (cond (ltb a key) 0 (one a % 256)))
+          ≡ cond p (known_part (a - open_part) % 256) (cond q (row (a - rows)) (cond (ltb a key) 0 (other a % 256)))
+    same true _ _ = refl
+    same false true _ = refl
+    same false false never = grind_qf
+
+abbrev fit : List Value → (ℕ → ℕ) → Bool
+fit [] _ = true
+fit (number n ∷ rest) first = eqb (first 0) n && fit rest (λ r. first (suc r))
+fit (_ ∷ rest) first = fit rest λ r. first (suc r)
+
+as_given : (list : List Value) (first : ℕ → ℕ) → fit list first ≡ true → (r n : ℕ) → get_or list r secret ≡ number n → first r ≡ n
+as_given [] _ _ _ _ never = grind_qf
+as_given (number k ∷ rest) first is zero n found =
+    let e : k ≡ n = grind_qf in let (this, _) = both (eqb (first 0) k) _ is in let this : first 0 ≡ k = grind_qf in this ∙ e
+as_given (number k ∷ rest) first is (suc r) n found = let (_, others) = both (eqb (first 0) k) _ is in as_given rest (λ q. first (suc q)) others r n found
+as_given (secret ∷ rest) first is zero n never = grind_qf
+as_given (secret ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+as_given (public ∷ rest) first is zero n never = grind_qf
+as_given (public ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+as_given (home ∷ rest) first is zero n never = grind_qf
+as_given (home ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+as_given (frame _ ∷ rest) first is zero n never = grind_qf
+as_given (frame _ ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+as_given (code _ ∷ rest) first is zero n never = grind_qf
+as_given (code _ ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+as_given (saved _ ∷ rest) first is zero n never = grind_qf
+as_given (saved _ ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+as_given (kept _ ∷ rest) first is zero n never = grind_qf
+as_given (kept _ ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+as_given (beyond _ _ ∷ rest) first is zero n never = grind_qf
+as_given (beyond _ _ ∷ rest) first is (suc r) n found = as_given rest (λ q. first (suc q)) is r n found
+
+-- Two calls with any public part, the same in both, and any secrets.
+comparable : (side : Side) (known_part one other : ℕ → ℕ)
+    → Comparable 4096 low place (certificate side).main.layout lines (certificate side).main.start (certificate side).main.parameters
+      (certificate side).main.arguments (start side known_part one) (start side known_part other)
+unfolding load_bytes
+comparable side known_part one other = let (deep, wide, size) = sizes side in record {
+  return_address = λ k below. before_the_key side known_part one other (low + (certificate side).main.layout.depth + k) omega;
+  returns_away =
+    let is = returns side known_part one in
+    subst (λ n. (n < 2 ^ 64) × (line_at lines 4096 n ≡ none)) (sym is) (omega, nowhere);
+  starts = (refl, refl); public_parameters = λ _ _. refl; numbers = numbers_are side;
+  public_arguments = λ i passed. absurd (none_passed side i passed);
+  stack = (refl, refl); shared = settings side known_part one other; permissions = refl;
+}
+  where
+    numbers_are : (side : Side) (r n : ℕ) → get_or (certificate side).main.parameters r secret ≡ number n → holding side r ≡ n
+    numbers_are at_8 = as_given (certificate at_8).main.parameters (holding at_8) refl
+    numbers_are at_24 = as_given (certificate at_24).main.parameters (holding at_24) refl
+    numbers_are at_40 = as_given (certificate at_40).main.parameters (holding at_40) refl
+    numbers_are at_56 = as_given (certificate at_56).main.parameters (holding at_56) refl
+    none_passed : (side : Side) (i : ℕ) → get_or (certificate side).main.arguments i false ≡ true → ⊥
+    none_passed at_8 _ never = grind_qf
+    none_passed at_24 _ never = grind_qf
+    none_passed at_40 _ never = grind_qf
+    none_passed at_56 _ never = grind_qf
+
+off_stack : (side : Side) → OffStack 4096 low place (certificate side).main.layout (holding side) (reached_by reach 0)
+off_stack side =
+    ((λ at _ below. inr (let (deep, span, size) = sizes side in omega)), tt)
+
+is_public_there : (side : Side) → Open place (holding side) (reached_by told 0)
+is_public_there _ = ((omega, in_open), tt)
+  where
+    in_open : (a : ℕ) → 1152 ≤ a → a < 2368 → place (key + a)
+    in_open a from below = grind_qf
+
+is_beside : (side : Side) → Beside place (holding side) (reached_by apart 0)
+is_beside _ =
+    ((omega, λ a _ below there. clear (result + a) omega omega (lies (result + a) there)), tt)
+  where
+    clear : (a : ℕ) → rows + 192 ≤ a → a < key → ((open_part ≤ a) × (a < open_part + 1216)) ⊎ ((rows ≤ a) × (a < rows + 192)) → ⊥
+    clear a from to (inl (is, _)) = omega
+    clear a from to (inr (_, is)) = omega
+
+small_registers : (side : Side) (r : ℕ) → holding side r < 2 ^ 64
+small_registers side r =
+    either (eqb r 6) omega (either (eqb r 1) omega (either (eqb r 9) omega (either (eqb r 2) omega (either (eqb r 8) omega (either (eqb r 4) (let (deep, span, size) = sizes side in omega) omega)))))
+  where
+    either : (test : Bool) {a b : ℕ} → a < 2 ^ 64 → b < 2 ^ 64 → cond test a b < 2 ^ 64
+    either true is _ = is
+    either false _ is = is
+
+-- Every cell of the memory holds a byte.
+small : (side : Side) (known_part secrets : ℕ → ℕ) → Small (memory side known_part secrets)
+small side known_part secrets a =
+    either (is_open_part a) omega (either (is_row a) omega (either (ltb a key) omega omega))
+  where
+    either : (test : Bool) {a b : ℕ} → a < 256 → b < 256 → cond test a b < 256
+    either true is _ = is
+    either false _ is = is
+
+table_public : Tabled 4096 place table
+table_public a below = grind_qf
+
+-- So this is so for any two private keys with the same public part, and whatever the ciphertext is in each.
+pub theorem_applies : (side : Side) (known_part one other : ℕ → ℕ) (steps : ℕ)
+    → (watched bitwise lines 4096 steps (start side known_part one) ≡ watched bitwise lines 4096 steps (start side known_part other))
+      ⊎ ((p : Part-ways lines 4096 partings steps (start side known_part one) (start side known_part other))
+        × (watched bitwise lines 4096 p.at_step (start side known_part one) ≡ watched bitwise lines 4096 p.at_step (start side known_part other)))
+theorem_applies side known_part one other =
+    same_or_parted side 4096 low place (start side known_part one) (start side known_part other) (small_code side) (placed side known_part one)
+      (comparable side known_part one other) (off_stack side) (is_public_there side) (is_beside side) (small_registers side) tt
+      (small side known_part one) (small side known_part other) table_public
+
+-- ## Two calls that part
+
+-- One private key is all zeros in its secret part. In the other each byte is 255, so its first number is too large. The ciphertext
+-- is all zeros with the first and 255 in every byte with the second, but neither call has read it by then.
+abbrev zeros : ℕ → ℕ
+zeros _ = 0
+
+abbrev too_large : ℕ → ℕ
+too_large _ = 255
+
+abbrev after : (secrets : ℕ → ℕ) → Option State
+after secrets = gets_to lines 4096 3617 (start at_8 zeros secrets)
+
+abbrev at_branch : Option State → Bool
+at_branch none = false
+at_branch (some s) = eqb s.pc (4096 + 43308)
+
+abbrev says : Bool → Option Bool → Bool
+says true (some true) = true
+says false (some false) = true
+says _ _ = false
+
+abbrev carry_is : Bool → Option State → Bool
+carry_is _ none = false
+carry_is want (some s) = says want s.core.flags.cf
+
+-- After 3,617 instructions both are at the branch, and only one of them takes it.
+one_is_there : (at_branch (after zeros) && carry_is true (after zeros)) ≡ true
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext Rattle.x64.specs.Bitwise.bit_val Rattle.x64.specs.Bitwise.bits_word Rattle.x64.specs.Bitwise.bits_val Rattle.x64.specs.Bitwise.bits_flags Rattle.x64.specs.Bitwise.three_flags Rattle.x64.specs.Packed.lane_val Rattle.x64.specs.Packed.align_val Rattle.x64.specs.Packed.shift_by Rattle.x64.specs.Packed.grown Rattle.x64.specs.Shuffles.shuffle_val Rattle.x64.specs.Shuffles.insert_val Rattle.x64.specs.Shuffles.extract_val Rattle.x64.specs.Shuffles.broadcast_val Rattle.x64.specs.Shuffles.signs_val Rattle.x64.specs.Values.logic_flags Rattle.x64.specs.Values.not_val Rattle.x64.specs.Values.swap_val Rattle.x64.specs.Values.extend_val Rattle.x64.specs.Values.spread_val Rattle.x64.specs.Wide.low_half Rattle.x64.specs.Wide.high_half Rattle.x64.specs.Wide.spills Rattle.x64.specs.Wide.divided X86.Std.BitVec.ofInt X86.Std.BitVec.allOnes X86.Std.BitVec.mul X86.Std.BitVec.udiv X86.Std.BitVec.umod X86.Std.BitVec.neg X86.Std.BitVec.append X86.Std.BitVec.toInt X86.Std.BitVec.sshiftRight X86.Std.BitVec.signExtend X86.Arith.Convert.Conversion-reporting X86.Arith.Ieee.toSigned X86.Arith.Ieee.toUnsigned X86.Arith.Ieee.FloatResult-after X86.Arith.Ieee.FloatResult-resize X86.Arith.Ieee.FloatResult-without X86.Arith.Lanes.setLanes X86.Arith.Lanes.laneAt X86.Arith.Lanes.setLaneAt X86.Arith.Lanes.mapLanes X86.Arith.Lanes.zipLanes3 X86.Arith.Lanes.reverseLanes X86.Arith.Lanes.clamp X86.Arith.Lanes.saturateSigned X86.Arith.Lanes.saturateUnsigned X86.Arith.Lanes.trailingZeros X86.Arith.Lanes.leadingZeros X86.Arith.Matrix.ExactResult-whole X86.Arith.Matrix.tileAdd X86.Arith.Matrix.sumProducts X86.Arith.Matrix.pairProducts X86.Arith.Matrix.RowConversion-row X86.Arith.Packed.Sign-saturate X86.Arith.Packed.Narrowing-apply X86.Arith.Packed.LogicOp-packedOp X86.Arith.Packed.PackedUnaryOp-apply X86.Arith.Packed.PairwiseOp-op X86.Arith.Packed.pairwise X86.Arith.Packed.sumLanes X86.Arith.Packed.dotProduct X86.Arith.Packed.byteDistance X86.Arith.Scalar.PlainShift-op X86.Arith.Scalar.ShiftOp-carry X86.Arith.Scalar.Direction-pick X86.Arith.Scalar.Sign-pick X86.Arith.Scalar.Half-pick X86.Arith.Scalar.Adjusted-pick X86.Arith.Scalar.Direction-rotateWithCarry X86.Arith.Scalar.Direction-shiftIn X86.Arith.Scalar.Direction-lastOut X86.Arith.Scalar.Sign-extend X86.Arith.Scalar.Sign-toInt X86.Arith.Scalar.Sign-negative X86.Arith.Scalar.Sign-overflows X86.Arith.Scalar.Sign-product X86.Arith.Scalar.negateIf X86.Arith.Scalar.Sign-magnitude X86.Arith.Scalar.CarryOp-flags X86.Arith.Scalar.AdxOp-read X86.Arith.Scalar.AdxOp-flag X86.Arith.Scalar.UnaryOp-flags X86.Arith.Series.near X86.Arith.Shuffle.packBlock X86.Arith.Shuffle.unpackBlock X86.Arith.Shuffle.shuffleGroups X86.Arith.Shuffle.shuffleWords X86.Arith.Shuffle.ShuffleOp-apply X86.Arith.Shuffle.chooseBlocks X86.Arith.Shuffle.blendLanes X86.Arith.Shuffle.laneSign X86.Arith.Shuffle.pickLanes X86.Arith.Shuffle.VpermOp-apply X86.Arith.Shuffle.shuffleBytes X86.Arith.Shuffle.pickInBlocks X86.Arith.Shuffle.bytesAt X86.Arith.Shuffle.alignRight X86.Arith.Shuffle.Direction-shift X86.Arith.Shuffle.replicate X86.Arith.Shuffle.compressLanes X86.Arith.Shuffle.expandLanes X86.Arith.Shuffle.duplicate X86.Syntax.LaneSize.Widths-wide X86.Syntax.LaneSize.Widths-narrowBits X86.Syntax.LaneSize.ShuffleOp-lane X86.Syntax.LaneSize.PairwiseOp-lane X86.Syntax.LaneSize.PmaddOp-lane X86.Syntax.Operand.Scale-shift X86.Syntax.VecShape.VexLength-length X86.Syntax.VecShape.Half-index X86.Syntax.VecShape.xmm0 X86.Syntax.VecShape.Writemask-reg X86.Base.Bits.allOnes X86.Base.Bits.toInt X86.Base.Bits.ofInt X86.Base.Bits.ult X86.Base.Bits.ule X86.Base.Bits.slt X86.Base.Bits.sle X86.Base.Bits.sshiftRight X86.Base.Bits.sext X86.Base.Bits.field X86.Base.Bits.splice X86.Base.Bits.setBit X86.Base.Bits.ofFlags X86.Base.Bits.toBytes X86.Base.Bits.ofBytes X86.Base.Bits.subsetOf X86.Base.Bits.onePositions X86.Base.Bits.pdep X86.Base.Bits.pext X86.Arith.Scalar.CarryOp-apply X86.Base.Bits.ofBool
+one_is_there = refl
+
+other_is_there : (at_branch (after too_large) && carry_is false (after too_large)) ≡ true
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext Rattle.x64.specs.Bitwise.bit_val Rattle.x64.specs.Bitwise.bits_word Rattle.x64.specs.Bitwise.bits_val Rattle.x64.specs.Bitwise.bits_flags Rattle.x64.specs.Bitwise.three_flags Rattle.x64.specs.Packed.lane_val Rattle.x64.specs.Packed.align_val Rattle.x64.specs.Packed.shift_by Rattle.x64.specs.Packed.grown Rattle.x64.specs.Shuffles.shuffle_val Rattle.x64.specs.Shuffles.insert_val Rattle.x64.specs.Shuffles.extract_val Rattle.x64.specs.Shuffles.broadcast_val Rattle.x64.specs.Shuffles.signs_val Rattle.x64.specs.Values.logic_flags Rattle.x64.specs.Values.not_val Rattle.x64.specs.Values.swap_val Rattle.x64.specs.Values.extend_val Rattle.x64.specs.Values.spread_val Rattle.x64.specs.Wide.low_half Rattle.x64.specs.Wide.high_half Rattle.x64.specs.Wide.spills Rattle.x64.specs.Wide.divided X86.Std.BitVec.ofInt X86.Std.BitVec.allOnes X86.Std.BitVec.mul X86.Std.BitVec.udiv X86.Std.BitVec.umod X86.Std.BitVec.neg X86.Std.BitVec.append X86.Std.BitVec.toInt X86.Std.BitVec.sshiftRight X86.Std.BitVec.signExtend X86.Arith.Convert.Conversion-reporting X86.Arith.Ieee.toSigned X86.Arith.Ieee.toUnsigned X86.Arith.Ieee.FloatResult-after X86.Arith.Ieee.FloatResult-resize X86.Arith.Ieee.FloatResult-without X86.Arith.Lanes.setLanes X86.Arith.Lanes.laneAt X86.Arith.Lanes.setLaneAt X86.Arith.Lanes.mapLanes X86.Arith.Lanes.zipLanes3 X86.Arith.Lanes.reverseLanes X86.Arith.Lanes.clamp X86.Arith.Lanes.saturateSigned X86.Arith.Lanes.saturateUnsigned X86.Arith.Lanes.trailingZeros X86.Arith.Lanes.leadingZeros X86.Arith.Matrix.ExactResult-whole X86.Arith.Matrix.tileAdd X86.Arith.Matrix.sumProducts X86.Arith.Matrix.pairProducts X86.Arith.Matrix.RowConversion-row X86.Arith.Packed.Sign-saturate X86.Arith.Packed.Narrowing-apply X86.Arith.Packed.LogicOp-packedOp X86.Arith.Packed.PackedUnaryOp-apply X86.Arith.Packed.PairwiseOp-op X86.Arith.Packed.pairwise X86.Arith.Packed.sumLanes X86.Arith.Packed.dotProduct X86.Arith.Packed.byteDistance X86.Arith.Scalar.PlainShift-op X86.Arith.Scalar.ShiftOp-carry X86.Arith.Scalar.Direction-pick X86.Arith.Scalar.Sign-pick X86.Arith.Scalar.Half-pick X86.Arith.Scalar.Adjusted-pick X86.Arith.Scalar.Direction-rotateWithCarry X86.Arith.Scalar.Direction-shiftIn X86.Arith.Scalar.Direction-lastOut X86.Arith.Scalar.Sign-extend X86.Arith.Scalar.Sign-toInt X86.Arith.Scalar.Sign-negative X86.Arith.Scalar.Sign-overflows X86.Arith.Scalar.Sign-product X86.Arith.Scalar.negateIf X86.Arith.Scalar.Sign-magnitude X86.Arith.Scalar.CarryOp-flags X86.Arith.Scalar.AdxOp-read X86.Arith.Scalar.AdxOp-flag X86.Arith.Scalar.UnaryOp-flags X86.Arith.Series.near X86.Arith.Shuffle.packBlock X86.Arith.Shuffle.unpackBlock X86.Arith.Shuffle.shuffleGroups X86.Arith.Shuffle.shuffleWords X86.Arith.Shuffle.ShuffleOp-apply X86.Arith.Shuffle.chooseBlocks X86.Arith.Shuffle.blendLanes X86.Arith.Shuffle.laneSign X86.Arith.Shuffle.pickLanes X86.Arith.Shuffle.VpermOp-apply X86.Arith.Shuffle.shuffleBytes X86.Arith.Shuffle.pickInBlocks X86.Arith.Shuffle.bytesAt X86.Arith.Shuffle.alignRight X86.Arith.Shuffle.Direction-shift X86.Arith.Shuffle.replicate X86.Arith.Shuffle.compressLanes X86.Arith.Shuffle.expandLanes X86.Arith.Shuffle.duplicate X86.Syntax.LaneSize.Widths-wide X86.Syntax.LaneSize.Widths-narrowBits X86.Syntax.LaneSize.ShuffleOp-lane X86.Syntax.LaneSize.PairwiseOp-lane X86.Syntax.LaneSize.PmaddOp-lane X86.Syntax.Operand.Scale-shift X86.Syntax.VecShape.VexLength-length X86.Syntax.VecShape.Half-index X86.Syntax.VecShape.xmm0 X86.Syntax.VecShape.Writemask-reg X86.Base.Bits.allOnes X86.Base.Bits.toInt X86.Base.Bits.ofInt X86.Base.Bits.ult X86.Base.Bits.ule X86.Base.Bits.slt X86.Base.Bits.sle X86.Base.Bits.sshiftRight X86.Base.Bits.sext X86.Base.Bits.field X86.Base.Bits.splice X86.Base.Bits.setBit X86.Base.Bits.ofFlags X86.Base.Bits.toBytes X86.Base.Bits.ofBytes X86.Base.Bits.subsetOf X86.Base.Bits.onePositions X86.Base.Bits.pdep X86.Base.Bits.pext X86.Arith.Scalar.CarryOp-apply X86.Base.Bits.ofBool
+other_is_there = refl
+
+-- Whether two runs are at different instructions after so many steps.
+abbrev pub are_apart : Option State → Option State → Bool
+are_apart (some s) (some t) = cond (eqb s.pc t.pc) false true
+are_apart _ _ = false
+
+-- One instruction later they are at different places.
+one_step_on : are_apart (gets_to lines 4096 3618 (start at_8 zeros zeros)) (gets_to lines 4096 3618 (start at_8 zeros too_large)) ≡ true
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext Rattle.x64.specs.Bitwise.bit_val Rattle.x64.specs.Bitwise.bits_word Rattle.x64.specs.Bitwise.bits_val Rattle.x64.specs.Bitwise.bits_flags Rattle.x64.specs.Bitwise.three_flags Rattle.x64.specs.Packed.lane_val Rattle.x64.specs.Packed.align_val Rattle.x64.specs.Packed.shift_by Rattle.x64.specs.Packed.grown Rattle.x64.specs.Shuffles.shuffle_val Rattle.x64.specs.Shuffles.insert_val Rattle.x64.specs.Shuffles.extract_val Rattle.x64.specs.Shuffles.broadcast_val Rattle.x64.specs.Shuffles.signs_val Rattle.x64.specs.Values.logic_flags Rattle.x64.specs.Values.not_val Rattle.x64.specs.Values.swap_val Rattle.x64.specs.Values.extend_val Rattle.x64.specs.Values.spread_val Rattle.x64.specs.Wide.low_half Rattle.x64.specs.Wide.high_half Rattle.x64.specs.Wide.spills Rattle.x64.specs.Wide.divided X86.Std.BitVec.ofInt X86.Std.BitVec.allOnes X86.Std.BitVec.mul X86.Std.BitVec.udiv X86.Std.BitVec.umod X86.Std.BitVec.neg X86.Std.BitVec.append X86.Std.BitVec.toInt X86.Std.BitVec.sshiftRight X86.Std.BitVec.signExtend X86.Arith.Convert.Conversion-reporting X86.Arith.Ieee.toSigned X86.Arith.Ieee.toUnsigned X86.Arith.Ieee.FloatResult-after X86.Arith.Ieee.FloatResult-resize X86.Arith.Ieee.FloatResult-without X86.Arith.Lanes.setLanes X86.Arith.Lanes.laneAt X86.Arith.Lanes.setLaneAt X86.Arith.Lanes.mapLanes X86.Arith.Lanes.zipLanes3 X86.Arith.Lanes.reverseLanes X86.Arith.Lanes.clamp X86.Arith.Lanes.saturateSigned X86.Arith.Lanes.saturateUnsigned X86.Arith.Lanes.trailingZeros X86.Arith.Lanes.leadingZeros X86.Arith.Matrix.ExactResult-whole X86.Arith.Matrix.tileAdd X86.Arith.Matrix.sumProducts X86.Arith.Matrix.pairProducts X86.Arith.Matrix.RowConversion-row X86.Arith.Packed.Sign-saturate X86.Arith.Packed.Narrowing-apply X86.Arith.Packed.LogicOp-packedOp X86.Arith.Packed.PackedUnaryOp-apply X86.Arith.Packed.PairwiseOp-op X86.Arith.Packed.pairwise X86.Arith.Packed.sumLanes X86.Arith.Packed.dotProduct X86.Arith.Packed.byteDistance X86.Arith.Scalar.PlainShift-op X86.Arith.Scalar.ShiftOp-carry X86.Arith.Scalar.Direction-pick X86.Arith.Scalar.Sign-pick X86.Arith.Scalar.Half-pick X86.Arith.Scalar.Adjusted-pick X86.Arith.Scalar.Direction-rotateWithCarry X86.Arith.Scalar.Direction-shiftIn X86.Arith.Scalar.Direction-lastOut X86.Arith.Scalar.Sign-extend X86.Arith.Scalar.Sign-toInt X86.Arith.Scalar.Sign-negative X86.Arith.Scalar.Sign-overflows X86.Arith.Scalar.Sign-product X86.Arith.Scalar.negateIf X86.Arith.Scalar.Sign-magnitude X86.Arith.Scalar.CarryOp-flags X86.Arith.Scalar.AdxOp-read X86.Arith.Scalar.AdxOp-flag X86.Arith.Scalar.UnaryOp-flags X86.Arith.Series.near X86.Arith.Shuffle.packBlock X86.Arith.Shuffle.unpackBlock X86.Arith.Shuffle.shuffleGroups X86.Arith.Shuffle.shuffleWords X86.Arith.Shuffle.ShuffleOp-apply X86.Arith.Shuffle.chooseBlocks X86.Arith.Shuffle.blendLanes X86.Arith.Shuffle.laneSign X86.Arith.Shuffle.pickLanes X86.Arith.Shuffle.VpermOp-apply X86.Arith.Shuffle.shuffleBytes X86.Arith.Shuffle.pickInBlocks X86.Arith.Shuffle.bytesAt X86.Arith.Shuffle.alignRight X86.Arith.Shuffle.Direction-shift X86.Arith.Shuffle.replicate X86.Arith.Shuffle.compressLanes X86.Arith.Shuffle.expandLanes X86.Arith.Shuffle.duplicate X86.Syntax.LaneSize.Widths-wide X86.Syntax.LaneSize.Widths-narrowBits X86.Syntax.LaneSize.ShuffleOp-lane X86.Syntax.LaneSize.PairwiseOp-lane X86.Syntax.LaneSize.PmaddOp-lane X86.Syntax.Operand.Scale-shift X86.Syntax.VecShape.VexLength-length X86.Syntax.VecShape.Half-index X86.Syntax.VecShape.xmm0 X86.Syntax.VecShape.Writemask-reg X86.Base.Bits.allOnes X86.Base.Bits.toInt X86.Base.Bits.ofInt X86.Base.Bits.ult X86.Base.Bits.ule X86.Base.Bits.slt X86.Base.Bits.sle X86.Base.Bits.sshiftRight X86.Base.Bits.sext X86.Base.Bits.field X86.Base.Bits.splice X86.Base.Bits.setBit X86.Base.Bits.ofFlags X86.Base.Bits.toBytes X86.Base.Bits.ofBytes X86.Base.Bits.subsetOf X86.Base.Bits.onePositions X86.Base.Bits.pdep X86.Base.Bits.pext X86.Arith.Scalar.CarryOp-apply X86.Base.Bits.ofBool
+one_step_on = refl
+
+-- ## Two calls that return
+
+abbrev has_returned : Option State → Bool
+has_returned none = false
+has_returned (some s) = eqb s.pc 0
+
+-- With the key whose secret part is zeros, and a ciphertext of zeros, the call is back where it was called from after 338,876 instructions.
+-- With the one whose numbers are too large, after 3,656.
+-- By my reading the function gives up on the key in both: its hash is wrong, or its first number is.
+zeros_return : has_returned (gets_to lines 4096 338876 (start at_8 zeros zeros)) ≡ true
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext Rattle.x64.specs.Bitwise.bit_val Rattle.x64.specs.Bitwise.bits_word Rattle.x64.specs.Bitwise.bits_val Rattle.x64.specs.Bitwise.bits_flags Rattle.x64.specs.Bitwise.three_flags Rattle.x64.specs.Packed.lane_val Rattle.x64.specs.Packed.align_val Rattle.x64.specs.Packed.shift_by Rattle.x64.specs.Packed.grown Rattle.x64.specs.Shuffles.shuffle_val Rattle.x64.specs.Shuffles.insert_val Rattle.x64.specs.Shuffles.extract_val Rattle.x64.specs.Shuffles.broadcast_val Rattle.x64.specs.Shuffles.signs_val Rattle.x64.specs.Values.logic_flags Rattle.x64.specs.Values.not_val Rattle.x64.specs.Values.swap_val Rattle.x64.specs.Values.extend_val Rattle.x64.specs.Values.spread_val Rattle.x64.specs.Wide.low_half Rattle.x64.specs.Wide.high_half Rattle.x64.specs.Wide.spills Rattle.x64.specs.Wide.divided X86.Std.BitVec.ofInt X86.Std.BitVec.allOnes X86.Std.BitVec.mul X86.Std.BitVec.udiv X86.Std.BitVec.umod X86.Std.BitVec.neg X86.Std.BitVec.append X86.Std.BitVec.toInt X86.Std.BitVec.sshiftRight X86.Std.BitVec.signExtend X86.Arith.Convert.Conversion-reporting X86.Arith.Ieee.toSigned X86.Arith.Ieee.toUnsigned X86.Arith.Ieee.FloatResult-after X86.Arith.Ieee.FloatResult-resize X86.Arith.Ieee.FloatResult-without X86.Arith.Lanes.setLanes X86.Arith.Lanes.laneAt X86.Arith.Lanes.setLaneAt X86.Arith.Lanes.mapLanes X86.Arith.Lanes.zipLanes3 X86.Arith.Lanes.reverseLanes X86.Arith.Lanes.clamp X86.Arith.Lanes.saturateSigned X86.Arith.Lanes.saturateUnsigned X86.Arith.Lanes.trailingZeros X86.Arith.Lanes.leadingZeros X86.Arith.Matrix.ExactResult-whole X86.Arith.Matrix.tileAdd X86.Arith.Matrix.sumProducts X86.Arith.Matrix.pairProducts X86.Arith.Matrix.RowConversion-row X86.Arith.Packed.Sign-saturate X86.Arith.Packed.Narrowing-apply X86.Arith.Packed.LogicOp-packedOp X86.Arith.Packed.PackedUnaryOp-apply X86.Arith.Packed.PairwiseOp-op X86.Arith.Packed.pairwise X86.Arith.Packed.sumLanes X86.Arith.Packed.dotProduct X86.Arith.Packed.byteDistance X86.Arith.Scalar.PlainShift-op X86.Arith.Scalar.ShiftOp-carry X86.Arith.Scalar.Direction-pick X86.Arith.Scalar.Sign-pick X86.Arith.Scalar.Half-pick X86.Arith.Scalar.Adjusted-pick X86.Arith.Scalar.Direction-rotateWithCarry X86.Arith.Scalar.Direction-shiftIn X86.Arith.Scalar.Direction-lastOut X86.Arith.Scalar.Sign-extend X86.Arith.Scalar.Sign-toInt X86.Arith.Scalar.Sign-negative X86.Arith.Scalar.Sign-overflows X86.Arith.Scalar.Sign-product X86.Arith.Scalar.negateIf X86.Arith.Scalar.Sign-magnitude X86.Arith.Scalar.CarryOp-flags X86.Arith.Scalar.AdxOp-read X86.Arith.Scalar.AdxOp-flag X86.Arith.Scalar.UnaryOp-flags X86.Arith.Series.near X86.Arith.Shuffle.packBlock X86.Arith.Shuffle.unpackBlock X86.Arith.Shuffle.shuffleGroups X86.Arith.Shuffle.shuffleWords X86.Arith.Shuffle.ShuffleOp-apply X86.Arith.Shuffle.chooseBlocks X86.Arith.Shuffle.blendLanes X86.Arith.Shuffle.laneSign X86.Arith.Shuffle.pickLanes X86.Arith.Shuffle.VpermOp-apply X86.Arith.Shuffle.shuffleBytes X86.Arith.Shuffle.pickInBlocks X86.Arith.Shuffle.bytesAt X86.Arith.Shuffle.alignRight X86.Arith.Shuffle.Direction-shift X86.Arith.Shuffle.replicate X86.Arith.Shuffle.compressLanes X86.Arith.Shuffle.expandLanes X86.Arith.Shuffle.duplicate X86.Syntax.LaneSize.Widths-wide X86.Syntax.LaneSize.Widths-narrowBits X86.Syntax.LaneSize.ShuffleOp-lane X86.Syntax.LaneSize.PairwiseOp-lane X86.Syntax.LaneSize.PmaddOp-lane X86.Syntax.Operand.Scale-shift X86.Syntax.VecShape.VexLength-length X86.Syntax.VecShape.Half-index X86.Syntax.VecShape.xmm0 X86.Syntax.VecShape.Writemask-reg X86.Base.Bits.allOnes X86.Base.Bits.toInt X86.Base.Bits.ofInt X86.Base.Bits.ult X86.Base.Bits.ule X86.Base.Bits.slt X86.Base.Bits.sle X86.Base.Bits.sshiftRight X86.Base.Bits.sext X86.Base.Bits.field X86.Base.Bits.splice X86.Base.Bits.setBit X86.Base.Bits.ofFlags X86.Base.Bits.toBytes X86.Base.Bits.ofBytes X86.Base.Bits.subsetOf X86.Base.Bits.onePositions X86.Base.Bits.pdep X86.Base.Bits.pext X86.Arith.Scalar.CarryOp-apply X86.Base.Bits.ofBool
+zeros_return = refl
+
+too_large_returns : has_returned (gets_to lines 4096 3656 (start at_8 zeros too_large)) ≡ true
+unfolding exec meaning longer perform update allowed load_bytes alu_flags alu_val AluOp-apply resultFlags store_bytes toNat ofNat holds ◌&&&◌ bit X86.Arith.Scalar.subFlags X86.Base.Bits.msb X86.Std.BitVec.getLsbD X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.◌|||◌ X86.Std.BitVec.~~~◌ X86.Std.BitVec.sub X86.Std.BitVec.add X86.Std.BitVec.◌^^^◌ Rattle.x64.specs.Bitwise.shift_val X86.Arith.Scalar.ShiftOp-apply Rattle.x64.specs.Bitwise.rorx_val Rattle.x64.specs.Bitwise.three_val Rattle.x64.specs.Bitwise.three_word Rattle.x64.specs.Bitwise.shift_flags X86.Std.BitVec.◌<<<◌ Rattle.x64.specs.Bitwise.moved_out X86.Arith.Scalar.addFlags X86.Std.BitVec.setWidth RattleLemmas.Lanes.join_lanes RattleLemmas.Lanes.lanes Rattle.x64.specs.Packed.packed_val X86.Arith.Lanes.zipLanes X86.Base.Bits.ofLanes X86.Base.Bits.ofList X86.Arith.Packed.PackedOp-apply X86.Base.Bits.lane X86.Base.Bits.slice X86.Base.Bits.zext Rattle.x64.specs.Bitwise.bit_val Rattle.x64.specs.Bitwise.bits_word Rattle.x64.specs.Bitwise.bits_val Rattle.x64.specs.Bitwise.bits_flags Rattle.x64.specs.Bitwise.three_flags Rattle.x64.specs.Packed.lane_val Rattle.x64.specs.Packed.align_val Rattle.x64.specs.Packed.shift_by Rattle.x64.specs.Packed.grown Rattle.x64.specs.Shuffles.shuffle_val Rattle.x64.specs.Shuffles.insert_val Rattle.x64.specs.Shuffles.extract_val Rattle.x64.specs.Shuffles.broadcast_val Rattle.x64.specs.Shuffles.signs_val Rattle.x64.specs.Values.logic_flags Rattle.x64.specs.Values.not_val Rattle.x64.specs.Values.swap_val Rattle.x64.specs.Values.extend_val Rattle.x64.specs.Values.spread_val Rattle.x64.specs.Wide.low_half Rattle.x64.specs.Wide.high_half Rattle.x64.specs.Wide.spills Rattle.x64.specs.Wide.divided X86.Std.BitVec.ofInt X86.Std.BitVec.allOnes X86.Std.BitVec.mul X86.Std.BitVec.udiv X86.Std.BitVec.umod X86.Std.BitVec.neg X86.Std.BitVec.append X86.Std.BitVec.toInt X86.Std.BitVec.sshiftRight X86.Std.BitVec.signExtend X86.Arith.Convert.Conversion-reporting X86.Arith.Ieee.toSigned X86.Arith.Ieee.toUnsigned X86.Arith.Ieee.FloatResult-after X86.Arith.Ieee.FloatResult-resize X86.Arith.Ieee.FloatResult-without X86.Arith.Lanes.setLanes X86.Arith.Lanes.laneAt X86.Arith.Lanes.setLaneAt X86.Arith.Lanes.mapLanes X86.Arith.Lanes.zipLanes3 X86.Arith.Lanes.reverseLanes X86.Arith.Lanes.clamp X86.Arith.Lanes.saturateSigned X86.Arith.Lanes.saturateUnsigned X86.Arith.Lanes.trailingZeros X86.Arith.Lanes.leadingZeros X86.Arith.Matrix.ExactResult-whole X86.Arith.Matrix.tileAdd X86.Arith.Matrix.sumProducts X86.Arith.Matrix.pairProducts X86.Arith.Matrix.RowConversion-row X86.Arith.Packed.Sign-saturate X86.Arith.Packed.Narrowing-apply X86.Arith.Packed.LogicOp-packedOp X86.Arith.Packed.PackedUnaryOp-apply X86.Arith.Packed.PairwiseOp-op X86.Arith.Packed.pairwise X86.Arith.Packed.sumLanes X86.Arith.Packed.dotProduct X86.Arith.Packed.byteDistance X86.Arith.Scalar.PlainShift-op X86.Arith.Scalar.ShiftOp-carry X86.Arith.Scalar.Direction-pick X86.Arith.Scalar.Sign-pick X86.Arith.Scalar.Half-pick X86.Arith.Scalar.Adjusted-pick X86.Arith.Scalar.Direction-rotateWithCarry X86.Arith.Scalar.Direction-shiftIn X86.Arith.Scalar.Direction-lastOut X86.Arith.Scalar.Sign-extend X86.Arith.Scalar.Sign-toInt X86.Arith.Scalar.Sign-negative X86.Arith.Scalar.Sign-overflows X86.Arith.Scalar.Sign-product X86.Arith.Scalar.negateIf X86.Arith.Scalar.Sign-magnitude X86.Arith.Scalar.CarryOp-flags X86.Arith.Scalar.AdxOp-read X86.Arith.Scalar.AdxOp-flag X86.Arith.Scalar.UnaryOp-flags X86.Arith.Series.near X86.Arith.Shuffle.packBlock X86.Arith.Shuffle.unpackBlock X86.Arith.Shuffle.shuffleGroups X86.Arith.Shuffle.shuffleWords X86.Arith.Shuffle.ShuffleOp-apply X86.Arith.Shuffle.chooseBlocks X86.Arith.Shuffle.blendLanes X86.Arith.Shuffle.laneSign X86.Arith.Shuffle.pickLanes X86.Arith.Shuffle.VpermOp-apply X86.Arith.Shuffle.shuffleBytes X86.Arith.Shuffle.pickInBlocks X86.Arith.Shuffle.bytesAt X86.Arith.Shuffle.alignRight X86.Arith.Shuffle.Direction-shift X86.Arith.Shuffle.replicate X86.Arith.Shuffle.compressLanes X86.Arith.Shuffle.expandLanes X86.Arith.Shuffle.duplicate X86.Syntax.LaneSize.Widths-wide X86.Syntax.LaneSize.Widths-narrowBits X86.Syntax.LaneSize.ShuffleOp-lane X86.Syntax.LaneSize.PairwiseOp-lane X86.Syntax.LaneSize.PmaddOp-lane X86.Syntax.Operand.Scale-shift X86.Syntax.VecShape.VexLength-length X86.Syntax.VecShape.Half-index X86.Syntax.VecShape.xmm0 X86.Syntax.VecShape.Writemask-reg X86.Base.Bits.allOnes X86.Base.Bits.toInt X86.Base.Bits.ofInt X86.Base.Bits.ult X86.Base.Bits.ule X86.Base.Bits.slt X86.Base.Bits.sle X86.Base.Bits.sshiftRight X86.Base.Bits.sext X86.Base.Bits.field X86.Base.Bits.splice X86.Base.Bits.setBit X86.Base.Bits.ofFlags X86.Base.Bits.toBytes X86.Base.Bits.ofBytes X86.Base.Bits.subsetOf X86.Base.Bits.onePositions X86.Base.Bits.pdep X86.Base.Bits.pext X86.Arith.Scalar.CarryOp-apply X86.Base.Bits.ofBool
+too_large_returns = refl

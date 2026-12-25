@@ -7,30 +7,39 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: Check the proofs
+    name: Check the proofs (${{ matrix.half }} of 2)
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The search tool finds the published certificates again
+        if: matrix.half == 1
         run: |
           node search/find.mjs x25519/library.elf x25519::curve25519_51::ecdh proof/src/X25519.antt
           node search/find.mjs x25519/library.elf x25519::curve25519_51::secret_to_public proof/src/PublicKey.antt
           git diff --exit-code --stat
       - run: node search/test.mjs
+        if: matrix.half == 1
       - name: It finds those for ML-KEM encapsulation again, from the sizes
+        if: matrix.half == 1
         run: |
           node --max-old-space-size=6000 search/find.mjs mlkem/library.elf mlkem::encapsulate_ex MlKemEncaps.antt \
             --number rcx=32 --number r9=1088 --byte rdi+1=3 --byte rdi+2=2 --byte rdi+3=2 --byte rdi+4=10 --byte rdi+5=4 \
             --keep-loops keccak::keccak_permute_textbook
           for side in 8 24 40 56; do cmp MlKemEncaps-$side.antt proof/src/MlKemEncaps$side.antt; done
       - run: scripts/test_audit.py
+        if: matrix.half == 1
       - run: sudo apt-get install -y --no-install-recommends gawk
       - run: scripts/setup.sh
-      - run: scripts/verify.py
+      - run: scripts/verify.py --half ${{ matrix.half }}
       - name: A certificate for another function, found and checked
+        if: matrix.half == 1
         run: |
           node search/find.mjs x25519/library.elf x25519::curve25519_51::scalarmult scalarmult.antt
           scripts/verify.py x25519/library.elf scalarmult.antt

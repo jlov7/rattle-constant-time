@@ -9,6 +9,7 @@ usage: scripts/test_audit.py
 import re
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import audit
@@ -359,11 +360,28 @@ PARTING_NOT_THERE = {
     "give a name of the theorem to data",
     "give `less_than` another meaning",
 }
+
+
+def number_for(where: str) -> tuple[str, Callable[[re.Match[str]], str]]:
+    """A change by which the first register that `where` lists holds a number, though it is an address."""
+
+    def change(match: re.Match[str]) -> str:
+        parameters = match[3].split(", ")
+        parameters[int(match[2])] = "number 5"
+        return match[1] + ", ".join(parameters)
+
+    return rf"(?s)(\n{where} = \(fork 0 \[ record \{{ register = (\d+);.*?parameters = \[ )([^\]]*)", change
+
+
 PARTING_REFUSED = [
     *(change for change in COPIES_REFUSED if change[0] not in PARTING_NOT_THERE),
-    ("ask that the same bytes are public and not", r"(\napart = \(fork 0 \[ )", r"\1record { register = 7; from = 1200; to = 1201 }, "),
+    (
+        "ask that the same bytes are public and not",
+        r"(?s)(\ntold = .*?register = (\d+);.*?\napart = \(fork 0 \[ )",
+        r"\1record { register = \2; from = 1200; to = 1201 }, ",
+    ),
     ("ask for a number that no register holds", r"parameters = \[ secret", rf"parameters = [ number {2**64}"),
-    ("ask that the address of what is public is a number", r"(parameters = \[ (?:\w+, ){7})public", r"\1number 5"),
+    ("ask that the address of what is public is a number", *number_for("told")),
     ("ask for a number on the stack that isn't the caller's", r"(?s)\nbegins = \[\](.*?layout = record \{ depth = \d+; span = )(\d+)", r"\nbegins = [ byte \2 1 ]\1\2"),
     ("ask for another return address", r"(?s)\nbegins = \[\](.*?layout = record \{ depth = )(\d+)", r"\nbegins = [ byte \2 1 ]\1\2"),
     ("leave no room for the table", r"(?s)\ntold = .*?\n\n(.*?\napart = .*?from = 0; to = )\d+", rf"\ntold = leaf\n\n\g<1>{2**47 - 60000}"),
@@ -390,7 +408,7 @@ PARTING_NO_OTHER = {"a key of another length", "a number where the random bytes'
 PARTING_OTHER = [
     *(change for change in COPIES_OTHER if change[0] not in PARTING_NO_OTHER),
     ("less has to be public", r"(\ntold = .*?to = )(\d+)", lambda m: f"{m[1]}{int(m[2]) - 1}"),
-    ("another branch", r"(\npartings = \[ (?:\d+, )*)(77801|79526)", lambda m: m[1] + {"77801": "77815", "79526": "79532"}[m[2]]),
+    ("another branch", r"(\npartings = \[ (?:\d+, )*)(77801|79526|43308)", lambda m: m[1] + {"77801": "77815", "79526": "79532", "43308": "43217"}[m[2]]),
 ]
 
 # And these for one where they may part at one load, and that no call comes to twice. Nothing that its caller passes is public in memory.
@@ -430,7 +448,7 @@ ONCE_REFUSED = [
     ("ask that the second call is the first", r"(\(\(u : State\) → Same-but at_parting low certificate\.main\.layout Shared )other u", r"\1one u"),
     ("ask that the same bytes are public and not", r"\ntold = leaf\n", r"\ntold = (fork 0 [ record { register = 2; from = 0; to = 8 } ] leaf leaf)\n"),
     ("ask that its own stack is public", r"\ntold = leaf\n", r"\ntold = (fork 0 [ record { register = 4; from = 0; to = 8 } ] leaf leaf)\n"),
-    ("ask that the address of a result is a number", r"(parameters = \[ \w+, )public", r"\1number 5"),
+    ("ask that the address of a result is a number", *number_for("apart")),
     ("leave out that no call comes to the load twice", r"(?s)\npub once : .*?\nonce = refl\n", r"\n"),
     ("say of another node what is the same", r"look_up run there", r"look_up run entry"),
     ("say something else of what is the same", r"≡ some at_parting", r"≡ look_up run there"),
@@ -446,6 +464,16 @@ ONCE_OTHER = [change for change in PARTING_OTHER if change[0] not in ONCE_NO_OTH
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
     "AppendBytes": [("nothing about room", RULE + r"asked = )some 2", r"\g<1>none")],
+    "MlKemReceive8": [
+        ("another length of the ciphertext", r"(parameters = .*?number )1088", r"\g<1>1568"),
+        ("any length of the key", r"(parameters = .*?)number 2400", r"\1public"),
+        ("another size of ML-KEM", r"(parameters = .*?number )0,", r"\g<1>1,"),
+    ],
+    "MlKemKeys8": [
+        ("another length of the public key", r"(parameters = .*?number )1184", r"\g<1>1568"),
+        ("any length of the private key", r"(parameters = .*?)number 2400", r"\1public"),
+        ("another size of ML-KEM", r"(parameters = .*?number )0,", r"\g<1>1,"),
+    ],
     "MlKem8": [("nothing about the private part", r", record \{ through = 7; place = 13959; is = 1 \}", r"")],
 }
 
@@ -497,6 +525,8 @@ def main() -> None:
             everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], PARTING_REFUSED, PARTING_OTHER
         if expected.reads:
             refused, other = ONCE_REFUSED, ONCE_OTHER
+        if expected.partings:
+            other = other + ASKED_OTHER.get(name, [])
         if expected.rule:
             # What is changed about the ranges is tried where it fits. It all fits the certificate without a rule.
             fits = [change for change in RANGES_REFUSED if re.search(change[1], certificate) and change[0] != MESSAGE]

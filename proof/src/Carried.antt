@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Timing.Checker use Certificate, Node, Part, are_labels, at_entry, check, each_holds, is_node, others_hold, part_at, part_holds
-from Timing.Bounds use Facts
+from Timing.Bounds use Bound, Bounded, Facts, anything, exactly, less_than, parameter, past, short, under
 from Timing.Given use gives
 from Timing.Copied use Copy, Lane, Lanes-are, Lanes-of, Small, after_copy, copy-so, plain_line, small-line
 from Timing.Discharge use discharged-along
@@ -45,7 +45,7 @@ from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op
 from RattleLemmas.Instructions use address_of, counted, gpr, literal, mask, mem, spread, vec, whole
 from RattleLemmas.Memory use Permission, load_bytes
 from RattleLanguage.Options use is_some
-from native.List use length
+from native.List use get_or, length
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -272,6 +272,20 @@ may_part_by _ _ = false
 abbrev pub nothing_more : Extra
 nothing_more = record { places = []; follows = leaf }
 
+-- What a register is may also be known as a number at the next node. That is only looked at where a range asks for one.
+abbrev pub number_or : Value → (have want : Bound) → Bound
+number_or (number n) _ (exactly _) = exactly n
+number_or _ have _ = have
+
+abbrev pub noted : List Value → (have want : List Bound) → List Bound
+noted _ have [] = have
+noted [] have (_ ∷ _) = have
+noted (v ∷ values) [] (w ∷ want) = number_or v anything w ∷ noted values [] want
+noted (v ∷ values) (h ∷ have) (w ∷ want) = number_or v h w ∷ noted values have want
+
+abbrev pub with_noted : Known → (want have : Range) → Range
+with_noted k want have = record have { facts = record have.facts { regs = noted k.values have.facts.regs want.facts.regs } }
+
 -- Most nodes know the same, so that is said once, as `rest`, and `copies` has the others.
 mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (given : List Given) (copies : Tree Copy) (rest : Copy) (table : Table) (ranges : Tree Range) (parts : Extra) where
   abbrev pub copy_at : ℕ → Copy
@@ -303,7 +317,7 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
   abbrev pub to_node : Range → List Byte → (want : Range) → Option Node → Known → Line → Bool
   to_node _ _ _ none _ _ = true
   to_node have bytes want (some to) k line =
-      gives_range it.main.layout table its_through (then_range it.main.layout table its_through k have line.inst line.next to.at) bytes want
+      gives_range it.main.layout table its_through (with_noted to.known want (then_range it.main.layout table its_through k have line.inst line.next to.at)) bytes want
 
   abbrev pub all_in_range : Known → Range → List Byte → Line → List ℕ → Bool
   all_in_range _ _ _ _ [] = true
@@ -361,6 +375,53 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
         && (all_told (reached_by told 0) given
           && (gives_copy (at_start begins) (copy_at it.main.entry)
             && ((leb (table.place + table.length) it.main.layout.size && says_nothing (range_at it.main.entry)) && nodes_carried lines it.main.nodes)))))
+
+-- ## A number that is known at the next node
+
+number-or-so : (base low : ℕ) (outer : Entered) (layout : Layout) (first : ℕ → ℕ) (v : Value) (have want : Bound) (a b : ℕ)
+    → Agrees base low outer layout v a b → Bounded first have a → Bounded first (number_or v have want) a
+number-or-so _ _ _ _ _ (number _) _ (exactly _) _ _ (p, _, small) _ = (p, small)
+number-or-so _ _ _ _ _ (number _) _ anything _ _ _ is = is
+number-or-so _ _ _ _ _ (number _) _ (parameter _) _ _ _ is = is
+number-or-so _ _ _ _ _ (number _) _ (short _ _) _ _ _ is = is
+number-or-so _ _ _ _ _ (number _) _ (under _ _) _ _ _ is = is
+number-or-so _ _ _ _ _ (number _) _ (past _ _) _ _ _ is = is
+number-or-so _ _ _ _ _ (number _) _ (less_than _) _ _ _ is = is
+number-or-so _ _ _ _ _ (saved _) _ _ _ _ _ is = is
+number-or-so _ _ _ _ _ (kept _) _ _ _ _ _ is = is
+number-or-so _ _ _ _ _ (beyond _ _) _ _ _ _ _ is = is
+number-or-so _ _ _ _ _ (frame _) _ _ _ _ _ is = is
+number-or-so _ _ _ _ _ (code _) _ _ _ _ _ is = is
+number-or-so _ _ _ _ _ secret _ _ _ _ _ is = is
+number-or-so _ _ _ _ _ public _ _ _ _ _ is = is
+number-or-so _ _ _ _ _ home _ _ _ _ _ is = is
+
+noted-so : (base low : ℕ) (outer : Entered) (layout : Layout) (first : ℕ → ℕ) (values : List Value) (have want : List Bound) (g h : ℕ → ℕ)
+    → ((r : ℕ) → Agrees base low outer layout (get_or values r secret) (g r) (h r))
+    → ((r : ℕ) → Bounded first (get_or have r anything) (g r))
+    → (r : ℕ) → Bounded first (get_or (noted values have want) r anything) (g r)
+noted-so _ _ _ _ _ _ _ [] _ _ _ known r = known r
+noted-so _ _ _ _ _ [] _ (_ ∷ _) _ _ _ known r = known r
+noted-so base low outer layout first (v ∷ _) [] (w ∷ _) g h agree _ zero = number-or-so base low outer layout first v anything w (g 0) (h 0) (agree 0) tt
+noted-so base low outer layout first (_ ∷ values) [] (_ ∷ want) g h agree _ (suc r) =
+    noted-so base low outer layout first values [] want (λ q. g (suc q)) (λ q. h (suc q)) (λ q. agree (suc q)) (λ _. tt) r
+noted-so base low outer layout first (v ∷ _) (b ∷ _) (w ∷ _) g h agree known zero = number-or-so base low outer layout first v b w (g 0) (h 0) (agree 0) (known 0)
+noted-so base low outer layout first (_ ∷ values) (_ ∷ have) (_ ∷ want) g h agree known (suc r) =
+    noted-so base low outer layout first values have want (λ q. g (suc q)) (λ q. h (suc q)) (λ q. agree (suc q)) (λ q. known (suc q)) r
+
+with-noted-so : (base low : ℕ) (Shared : ℕ → Type 0) (outer : Entered) (layout : Layout) (table : Table) (through : Known → Facts → Mem → (size : ℕ) → Bool)
+    (k : Known) (want have : Range) (c d : Core)
+    → ((r : ℕ) → Agrees base low outer layout (get_or k.values r secret) (c.gpr r) (d.gpr r))
+    → RangeIs base low Shared layout table through have c → RangeIs base low Shared layout table through (with_noted k want have) c
+with-noted-so base low Shared outer layout table _ k want have c d agree is = record {
+  facts = record {
+    regs = noted-so base low outer layout (starts base table) k.values have.facts.regs want.facts.regs c.gpr d.gpr agree is.facts.regs;
+    least = is.facts.least;
+    test = is.facts.test;
+  };
+  spills = is.spills;
+  twin = is.twin;
+}
 
 -- ## What it says of a node
 
@@ -433,14 +494,14 @@ mod _ (steady : Op → Bool) (it : Certificate) (reach told apart : Reach) (give
   one-in-range : (k : Known) (have : Range) (bytes : List Byte) (line : Line) (name : ℕ) (names : List ℕ) (to : Node) → IsOneOf name names
       → look_up it.main.nodes name ≡ some to
       → all_in_range steady it reach told apart given copies rest table ranges parts k have bytes line names ≡ true
-      → gives_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at) bytes (range_at steady it reach told apart given copies rest table ranges parts name) ≡ true
+      → gives_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (with_noted to.known (range_at steady it reach told apart given copies rest table ranges parts name) (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at)) bytes (range_at steady it reach told apart given copies rest table ranges parts name) ≡ true
   one-in-range _ _ _ _ _ [] _ there _ _ = elim there [ ]
   one-in-range k have bytes line name (_ ∷ _) to is_first found is =
       let this = (both (says_nothing (range_at steady it reach told apart given copies rest table ranges parts name) || to_node steady it reach told apart given copies rest table ranges parts have bytes (range_at steady it reach told apart given copies rest table ranges parts name) (look_up it.main.nodes name) k line) _ is).0 in
       twice (says_nothing (range_at steady it reach told apart given copies rest table ranges parts name)) _ (subst (λ o. (says_nothing (range_at steady it reach told apart given copies rest table ranges parts name) || to_node steady it reach told apart given copies rest table ranges parts have bytes (range_at steady it reach told apart given copies rest table ranges parts name) o k line) ≡ true) found this)
-        λ nothing. subst (λ a. (a || (gives (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at).facts (range_at steady it reach told apart given copies rest table ranges parts name).facts
-          && (spills_from it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at) bytes (range_at steady it reach told apart given copies rest table ranges parts name).spills
-            && gives_twin it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at).twin (range_at steady it reach told apart given copies rest table ranges parts name).twin))) ≡ true) (sym nothing) refl
+        λ nothing. subst (λ a. (a || (gives (with_noted to.known (range_at steady it reach told apart given copies rest table ranges parts name) (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at)).facts (range_at steady it reach told apart given copies rest table ranges parts name).facts
+          && (spills_from it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (with_noted to.known (range_at steady it reach told apart given copies rest table ranges parts name) (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at)) bytes (range_at steady it reach told apart given copies rest table ranges parts name).spills
+            && gives_twin it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) (with_noted to.known (range_at steady it reach told apart given copies rest table ranges parts name) (then_range it.main.layout table (its_through steady it reach told apart given copies rest table ranges parts) k have line.inst line.next to.at)).twin (range_at steady it reach told apart given copies rest table ranges parts name).twin))) ≡ true) (sym nothing) refl
     where
       twice : (a c : Bool) → (a || c) ≡ true → (a ≡ true → c ≡ true) → c ≡ true
       twice true _ _ as_well = as_well refl
@@ -880,11 +941,13 @@ mod _ (steady : Op → Bool) (lines : Code) (it : Certificate) (reach told apart
         subst (λ (p : Part). look_up p.nodes name ≡ some meet'.node) (sym (its-part at.part meet'.part zero_is meet'.is_part)) meet'.is_there in
       let ranged' =
         range-gives base low Shared it.main.layout table through _ _ (its-range name) s'.core
-          (range-then base low Shared it.main.layout table through code_room steady meet.node.marks k s.core room
-            (λ m place here. (at-frame base low meet.outer it.main.layout Shared permissions k s.core t.core room alike m place here)) values
-            (λ place here. top-frame base low meet.outer it.main.layout Shared permissions k s.core t.core alike place here)
-            (its-range at.name) (is-through at s t meet zero_is stays (zero_is, (stays, (are, (bytes, (so, (lanes, ranged))))))) ranged line.inst line.next meet'.node.at here.there s'
-            (subst (λ (p : Part). follow p.layout steady meet.node.marks line.inst line.next k ≡ some here.there) (sym e) follows) ran meet'.places.0)
+          (with-noted-so base low Shared meet'.outer it.main.layout table through meet'.node.known (its-range name) _ s'.core t'.core
+            (its-alike (record at { name = name }) s' t' meet' zero_is stays).values
+            (range-then base low Shared it.main.layout table through code_room steady meet.node.marks k s.core room
+              (λ m place here. (at-frame base low meet.outer it.main.layout Shared permissions k s.core t.core room alike m place here)) values
+              (λ place here. top-frame base low meet.outer it.main.layout Shared permissions k s.core t.core alike place here)
+              (its-range at.name) (is-through at s t meet zero_is stays (zero_is, (stays, (are, (bytes, (so, (lanes, ranged))))))) ranged line.inst line.next meet'.node.at here.there s'
+              (subst (λ (p : Part). follow p.layout steady meet.node.marks line.inst line.next k ≡ some here.there) (sym e) follows) ran meet'.places.0))
           so'.bytes
           (one-in-range steady it reach told apart given copies rest table ranges parts lines k (its-range at.name) _ line name meet.node.ahead meet'.node is_one to_there it_says.in_range) in
       ((zero_is, (stays, (still, (small-line line.inst (base + line.next) s.core s' it_says.plain ran bytes,
