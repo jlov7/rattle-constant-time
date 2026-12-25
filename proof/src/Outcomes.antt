@@ -213,7 +213,7 @@ xor_clears w a b =
 
 xorps_clears : (a : ℕ) → packed_val PackedOp.Xorps a a ≡ 0
 unfolding packed_val
-xorps_clears a = rw (zipLanes-pxor 32 refl (ofNat 128 a), toNat-xor) (bit_xor_self _)
+xorps_clears a = rw (zipLanes-pxor _ refl (ofNat 128 a), toNat-xor) (bit_xor_self _)
 
 -- Both halves of a long register.
 long_xorps_clears : (a : ℕ) → lanewise 32 w128 (packed_val PackedOp.Xorps) a a ≡ 0

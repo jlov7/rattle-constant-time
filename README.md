@@ -22,7 +22,7 @@ Cryptographic code can leak in the same way. If a secret key changes which instr
 
 It is hard to be sure of, because the compiler has the last word. Careful source code can become leaky machine code. So this project looks at the compiled bytes, and has a computer check a mathematical proof about them.
 
-[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language for software that is proved correct down to the bytes that run. Its [threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md) says what its proofs don't cover, and timing is on that list. I wanted to see how far I could get with that one gap. The proofs here build on Rattle's own proof checker and models, and leave them unmodified.
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research language for software that is proved correct down to the bytes that run. Its [threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md) says what its proofs don't cover, and timing is on that list. I wanted to see how far I could get with that one gap. The proofs here build on Rattle's own proof checker and models, and leave them unmodified, except in [one place](#ml-kem-without-the-extra-assumption) that says so.
 
 ## The result
 
@@ -66,7 +66,7 @@ What the observer sees may depend on where things are in memory, but not on whet
 
 The key has to be in the form that the library keeps in memory. Six of its bytes say that it is for ML-KEM-768 and has its secret part. Those six are public. All the rest may be secret. The ciphertext has to be 1,088 bytes, the size for ML-KEM-768. The other conditions are like those for Ed448: the 32 bytes of the result must not land on the function's own part of the stack, or on something that is taken to be public, the program must be loaded where ordinary programs are, and the stack must start where the usual rule has it, with about 20,600 bytes of room.
 
-**This one, and encapsulation below, rest on one more assumption than the others.** The compiler used three instructions here, also on secrets, that Intel's list of steady instructions doesn't have: `andps`, `andnps` and `orps`. The list does have three others that compute the same bits. I take the three to be steady as well, but Intel doesn't say so. Without that assumption, the proof checker refuses the certificate.
+**This one, and encapsulation below, rest on one more assumption than the others.** The compiler used two instructions here, also on secrets, that Intel's list of steady instructions doesn't have: `andps` and `orps`. The list does have others that compute the same bits. I take the two to be steady as well, and `andnps`, a third of that kind that the rule I use allows, but Intel doesn't say so. Without that assumption, the proof checker refuses the certificate. [A small change to the compiler](#ml-kem-without-the-extra-assumption) makes it unnecessary.
 
 ### ML-KEM-768 encapsulation
 
@@ -128,6 +128,14 @@ So the theorem has to say that the public seed may show and that nothing else do
 It would have been easier to prove that two calls with the same public seed look the same. But both halves are stretched from the same random bytes, so two calls with the same public half would in practice have the same secret half too. That would say little about whether the secret half shows.
 
 That those bytes are the public seed is my reading of the code. The proof checker knows them as the 32 bytes that one instruction reads. In an example that it has followed to the end, they are in what the client sends. This claim is about Rattle's simpler model of the processor. For the detailed one, it is only proved that two calls look the same up to where the public seed is read, and nothing useful about what comes after. The other conditions are like those for the server, here for the two results of 1,216 and 2,432 bytes, with about 46,100 bytes of room on the stack. The [proof guide](docs/PROOF.md#the-clients-key-pair) has them all. It rests on the same extra assumption about `andps`, `andnps` and `orps`.
+
+### ML-KEM without the extra assumption
+
+All the results for ML-KEM and X25519MLKEM768 above take instructions to be steady that Intel doesn't list: `andps` and `orps`, and by the same rule `andnps`, which this code doesn't have. I wanted to know what it would take to do without that.
+
+It takes a small change to Rattle's compiler. Intel's list has `pand`, `pandn` and `por`, which compute the same bits. With [a patch](steady/compiler.patch), the compiler writes those instead, and `pxor` in place of a fourth of the same kind, `xorps`. I built the compiler with it, and compiled the same library again. The new program differs from the old one in 296 instructions, each replaced by one of the same length, and in the ID that the build gives the file. All the proofs for ML-KEM and X25519MLKEM768 then hold for the new code too, with the same conditions, and without that assumption.
+
+**This is about a compiler that I changed, not the one that Rattle has.** Code from Rattle's own compiler still needs the assumption. The patch also changes Rattle's model of the processor, to say what the new bytes mean, and this result builds on the changed model. So the patch is one more thing to read before you believe it. I haven't checked all of the compiler's own proofs again with the patch. The rest of [what it doesn't say](#what-it-doesnt-say) holds here as well: nothing was timed.
 
 ### SHA3-256 of a whole message
 
@@ -191,6 +199,7 @@ Setup downloads Rattle's repository and compiles its proof checker, inside this 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
 scripts/verify.py    # runs the checks shown below
+scripts/steady.py    # checks the results for the changed compiler
 ```
 
 <details>
@@ -399,7 +408,7 @@ It doesn't know which values are secret. It works out which parameters have to b
 ## What it doesn't say
 
 - **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
-- **Some instructions are taken to be steady.** Multiplications are among them. Apart from [three that ML-KEM uses](#ml-kem-768-decapsulation), all that this code uses on secrets are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`, `vmovss`) of ones that are, which I accept by analogy. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
+- **Some instructions are taken to be steady.** Multiplications are among them. All the others that this code uses on secrets, with [one exception](#ml-kem-768-decapsulation), are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`, `vmovss`) of ones that are, which I accept by analogy. The exception is `andps` and `orps` in ML-KEM and X25519MLKEM768 as Rattle compiles them, and [a changed compiler](#ml-kem-without-the-extra-assumption) does without those. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault (for X25519MLKEM768, before the two part), or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
 - **Only these sixteen functions are covered.** Of ML-KEM, making a key is covered only as a part of `client_share`, and not covered is reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.

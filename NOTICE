@@ -9,7 +9,8 @@ Rattle
   https://github.com/anthropics/rattle, commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
   Copyright 2026 Anthropic PBC. Apache License 2.0, the same text as LICENSE.
   proof/src/Ordinary.antt has a record and three lemmas from it, and is modified. x25519/library.elf,
-  ed448/library.elf, sha3/library.elf and mlkem/library.elf have parts of its standard library, compiled.
+  ed448/library.elf, sha3/library.elf, mlkem/library.elf and steady/library.elf have parts of its standard library, compiled.
+  steady/compiler.patch changes nine of its files, and has lines from them.
 
 rattle-x25519
   https://github.com/mikekelly/rattle-x25519, commit aa7dc37391d087467352f258f82ad1fdb52818e5
@@ -62,7 +63,7 @@ rattle-mlkem
 rattle-x25519mlkem768
   https://github.com/mikekelly/rattle-x25519mlkem768, commit ce6e014385665beda3cb3e07221e16e95f16a511
   Copyright (c) 2026 Mike Kelly. MIT License, the same text as for rattle-x25519 above.
-  mlkem/library.elf is compiled from it, with rattle-mlkem, rattle-x25519 and rattle-sha3 at the commits given here, and not
+  mlkem/library.elf and steady/library.elf are compiled from it, with rattle-mlkem, rattle-x25519 and rattle-sha3 at the commits given here, and not
   at those that it names. proof/src/Server8.antt, Server24.antt, Server40.antt and Server56.antt, and the four Client and
   four ClientKeys files, have some of the same code as numbers, also that of rattle-mlkem, rattle-x25519 and rattle-sha3.
 
