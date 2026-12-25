@@ -3,11 +3,11 @@
 
 # Constant time for compiled Rattle
 
-**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses, whatever the secrets are.**
+**Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses, whatever the secrets are, under stated conditions.**
 
 They cover sixteen functions of X25519, Ed448, ML-KEM-768, X25519MLKEM768 and SHA-3, as compiled by [Rattle](https://github.com/anthropics/rattle).
 
-This is personal research. Nobody has audited it, so [don't rely on it](#what-it-doesnt-say) to protect anything.
+This is a personal project, not affiliated with Anthropic, which makes Rattle, or with any employer. Nobody has audited it, so [don't rely on it](#what-it-doesnt-say) to protect anything.
 
 [In plain words](#in-plain-words) · [The result](#the-result) · [A test with a clock](#a-test-with-a-clock) · [Check it yourself](#check-it-yourself) · [Try your own code](#try-your-own-code) · [What it doesn't say](#what-it-doesnt-say) · [How it works](#how-it-works) · [Results in full](docs/RESULTS.md) · [Proof guide](docs/PROOF.md)
 
@@ -34,25 +34,27 @@ For each function in this table, AnTT, Rattle's proof checker, accepts a theorem
 
 > Call the function twice, from the same place and with the same pointers, but with **different secrets**. Someone who sees the address of every instruction, the address and size of every memory access, and the operands (the values worked on) of every instruction whose speed may depend on them, **sees exactly the same both times.**
 
-| | Function | What may differ between the calls | Exceptions |
+| | Function | What may differ between the calls | Beyond the usual conditions |
 | --- | --- | --- | --- |
-| **X25519**, making a public key | `secret_to_public` | the secret key | |
-| **X25519**, key agreement | `ecdh` | the secret key, and the other side's public key | |
-| **Ed448**, making a public key | `public_key` | the secret key | |
-| **Ed448**, signing | `sign` | the secret key, the message and the context | |
-| **SHA3-256** of a whole message | `sha3_256` | the message | |
-| **SHA-3**, a message in pieces | `append`, and four steps inside | the message and the state | the caller has to keep [a rule](docs/RESULTS.md#the-steps-of-sha-3-on-their-own) |
-| **ML-KEM-768**, opening the box | `decapsulate` | the secret key and the ciphertext | [A](docs/RESULTS.md#ml-kem-768-decapsulation) |
-| **ML-KEM-768**, making the box | `bob_encapsulate`, and `encapsulate_ex` inside | the random bytes | [A](docs/RESULTS.md#ml-kem-768-encapsulation) |
-| **X25519MLKEM768**, the server's half | `server_respond` | all its secrets | A, and up to [one check](docs/RESULTS.md#x25519mlkem768-the-servers-half) |
-| **X25519MLKEM768**, the client's last step | `client_finish` | all its secrets, and the server's answer | A, and up to [two checks](docs/RESULTS.md#x25519mlkem768-the-clients-last-step) |
-| **X25519MLKEM768**, the client's key pair | `client_share` | all its secrets | A, and [a public seed](docs/RESULTS.md#x25519mlkem768-the-clients-key-pair) may show |
+| **X25519**, making a public key | `secret_to_public` | the secret key | none |
+| **X25519**, key agreement | `ecdh` | the secret key, and the other side's public key | none |
+| **Ed448**, making a public key | `public_key` | the secret key | none |
+| **Ed448**, signing | `sign` | the secret key, the message and the context, but not their lengths | none |
+| **SHA3-256** of a whole message | `sha3_256` | the message, but not its length | none |
+| **SHA-3**, a message in pieces | `append`, and four steps inside | the message and the state, but not the length | the caller has to keep [a rule](docs/RESULTS.md#the-steps-of-sha-3-on-their-own) |
+| **ML-KEM-768**, opening the box | `decapsulate` | the secret key and the ciphertext | [assumption A](docs/RESULTS.md#ml-kem-768-decapsulation). With a clock, I saw [a small difference](#a-test-with-a-clock) on one processor model |
+| **ML-KEM-768**, making the box | `bob_encapsulate`, and `encapsulate_ex` inside | the random bytes | [assumption A](docs/RESULTS.md#ml-kem-768-encapsulation) |
+| **X25519MLKEM768**, the server's half | `server_respond` | all its secrets | assumption A, and up to [one check](docs/RESULTS.md#x25519mlkem768-the-servers-half) |
+| **X25519MLKEM768**, the client's last step | `client_finish` | all its secrets, and the server's answer | assumption A, and up to [two checks](docs/RESULTS.md#x25519mlkem768-the-clients-last-step) |
+| **X25519MLKEM768**, the client's key pair | `client_share` | all its secrets | assumption A, and [a public seed](docs/RESULTS.md#x25519mlkem768-the-clients-key-pair) may show |
 
-**A** is one more assumption: that two instructions, `andps` and `orps`, take the same time whatever the data. Intel's list of such instructions doesn't have them. With [a small change to Rattle's compiler](docs/RESULTS.md#ml-kem-without-the-extra-assumption), the assumption isn't needed.
+**The usual conditions** are ones that a caller has to meet, such as where the result may be written. Where things are in memory may show, and so may lengths.
+
+**Assumption A** is that two instructions, `andps` and `orps`, take the same time whatever the data. Intel's list of such instructions doesn't have them. With [a small change to Rattle's compiler](docs/RESULTS.md#ml-kem-without-the-extra-assumption), the assumption isn't needed.
 
 X25519, Ed448 and ML-KEM are for agreeing on keys and signing messages. X25519MLKEM768 joins two of them, and is made for secure web connections that should also hold up against quantum computers.
 
-Lengths and the places of things in memory may show, and each theorem has conditions that its caller has to meet, such as where the result may be written. **[The results in full](docs/RESULTS.md)** go through every function, with its conditions and what each exception means. They also cover the three steps of X25519MLKEM768 [inside a finished program](docs/RESULTS.md#x25519mlkem768-inside-a-finished-program).
+**[The results in full](docs/RESULTS.md)** go through every function, with its conditions and what each exception means. They also cover the three steps of X25519MLKEM768 [inside a finished program](docs/RESULTS.md#x25519mlkem768-inside-a-finished-program).
 
 The code that is checked was written by others, mostly by Mike Kelly, whose libraries don't claim to be constant-time. See the [credits](#credits).
 
@@ -71,7 +73,11 @@ The test calls a function 500,000 times. Each call gets one of two inputs, or ki
 | AMD EPYC 9V45 | 4 | 4.4 | 3.1 |
 | Intel Xeon, three models | 5 | 2.9 | 2.8 |
 
-On the EPYC 9V74, the time of ML-KEM depended slightly on the key and the box: about 2 to 10 ticks of the processor's clock on average, in a call of about 65,000. It showed for some pairs of keys and not for others. In [earlier runs](https://github.com/jlov7/rattle-constant-time/actions/runs/51780218729) with a test made for the purpose, it started where the message that comes out of the box first goes into the hash. The arithmetic with the secret key comes before that, and showed nothing. The message is secret too, though: the shared key is worked out from it. I don't know the cause, or whether anyone could use it. The proof doesn't rule it out, because it isn't about time. Nor do I know that it has to do with this library in particular: the same step, on the same processor, may do this in other code. A genuine box and a tampered one couldn't be told apart on any of the 16. But the two EPYC 9V74 only ran an older, rougher form of that comparison, and two still earlier runs on that model had flagged it, with scores of 5.3 and 4.9. So I can't rule it out there.
+On the EPYC 9V74, the time of ML-KEM depended slightly on the key and the box: about 2 to 10 ticks of the processor's clock on average, in a call of about 65,000. It showed for some pairs of keys and not for others. In [earlier runs](https://github.com/jlov7/rattle-constant-time/actions/runs/51780218729) with a test made for the purpose, it started where the message that comes out of the box first goes into the hash. The arithmetic with the secret key comes before that, and showed nothing. The message is secret too, though: the shared key is worked out from it.
+
+**I don't know the cause, or whether anyone could use it.** The proof doesn't rule it out, because it isn't about time. Nor do I know that it has to do with this library in particular: the same step, on the same processor, may do this in other code.
+
+A genuine box and a tampered one couldn't be told apart on any of the 16. But the two EPYC 9V74 only ran an older, rougher form of that comparison, and two still earlier runs on that model had flagged it, with scores of 5.3 and 4.9. So I can't rule it out there.
 
 A test that finds nothing may just be a poor test, so this one is tested too. When both kinds had the same inputs, it saw no difference, as it should. When I added a delay to one kind of call, it found about 200 and about 50 cycles every time, and about 20 cycles in 29 of 32 tries. The three misses were on two noisy machines.
 
