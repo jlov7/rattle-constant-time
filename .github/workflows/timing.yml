@@ -18,4 +18,5 @@ jobs:
           persist-credentials: false
       - run: cc -O2 -Wall -Wextra -o measure timing/measure.c -lm
       - run: grep -m1 "model name" /proc/cpuinfo
-      - run: ./measure x25519/library.elf 500000
+      - run: ./measure x25519 x25519/library.elf 500000
+      - run: ./measure mlkem mlkem/library.elf 500000
