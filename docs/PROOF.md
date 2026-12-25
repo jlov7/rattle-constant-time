@@ -653,6 +653,17 @@ Both statements read as for `decapsulate`, and the policy is `bitwise` too. The 
 
 In [`MlKemEncapsExample.antt`](../proof/src/MlKemEncapsExample.antt), `every_side` shows that one of the four certificates fits each stack pointer that keeps to the convention and is at least 14,264. `theorem_applies` has calls that meet all premises for any random bytes and any two keys with those five bytes, with fixed pointers, registers and permissions, in each of the four ways. `whole_run` follows one call with a made-up key, which returns after 194,423 instructions and says that there was no error. `is_needed` shows that a call with a key that has 11 in place of 10 leaves within 1,300 instructions and looks different.
 
+### Inside a finished program
+
+[`finished/program.elf`](../finished/program.elf) is rattle-x25519mlkem768's `cli`, from the same commits as `mlkem/library.elf`, built by the same compiler at the same level, also with the proofs of correctness switched off. Its SHA-256 is `f78f8007291478c88d48ac9bf54b8e184f4a64b8a6a35ecc2049c77c7d67b5ba`. [`scripts/finished.py`](../scripts/finished.py) checks the theorems [above](#x25519mlkem768-where-two-calls-may-part) for `client_share`, `server_respond` and `client_finish` as they are in it.
+
+- **The client's two.** The functions that they use have the same names, lengths and instructions as in the library, but for how far jumps and constants are. The script moves the eight certificates: each place in the code goes to the same place in the function of the same name, and the bytes are those of the program. Nothing rests on this being right. `audit.py` compares the bytes with the program, and AnTT checks the outcome like any other certificate.
+- **The server's.** `x25519mlkem768::combine::server_respond` is inlined into `server_respond`, which has 2,002 bytes instead of 973. Its four certificates, in [`finished/`](../finished), come from a new search. The branch where two calls may part is the same question, whether all bytes of what X25519 gives are zero, 485 bytes into the function. Its part of the stack goes 192, 192, 128 and 192 bytes further down, for the four ways that the stack can lie.
+- **What each claims** is what the one for the library claims, but for these places and depths. The script compares them.
+- **What isn't shown.** That the program's own calls meet the conditions, such as that the buffers don't overlap. Nor that the conditions can be met here: [the examples](#x25519mlkem768-where-two-calls-may-part) show that for the library's code only. Nothing is said of the rest of the program.
+
+With a program and a folder, the script moves what it can of the 24 certificates for ML-KEM and X25519MLKEM768 to another program, and says why where it can't. `scripts/verify.py` then checks them.
+
 ### Without `andps`, `andnps` and `orps`
 
 [`steady/compiler.patch`](../steady/compiler.patch) makes Rattle's compiler write `pand`, `pandn`, `por` and `pxor` where it wrote `andps`, `andnps`, `orps` and `xorps`. One of the nine files that it changes is the compiler's code. The others say the same in Rattle's specifications and proofs. [`steady/library.elf`](../steady/library.elf) is what the changed compiler makes of the source of `mlkem/library.elf`. [`scripts/steady.py`](../scripts/steady.py) applies the patch to a copy of Rattle, puts the bytes of the new program in the 24 certificates for ML-KEM and X25519MLKEM768, checks with `audit.py` that each claims what it did, and has AnTT check them and the examples against the changed model.

@@ -257,7 +257,8 @@ def check_others(program: Path, certificates: list[Path], project: Path) -> None
         copy.write_text(path.read_text())
         audit = subprocess.run([sys.executable, ROOT / "scripts/audit.py", program, copy], capture_output=True, text=True)
         expect(audit.returncode == 0, f"{path.name}: can be read in full, and has the bytes of the program", audit.stderr)
-        accepted, said = check(project, "Certificate")
+        # What it is called says how large it may be.
+        accepted, said = check(project, "Certificate", path.stem)
         expect(accepted, "        proved", said[:2000])
         clean, report = assumes_nothing(project, "Certificate")
         expect(clean, NOTHING, report)
@@ -298,10 +299,10 @@ def copied(project: Path, module: str, name: str) -> list[Result]:
     return [(accepted, f"{name}: a copy of the certificate is accepted", said[:2000])]
 
 
-def refuses(project: Path, module: str, first: int, name: str, claim: FalseClaim) -> list[Result]:
-    """Makes one thing in a certificate false, and checks that AnTT refuses it for that reason."""
+def refuses(project: Path, module: str, first: int, name: str, claim: FalseClaim, proof: Path = PROOF) -> list[Result]:
+    """Makes one thing in a certificate of `proof` false, and checks that AnTT refuses it for that reason."""
     what, pattern, change, refused = claim
-    certificate = (PROOF / f"src/{module}.antt").read_text()
+    certificate = (proof / f"src/{module}.antt").read_text()
     text, count = re.subn(pattern.replace("START", str(first)), change, certificate, count=1, flags=re.M)
     if count != 1 or text == certificate:
         return [(False, f"{name}: refused if {what}", "verify: couldn't make this false claim")]

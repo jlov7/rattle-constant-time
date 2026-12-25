@@ -38,4 +38,8 @@ proof/src/AppendLanes.antt linguist-generated=true -diff
 proof/src/AppendByte.antt linguist-generated=true -diff
 proof/src/AppendBytes.antt linguist-generated=true -diff
 proof/src/ExtractLanes.antt linguist-generated=true -diff
+finished/Server8.antt linguist-generated=true -diff
+finished/Server24.antt linguist-generated=true -diff
+finished/Server40.antt linguist-generated=true -diff
+finished/Server56.antt linguist-generated=true -diff
 *.elf binary
