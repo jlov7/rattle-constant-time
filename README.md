@@ -129,11 +129,19 @@ It would have been easier to prove that two calls with the same public seed look
 
 That those bytes are the public seed is my reading of the code. The proof checker knows them as the 32 bytes that one instruction reads. In an example that it has followed to the end, they are in what the client sends. This claim is about Rattle's simpler model of the processor. For the detailed one, it is only proved that two calls look the same up to where the public seed is read, and nothing useful about what comes after. The other conditions are like those for the server, here for the two results of 1,216 and 2,432 bytes, with about 46,100 bytes of room on the stack. The [proof guide](docs/PROOF.md#the-clients-key-pair) has them all. It rests on the same extra assumption about `andps`, `andnps` and `orps`.
 
+### X25519MLKEM768 inside a finished program
+
+A library function that was checked on its own may look different in the program that uses it. The compiler can put one function into another, and then the proof no longer fits. So I looked at a finished program: the test driver that comes with rattle-x25519mlkem768, a small command-line tool that does all three steps above. I didn't write it. I compiled it with Rattle's own compiler, unchanged.
+
+The client's two steps are there with the same instructions, at other places. A short script moves the published proofs to those places. The server's step is different: the compiler put another function into it, and it is about twice as long. That one needed a new search, and its own certificates. The proof checker accepts all of them. **For each of the three steps, the theorem in the program is the one for the library, with the same conditions, the same exceptions and no others.** The server's step may use up to 192 bytes more of the stack there. The assumption about `andps` and `orps` is the same too.
+
+**This is about these three functions where they are in that program, not about the whole program.** Don't take the program as a whole to be constant-time. It takes the secrets as text and prints the shared ones, and nothing here covers that. I also haven't proved that it meets the conditions above when it calls the three, nor shown with examples that they can be met there, as I did for the library. And it is one program: another one needs its own check. [`scripts/finished.py`](scripts/finished.py) can try to move the certificates to yours.
+
 ### ML-KEM without the extra assumption
 
 All the results for ML-KEM and X25519MLKEM768 above take instructions to be steady that Intel doesn't list: `andps` and `orps`, and by the same rule `andnps`, which this code doesn't have. I wanted to know what it would take to do without that.
 
-It takes a small change to Rattle's compiler. Intel's list has `pand`, `pandn` and `por`, which compute the same bits. With [a patch](steady/compiler.patch), the compiler writes those instead, and `pxor` in place of a fourth of the same kind, `xorps`. I built the compiler with it, and compiled the same library again. The new program differs from the old one in 296 instructions, each replaced by one of the same length, and in the ID that the build gives the file. All the proofs for ML-KEM and X25519MLKEM768 then hold for the new code too, with the same conditions, and without that assumption.
+It takes a small change to Rattle's compiler. Intel's list has `pand`, `pandn` and `por`, which compute the same bits. With [a patch](steady/compiler.patch), the compiler writes those instead, and `pxor` in place of a fourth of the same kind, `xorps`. I built the compiler with it, and compiled the library with ML-KEM and X25519MLKEM768 again, not the finished program. The new program differs from the old one in 296 instructions, each replaced by one of the same length, and in the ID that the build gives the file. All the proofs for this library then hold for the new code too, with the same conditions, and without that assumption.
 
 **This is about a compiler that I changed, not the one that Rattle has.** Code from Rattle's own compiler still needs the assumption. The patch also changes Rattle's model of the processor, to say what the new bytes mean, and this result builds on the changed model. So the patch is one more thing to read before you believe it. I haven't checked all of the compiler's own proofs again with the patch. The rest of [what it doesn't say](#what-it-doesnt-say) holds here as well: nothing was timed.
 
@@ -194,12 +202,13 @@ You need Python 3.10 or later, and:
 - on Ubuntu 24.04, `sudo apt install git build-essential gawk rustup`
 - on macOS, [rustup](https://rustup.rs) and `brew install bash coreutils findutils gnu-sed grep gawk`
 
-Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Verifying takes up to 12 GB for one of the largest checks, or 8 GB where there is less, and runs more of them side by side if there is room. Setup took 3 minutes here on 16 cores with 48 GB. Verifying took about 1 hour 40 minutes with one check at a time, and takes less where several fit side by side. With 4 cores, allow three and a half hours for it.
+Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Verifying takes up to 12 GB for one of the largest checks, or 8 GB where there is less, and runs more of them side by side if there is room. Setup took 3 minutes here on 16 cores with 48 GB. Verifying took about 1 hour 40 minutes with one check at a time, and takes less where several fit side by side. With 4 cores, allow three and a half hours for it. With one check at a time, `steady.py` took about an hour and `finished.py` about 20 minutes.
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
 scripts/verify.py    # runs the checks shown below
 scripts/steady.py    # checks the results for the changed compiler
+scripts/finished.py  # checks the three steps inside a finished program
 ```
 
 <details>
@@ -412,7 +421,7 @@ It doesn't know which values are secret. It works out which parameters have to b
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault (for X25519MLKEM768, before the two part), or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
 - **Only these sixteen functions are covered.** Of ML-KEM, making a key is covered only as a part of `client_share`, and not covered is reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
-- **It is about these bytes.** They come from my own builds of the libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate.
+- **It is about these bytes.** They come from my own builds of the libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate. I did that for [one finished program](#x25519mlkem768-inside-a-finished-program), and only for X25519MLKEM768.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
 
 ## How it works
@@ -443,6 +452,8 @@ A **certificate** lists, for every instruction, what two calls with different se
 | [`AppendReturned.antt`](proof/src/AppendReturned.antt) | what holds when a call of `append` has returned, so that another can follow |
 | [`proof/src/`](proof/src) | the checker, its proof, and the step to Rattle's processor model |
 | [`x25519/library.elf`](x25519/library.elf), [`ed448/library.elf`](ed448/library.elf), [`mlkem/library.elf`](mlkem/library.elf), [`sha3/library.elf`](sha3/library.elf) | the compiled libraries |
+| [`finished/`](finished) | a finished program, and the certificates for the server's step in it |
+| [`steady/`](steady) | the patch for Rattle's compiler, and the library that the changed compiler makes |
 | [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the libraries, with a test of that |
 | [`search/`](search) | the tool that looks for certificates, with a [guide](search/README.md) |
 | [`docs/PROOF.md`](docs/PROOF.md) | the theorem as AnTT reads it, a map of the proof, and what has to be trusted |
