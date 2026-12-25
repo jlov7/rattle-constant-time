@@ -206,9 +206,9 @@ The test calls a function 500,000 times. Each call gets one of two kinds of secr
 | One secret key against random ones | no difference seen | no difference seen |
 | A genuine box against one with a flipped bit | | no difference seen |
 
-A test that finds nothing may just be a poor test, so this one is tested too. When I added a delay of about 200 cycles, or 50, to one kind of call, it found that every time. That is less than a thousandth of the time that a call takes. It missed a delay of about 20 cycles in one run of six. And when both kinds had the same secrets, it saw no difference, as it should. It compares average times, so it could miss a secret that only makes the times more or less spread out. Each run draws one secret key to compare with the random ones, so it tries few keys.
+A test that finds nothing may just be a poor test, so this one is tested too. When I added a delay of about 20 cycles to one kind of call, it found that in all three runs. A call takes 60,000 ticks of the processor's clock or more. An earlier run on a noisier machine missed that delay, but found one of about 50. When both kinds had the same secrets, the test saw no difference, as it should.
 
-That was on GitHub's machines, three runs. X25519 was timed on processors from Intel and AMD, ML-KEM only on Intel's. The machines are shared and virtual, so they are noisy. I don't know how the processor setting [below](#what-it-doesnt-say) was set. To try it on your own Linux computer with an Intel or AMD processor:
+That was on GitHub's machines, two runs on an AMD processor and one on an Intel one. They are shared and virtual, so they are noisy. The test compares average times, so it could miss a secret that only makes the times more or less spread out. Each run draws one secret key to compare with the random ones, so it tries few keys. I don't know how the processor setting [below](#what-it-doesnt-say) was set. To try it on your own Linux computer with an Intel or AMD processor:
 
 ```sh
 cc -O2 -o measure timing/measure.c -lm
