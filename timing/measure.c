@@ -8,7 +8,9 @@
 // Every call gets one of two kinds of input, in random order. Welch's t compares the times of the two kinds, for all calls and
 // for those below each of 100 cut-offs, which take away the slow calls that something else held up. The limit for |t| is 4.5.
 // Before it says anything about a function, it checks itself: a difference that is planted must be found, and two kinds
-// with the same inputs must not differ. It only compares means, and "one secret" is one that is drawn anew in each run.
+// with the same inputs must not differ. It only compares means, and tries few secrets.
+//
+// It exits with 0 if it saw no difference, 1 if it saw one, 2 if it couldn't run, and 3 if it failed its own checks.
 #define _GNU_SOURCE
 #include <elf.h>
 #include <math.h>
@@ -134,6 +136,7 @@ static int ascending(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+typedef uint64_t __attribute__((may_alias)) words;
 static size_t calls;
 static uint64_t *ticks, *sorted;
 static uint8_t *kind;
@@ -148,7 +151,10 @@ static int differs(const char *name, int plant) {
     for (size_t i = 0; i < calls; i++) {
         uint64_t word = next();
         kind[i] = word >> 63;
-        now = pool[kind[i]][word % POOL];
+        // Both inputs are read, and a mask picks one, so that only what is in them differs between the kinds, not where it was.
+        const words *a = (const words *)&pool[0][word % POOL], *b = (const words *)&pool[1][word % POOL];
+        words *to = (words *)&now, mask = -(uint64_t)kind[i];
+        for (size_t j = 0; j < sizeof now / 8; j++) to[j] = (a[j] & ~mask) | (b[j] & mask);
         target.turns = 64 + (uint64_t)plant * (kind[i] ^ 1);
         ticks[i] = timed(&target);
     }
@@ -157,6 +163,9 @@ static int differs(const char *name, int plant) {
     struct sums all[2] = {{0}};
     for (size_t i = 0; i < calls; i++) add(&all[kind[i]], ticks[i]);
     double most = fabs(welch(all));
+    struct sums fast[2] = {{0}};
+    for (size_t i = 0; i < calls; i++)
+        if (ticks[i] < sorted[calls / 10 * 9]) add(&fast[kind[i]], ticks[i]);
     for (int c = 1; c <= CUTS; c++) {
         uint64_t cut = sorted[(size_t)((1 - pow(0.5, 10.0 * c / CUTS)) * (calls - 1))];
         struct sums s[2] = {{0}};
@@ -164,8 +173,9 @@ static int differs(const char *name, int plant) {
             if (ticks[i] < cut) add(&s[kind[i]], ticks[i]);
         if (fabs(welch(s)) > most) most = fabs(welch(s));
     }
-    printf("%-28s median %7lu ticks, largest |t| %6.1f: %s\n", name, sorted[calls / 2], most,
-           most < LIMIT ? "no difference seen" : "different");
+    // How far apart the means are for the calls faster than nine tenths of all calls. On a noisy machine that says little.
+    printf("%-28s median %7lu ticks, %5.1f apart, largest |t| %6.1f: %s\n", name, sorted[calls / 2],
+           fabs(fast[0].mean - fast[1].mean), most, most < LIMIT ? "no difference seen" : "different");
     fflush(stdout);
     return most >= LIMIT;
 }
@@ -256,16 +266,30 @@ int main(int argc, char **argv) {
 
     for (int i = 0; i < POOL; i++) pool[0][i] = pool[0][0], draw(&pool[1][i]);
     int leaks = differs("one secret against random", 0);
+    for (int again = 0; again < 3; again++) {
+        draw(&pool[0][0]), draw(&pool[1][0]);
+        for (int i = 1; i < POOL; i++) pool[0][i] = pool[0][0], pool[1][i] = pool[1][0];
+        leaks |= differs("one secret against another", 0);
+    }
     if (kem) {
-        for (int k = 0; k < 2; k++)
-            for (int i = 0; i < POOL; i++) pool[k][i] = pool[0][0], fill(&pool[k][i], k);
+        // One key and many boxes. Each tampered box is a genuine one with a bit flipped, so both are made from the same numbers.
+        // What comes out of it is still another message, so this set can also differ where the time depends on the message.
+        static struct input key;
+        key = pool[0][0];
+        for (int i = 0; i < POOL; i++) {
+            uint64_t before[2] = {state[0], state[1]};
+            pool[0][i] = pool[1][i] = key;
+            fill(&pool[0][i], 0);
+            state[0] = before[0], state[1] = before[1];
+            fill(&pool[1][i], 1);
+        }
         leaks |= differs("genuine against tampered", 0);
     }
     if (!least || loud) {
         puts("The test failed its own checks here, so it says nothing about the function.");
         return 3;
     }
-    if (leaks) puts("The time depends on the secret here, or on something that comes with it.");
+    if (leaks) puts("The time depends on the input here: on the secret, or on something that comes with it.");
     else printf("No difference seen. The smallest planted one that was found was about %d cycles.\n", least);
     return leaks;
 }

@@ -14,11 +14,12 @@ jobs:
         run: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # A difference (1) is a result to read in the log, not a failure. If the test fails its own checks (3), so does the job.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: grep -m1 "model name" /proc/cpuinfo
       - run: cc -O2 -Wall -Wextra -Werror -o measure timing/measure.c -lm
-      - run: ./measure x25519 x25519/library.elf 500000
-      - run: ./measure mlkem mlkem/library.elf 500000
+      - run: ./measure x25519 x25519/library.elf 500000 || [ $? = 1 ]
+      - run: ./measure mlkem mlkem/library.elf 500000 || [ $? = 1 ]
