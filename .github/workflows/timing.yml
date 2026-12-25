@@ -1,11 +1,13 @@
 name: Timing
 on:
-  push:
-    branches: [timing-trial]
+  workflow_dispatch:
+  pull_request:
+    paths: [timing/**, .github/workflows/timing.yml]
 permissions:
   contents: read
 jobs:
   timing:
+    name: Time two functions
     strategy:
       fail-fast: false
       matrix:
@@ -16,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cc -O2 -Wall -Wextra -o measure timing/measure.c -lm
       - run: grep -m1 "model name" /proc/cpuinfo
+      - run: cc -O2 -Wall -Wextra -Werror -o measure timing/measure.c -lm
       - run: ./measure x25519 x25519/library.elf 500000
       - run: ./measure mlkem mlkem/library.elf 500000

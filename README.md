@@ -143,7 +143,7 @@ All the results for ML-KEM and X25519MLKEM768 above take instructions to be stea
 
 It takes a small change to Rattle's compiler. Intel's list has `pand`, `pandn` and `por`, which compute the same bits. With [a patch](steady/compiler.patch), the compiler writes those instead, and `pxor` in place of a fourth of the same kind, `xorps`. I built the compiler with it, and compiled the library with ML-KEM and X25519MLKEM768 again, not the finished program. The new program differs from the old one in 296 instructions, each replaced by one of the same length, and in the ID that the build gives the file. All the proofs for this library then hold for the new code too, with the same conditions, and without that assumption.
 
-**This is about a compiler that I changed, not the one that Rattle has.** Code from Rattle's own compiler still needs the assumption. The patch also changes Rattle's model of the processor, to say what the new bytes mean, and this result builds on the changed model. So the patch is one more thing to read before you believe it. I haven't checked all of the compiler's own proofs again with the patch. The rest of [what it doesn't say](#what-it-doesnt-say) holds here as well: nothing was timed.
+**This is about a compiler that I changed, not the one that Rattle has.** Code from Rattle's own compiler still needs the assumption. The patch also changes Rattle's model of the processor, to say what the new bytes mean, and this result builds on the changed model. So the patch is one more thing to read before you believe it. I haven't checked all of the compiler's own proofs again with the patch. The rest of [what it doesn't say](#what-it-doesnt-say) holds here as well, and this changed code wasn't timed.
 
 ### SHA3-256 of a whole message
 
@@ -194,6 +194,27 @@ rattle-sha3's own proofs already ask callers for these rules, or for more, with 
 ### What all of these are about
 
 Rattle has a simple description of the processor, which its own compiler proof uses, and a detailed one. The full theorems are about the simple one. So is the result about what holds after a call to `append`. For the detailed one, what is proved is that both calls go through the same instruction addresses, for as long as the simple one says what happens, and for X25519MLKEM768 up to where they part.
+
+## A test with a clock
+
+The proofs are about what an observer can see, not about time. So I also timed two of the functions on real processors: `ecdh` of X25519 and `decapsulate` of ML-KEM-768, the same bytes that the proofs are about. This is an experiment, not a proof. It can find a difference, but it can't show that there is none.
+
+The test calls a function 500,000 times. Each call gets one of two kinds of secret, in random order, and then a standard statistical test (Welch's t, used in the way of [dudect](https://eprint.iacr.org/2016/1123)) asks whether the times tell the two kinds apart. I fixed the limit before I measured anything.
+
+| | X25519 | ML-KEM-768 |
+| --- | --- | --- |
+| One secret key against random ones | no difference seen | no difference seen |
+| A genuine box against one with a flipped bit | | no difference seen |
+
+A test that finds nothing may just be a poor test, so this one is tested too. When I added a delay of about 200 cycles, or 50, to one kind of call, it found that every time. That is less than a thousandth of the time that a call takes. It missed a delay of about 20 cycles in one run of six. And when both kinds had the same secrets, it saw no difference, as it should. It compares average times, so it could miss a secret that only makes the times more or less spread out. Each run draws one secret key to compare with the random ones, so it tries few keys.
+
+That was on GitHub's machines, three runs. X25519 was timed on processors from Intel and AMD, ML-KEM only on Intel's. The machines are shared and virtual, so they are noisy. I don't know how the processor setting [below](#what-it-doesnt-say) was set. To try it on your own Linux computer with an Intel or AMD processor:
+
+```sh
+cc -O2 -o measure timing/measure.c -lm
+./measure x25519 x25519/library.elf 500000
+./measure mlkem mlkem/library.elf 500000
+```
 
 ## Check it yourself
 
@@ -416,7 +437,7 @@ It doesn't know which values are secret. It works out which parameters have to b
 
 ## What it doesn't say
 
-- **Nothing was timed.** The proof is about what the observer above can see. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
+- **The proof isn't about time.** It is about what the observer above can see. I timed two of the functions as well, as [a test](#a-test-with-a-clock). That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. All the others that this code uses on secrets, with [one exception](#ml-kem-768-decapsulation), are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or are the newer encodings (`vmovups`, `vxorps`, `vmovss`) of ones that are, which I accept by analogy. The exception is `andps` and `orps` in ML-KEM and X25519MLKEM768 as Rattle compiles them, and [a changed compiler](#ml-kem-without-the-extra-assumption) does without those. Intel promises that only while a processor setting (DOITM) is on. The proof doesn't cover the setting.
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault (for X25519MLKEM768, before the two part), or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
 - **Only these sixteen functions are covered.** Of ML-KEM, making a key is covered only as a part of `client_share`, and not covered is reading a secret key in from its bytes, which the public `decapsulate_768` does first. The other sizes aren't part of the proof here, but the [guide to the search tool](search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
@@ -454,6 +475,7 @@ A **certificate** lists, for every instruction, what two calls with different se
 | [`x25519/library.elf`](x25519/library.elf), [`ed448/library.elf`](ed448/library.elf), [`mlkem/library.elf`](mlkem/library.elf), [`sha3/library.elf`](sha3/library.elf) | the compiled libraries |
 | [`finished/`](finished) | a finished program, and the certificates for the server's step in it |
 | [`steady/`](steady) | the patch for Rattle's compiler, and the library that the changed compiler makes |
+| [`timing/`](timing) | the test with a clock |
 | [`scripts/`](scripts) | setup, verification, and the comparison of the certificates with the libraries, with a test of that |
 | [`search/`](search) | the tool that looks for certificates, with a [guide](search/README.md) |
 | [`docs/PROOF.md`](docs/PROOF.md) | the theorem as AnTT reads it, a map of the proof, and what has to be trusted |

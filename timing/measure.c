@@ -8,7 +8,7 @@
 // Every call gets one of two kinds of input, in random order. Welch's t compares the times of the two kinds, for all calls and
 // for those below each of 100 cut-offs, which take away the slow calls that something else held up. The limit for |t| is 4.5.
 // Before it says anything about a function, it checks itself: a difference that is planted must be found, and two kinds
-// that are drawn in the same way must not differ.
+// with the same inputs must not differ. It only compares means, and "one secret" is one that is drawn anew in each run.
 #define _GNU_SOURCE
 #include <elf.h>
 #include <math.h>
@@ -246,20 +246,26 @@ int main(int argc, char **argv) {
     load(argv[2]);
     if (kem) mlkem_ready(); else x25519_ready();
 
-    for (int i = 0; i < POOL; i++) draw(&pool[0][i]), draw(&pool[1][i]);
-    int found = differs("planted, about 200 cycles", 200), loud = differs("both kinds random", 0);
-    differs("planted, about 50 cycles", 50), differs("planted, about 20 cycles", 20);
-    for (int i = 1; i < POOL; i++) pool[0][i] = pool[0][0];
+    // First the test itself, with the same inputs for both kinds.
+    for (int i = 0; i < POOL; i++) draw(&pool[0][i]), pool[1][i] = pool[0][i];
+    int loud = differs("the same for both kinds", 0), least = 0;
+    if (differs("planted, about 200 cycles", 200)) {
+        least = 200;
+        if (differs("planted, about 50 cycles", 50)) least = differs("planted, about 20 cycles", 20) ? 20 : 50;
+    }
+
+    for (int i = 0; i < POOL; i++) pool[0][i] = pool[0][0], draw(&pool[1][i]);
     int leaks = differs("one secret against random", 0);
     if (kem) {
         for (int k = 0; k < 2; k++)
             for (int i = 0; i < POOL; i++) pool[k][i] = pool[0][0], fill(&pool[k][i], k);
         leaks |= differs("genuine against tampered", 0);
     }
-    if (!found || loud) {
+    if (!least || loud) {
         puts("The test failed its own checks here, so it says nothing about the function.");
         return 3;
     }
-    puts(leaks ? "The time depends on the secret here, or on something that comes with it." : "No difference seen.");
+    if (leaks) puts("The time depends on the secret here, or on something that comes with it.");
+    else printf("No difference seen. The smallest planted one that was found was about %d cycles.\n", least);
     return leaks;
 }
