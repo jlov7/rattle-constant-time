@@ -80,3 +80,15 @@ assert(registers.has(7) && registers.has(6));
 const entry = { name: 'small', address: 0, size: divides.length, bytes: Uint8Array.from(divides) };
 assert.deepEqual([...search([entry], entry).parts[0].registers].sort(), [6, 7]);
 console.log('What a division works on has to be the same in both calls.');
+
+// Two calls to `mov eax, edi; ret`, each with a branch on eax after it: test eax, eax; je +2; xor ecx, ecx.
+const calls = [59, 48].flatMap(far => [0xe8, far, 0, 0, 0, 0x85, 0xc0, 0x74, 2, 0x33, 0xc9]);
+const [caller, callee] = [[0, [...calls, 0xc3]], [64, [0x8b, 0xc7, 0xc3]]].map(([address, code]) => ({
+  name: `at ${address}`,
+  address,
+  size: code.length,
+  bytes: Uint8Array.from(code),
+}));
+const { parts } = search([caller, callee], caller);
+assert.deepEqual([parts.length, parts[0].registers], [2, [7]]);
+console.log('Two calls to one function may need the same result to be the same.');
