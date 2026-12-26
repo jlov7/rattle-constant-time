@@ -58,6 +58,9 @@ MODULES = {
     "MlKemSendExample": ("every_side", "the sender's whole ML-KEM-768 operation is constant-time, for each way that the stack can lie"),
     "MlKemReceiveExample": ("every_side", "the receiver's whole ML-KEM-768 operation is constant-time up to one branch, for each way that the stack can lie"),
     "MlKemKeysExample": ("only_the_seed", "nothing shows of the secret that an ML-KEM-768 key pair is made from, but for the public seed"),
+    "MlKem1024SendExample": ("every_side", "the sender's whole ML-KEM-1024 operation is constant-time, for each way that the stack can lie"),
+    "MlKem1024ReceiveExample": ("every_side", "the receiver's whole ML-KEM-1024 operation is constant-time up to one branch, for each way that the stack can lie"),
+    "MlKem1024KeysExample": ("only_the_seed", "nothing shows of the secret that an ML-KEM-1024 key pair is made from, but for the public seed"),
     "ServerExample": ("every_side", "the server's half of X25519MLKEM768 is constant-time up to one branch, for each way that the stack can lie"),
     "ClientExample": ("every_side", "the client's last step of X25519MLKEM768 is constant-time up to two branches, for each way that the stack can lie"),
     "ClientKeysExample": ("only_the_seed", "nothing shows of the secrets that the client's key pair is made from, but for the public seed"),
@@ -198,6 +201,23 @@ MAKE_KEYS = [
     STEADY,
     ("the random bytes' address may differ too", r"(?s)(^part = record .*?parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1secret", "accepted"),
 ]
+# The same for ML-KEM-1024, for what hangs on its sizes.
+SEND_1024 = [
+    FIRST_BYTE,
+    ("the last byte of the key that was sent may be secret", r"(^told = .*?to = )1568", r"\g<1>1567", "accepted"),
+    ("it writes 1,567 bytes of ciphertext, not 1,568", r"(^reach = .*?to = )1568", r"\g<1>1567", "carried"),
+    ("there is room for 1,569 bytes of ciphertext", r"(^begins = \[ byte \d+ )32", r"\g<1>33", "carried"),
+]
+RECEIVE_1024 = [
+    *RECEIVE[:3],
+    ("the last byte of the public key's hash may be secret", r"(^told = .*?to = )3136", r"\g<1>3135", "accepted"),
+    RECEIVE[4],
+]
+MAKE_KEYS_1024 = [
+    *MAKE_KEYS[:3],
+    ("it writes 3,167 bytes of private key, not 3,168", r"(^reach = .*?register = 8; from = 0; to = )3168", r"\g<1>3167", "carried"),
+    ("it writes 1,567 bytes of public key, not 1,568", r"(^reach = .*?register = 2; from = 0; to = )1568", r"\g<1>1567", "carried"),
+]
 # The certificates: where the code starts, a name for the lines below, and what is false about each.
 CERTIFICATES = {
     "X25519": (45568, "key agreement", X25519),
@@ -215,6 +235,9 @@ CERTIFICATES = {
     "MlKemSend8": (44672, "ML-KEM, the sender", SEND),
     "MlKemReceive8": (58208, "ML-KEM, the receiver", RECEIVE),
     "MlKemKeys8": (21760, "ML-KEM key pair", MAKE_KEYS),
+    "MlKem1024Send8": (44672, "ML-KEM-1024, the sender", SEND_1024),
+    "MlKem1024Receive8": (58208, "ML-KEM-1024, the receiver", RECEIVE_1024),
+    "MlKem1024Keys8": (21760, "ML-KEM-1024 key pair", MAKE_KEYS_1024),
     "Server8": (76656, "X25519MLKEM768, the server", SERVER),
     "Client8": (78832, "X25519MLKEM768, the client", CLIENT),
     "ClientKeys8": (75440, "X25519MLKEM768, the client's key pair", CLIENT_KEYS),
@@ -231,7 +254,7 @@ def threads(module: str) -> tuple[str, str]:
     """How many threads AnTT may use for a module. For the large certificates, each one more takes up to 5 GB more."""
     if not module.startswith(("MlKem", "Server", "Client")):
         return "-j", "4"
-    return "-j", "1" if module in ("ClientExample", "ClientKeysExample", "MlKemKeysExample", "MlKemReceiveExample") or MEMORY < 14 * 2**30 else "2"
+    return "-j", "1" if module in ("ClientExample", "ClientKeysExample", "MlKemKeysExample", "MlKemReceiveExample", "MlKem1024KeysExample", "MlKem1024ReceiveExample") or MEMORY < 14 * 2**30 else "2"
 
 
 def expect(ok: bool, what: str, detail: str = "") -> None:

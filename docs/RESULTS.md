@@ -10,6 +10,7 @@ What is proved about each function, in words, with its conditions and exceptions
 - [ML-KEM-768 encapsulation](#ml-kem-768-encapsulation)
 - [ML-KEM-768, the receiver's whole operation](#ml-kem-768-the-receivers-whole-operation)
 - [ML-KEM-768, making a key pair](#ml-kem-768-making-a-key-pair)
+- [ML-KEM-1024, the same three steps](#ml-kem-1024-the-same-three-steps)
 - [X25519MLKEM768, the server's half](#x25519mlkem768-the-servers-half)
 - [X25519MLKEM768, the client's last step](#x25519mlkem768-the-clients-last-step)
 - [X25519MLKEM768, the client's key pair](#x25519mlkem768-the-clients-key-pair)
@@ -102,6 +103,16 @@ So the theorem has to say that the public seed may show and that nothing else do
 > Call the function twice, from the same place and with the same pointers, with **different random bytes**. Up to where the public seed is first read, the observer **sees exactly the same both times**. Now stop there, and give the second call the first one's public seed. All its other secrets may stay as different as they were. From there on, the observer **sees exactly the same again**, however long the calls go on.
 
 The same is proved of [the client's key pair](#x25519mlkem768-the-clients-key-pair) in X25519MLKEM768, which makes an ML-KEM key pair as a part of its work. That section says why the theorem has this form, and what it leaves to my reading of the code. As there, the full claim is about the simpler of [Rattle's two descriptions of the processor](#what-all-of-these-are-about). The other conditions are like those above, here for the two results of 1,184 and 2,400 bytes, with about 42,400 bytes of room on the stack. The [proof guide](PROOF.md#ml-kem-768-the-receivers-two-operations) has them all. It rests on the same extra assumption about `andps`, `andnps` and `orps`.
+
+## ML-KEM-1024, the same three steps
+
+ML-KEM comes in three sizes. The larger ones are slower, and meant to be harder to break. This library has two of them, 768 and 1024. Both run the same compiled code: which one it is, is a number that the caller passes in. But the proofs above only hold for calls that ask for ML-KEM-768. A loop that is safe for one size could go wrong for the other.
+
+So there are three more proofs, for calls that ask for ML-KEM-1024: making a key pair (`alice_setup`), making the box (`bob_encapsulate`) and opening it (`alice_decapsulate`). **They say the same as for ML-KEM-768, with the same two exceptions and no others.** The public seed may show when a key pair is made, and when a box is opened, the two calls may part at the check for a damaged key. I had written down beforehand that I wouldn't add a third. None turned up.
+
+What is different is the sizes: 1,568 bytes for the public key and for the box, and 3,168 for the private key. Of the private key, the 1,600 bytes that anyone may know have to be the same in both calls when a box is opened. Otherwise the conditions, the room on the stack and the extra assumption about `andps`, `andnps` and `orps` are those above. For each of the three there is an example of calls that meet the conditions. None of them opens a box. By my reading, the function rejects the private key first, as above. In the example of making a box, it rejects the public key. No example follows the making of a key pair to its end, since checking that took more memory than the proof checker allows itself. So that the seed that may show is the one in the public key is my reading of the code here. For ML-KEM-768 an example shows it.
+
+[The test with a clock](../README.md#a-test-with-a-clock) was only about ML-KEM-768. I haven't timed ML-KEM-1024. The steps inside, `decapsulate` and `encapsulate_ex`, have no proof here for this size on their own, for a program that calls them directly. The [proof guide](PROOF.md#ml-kem-1024) has the numbers.
 
 ## X25519MLKEM768, the server's half
 
@@ -224,4 +235,4 @@ Multiplications are among them. All the others that this code uses on secrets, w
 
 ## Which functions are covered
 
-Only the eighteen functions above. Of ML-KEM, that is all three operations for ML-KEM-768. The other sizes aren't part of the proof here, but the [guide to the search tool](../search/README.md#if-you-know-the-sizes) says how to make certificates for ML-KEM-1024. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.
+Only the eighteen functions above. Of ML-KEM, that is all three operations, for ML-KEM-768 and ML-KEM-1024. The library doesn't have ML-KEM-512. The steps inside, `decapsulate` and `encapsulate_ex`, are covered on their own only for ML-KEM-768, but the [guide to the search tool](../search/README.md#if-you-know-the-sizes) says how to make certificates for the other size. Of Ed448, checking a signature isn't. The public key and the signature are public then, but if your message is secret, nothing here says that checking it doesn't leak. Of SHA-3, that is SHA3-256 in one call, and the steps above. Its other sizes and SHAKE (other than where Ed448 or ML-KEM uses them), and `extract`, which gives the result out, for a program that calls it directly, aren't covered. So for a message that is fed in pieces, only `append` is covered, and not setting up the state, the padding, or reading the result. X25519's third function, `scalarmult`, is covered where the other two call it, not for a program that calls it directly. Choosing and storing the secret key isn't part of the X25519 library.

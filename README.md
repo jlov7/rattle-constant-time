@@ -5,7 +5,7 @@
 
 **Machine-checked proofs that compiled cryptographic code goes through the same instructions and memory addresses, whatever the secrets are, under stated conditions.**
 
-They cover eighteen functions of X25519, Ed448, ML-KEM-768, X25519MLKEM768 and SHA-3, as compiled by [Rattle](https://github.com/anthropics/rattle).
+They cover eighteen functions of X25519, Ed448, ML-KEM, X25519MLKEM768 and SHA-3, as compiled by [Rattle](https://github.com/anthropics/rattle).
 
 This is a personal project, not affiliated with Anthropic, which makes Rattle, or with any employer. Nobody has audited it, so [don't rely on it](#what-it-doesnt-say) to protect anything.
 
@@ -46,6 +46,7 @@ For each function in this table, AnTT, Rattle's proof checker, accepts a theorem
 | **ML-KEM-768**, opening the box | `alice_decapsulate` | the secret parts of the key, and the ciphertext | assumption A, and up to [one check](docs/RESULTS.md#ml-kem-768-the-receivers-whole-operation) of the key. With a clock, I saw [a small difference](#a-test-with-a-clock) on one processor model, in the step below |
 | the step inside, once the key is read in | `decapsulate` | the secret key and the ciphertext | [assumption A](docs/RESULTS.md#ml-kem-768-decapsulation) |
 | **ML-KEM-768**, making the box | `bob_encapsulate`, and `encapsulate_ex` inside | the random bytes | [assumption A](docs/RESULTS.md#ml-kem-768-encapsulation) |
+| **ML-KEM-1024**, the same three steps | the same three functions | the same | [the same](docs/RESULTS.md#ml-kem-1024-the-same-three-steps). Not timed |
 | **X25519MLKEM768**, the server's half | `server_respond` | all its secrets | assumption A, and up to [one check](docs/RESULTS.md#x25519mlkem768-the-servers-half) |
 | **X25519MLKEM768**, the client's last step | `client_finish` | all its secrets, and the server's answer | assumption A, and up to [two checks](docs/RESULTS.md#x25519mlkem768-the-clients-last-step) |
 | **X25519MLKEM768**, the client's key pair | `client_share` | all its secrets | assumption A, and [a public seed](docs/RESULTS.md#x25519mlkem768-the-clients-key-pair) may show |
@@ -64,7 +65,7 @@ The code that is checked was written by others, mostly by Mike Kelly, whose libr
 
 The proofs are about what an observer can see, not about time. So I also timed two of the functions on real processors: `ecdh` of X25519 and `decapsulate` of ML-KEM-768, the same bytes that the proofs are about. This is an experiment, not a proof. It can find a difference, but it can't show that there is none.
 
-**For X25519 it found nothing. For ML-KEM it found a small difference on one processor model, AMD's EPYC 9V74.**
+**For X25519 it found nothing. For ML-KEM-768 it found a small difference on one processor model, AMD's EPYC 9V74.**
 
 The test calls a function 500,000 times. Each call gets one of two inputs, or kinds of input, in random order, and then a standard statistical test (Welch's t, used in the way of [dudect](https://eprint.iacr.org/2016/1123)) asks whether the times tell the two apart. A score of 4.5 or more counts as a difference. I fixed that limit before I measured anything. These are the highest scores on 16 of GitHub's machines, all that ran this test in two runs ([one](https://github.com/jlov7/rattle-constant-time/actions/runs/51782081210), [two](https://github.com/jlov7/rattle-constant-time/actions/runs/51782286731)):
 
@@ -75,7 +76,7 @@ The test calls a function 500,000 times. Each call gets one of two inputs, or ki
 | AMD EPYC 9V45 | 4 | 4.4 | 3.1 |
 | Intel Xeon, three models | 5 | 2.9 | 2.8 |
 
-On the EPYC 9V74, the time of ML-KEM depended slightly on the key and the box: about 2 to 10 ticks of the processor's clock on average, in a call of about 65,000. It showed for some pairs of keys and not for others. In [earlier runs](https://github.com/jlov7/rattle-constant-time/actions/runs/51780218729) with a test made for the purpose, it started where the message that comes out of the box first goes into the hash. The arithmetic with the secret key comes before that, and showed nothing. The message is secret too, though: the shared key is worked out from it.
+On the EPYC 9V74, the time of ML-KEM-768 depended slightly on the key and the box: about 2 to 10 ticks of the processor's clock on average, in a call of about 65,000. It showed for some pairs of keys and not for others. In [earlier runs](https://github.com/jlov7/rattle-constant-time/actions/runs/51780218729) with a test made for the purpose, it started where the message that comes out of the box first goes into the hash. The arithmetic with the secret key comes before that, and showed nothing. The message is secret too, though: the shared key is worked out from it.
 
 **I don't know the cause, or whether anyone could use it.** The proof doesn't rule it out, because it isn't about time. Nor do I know that it has to do with this library in particular: the same step, on the same processor, may do this in other code.
 
@@ -102,7 +103,7 @@ You need Python 3.10 or later, and:
 - on Ubuntu 24.04, `sudo apt install git build-essential gawk rustup`
 - on macOS, [rustup](https://rustup.rs) and `brew install bash coreutils findutils gnu-sed grep gawk`
 
-Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Verifying takes up to 12 GB for one of the largest checks, or 8 GB where there is less, and runs more of them side by side if there is room. Setup took 3 minutes here on 16 cores with 48 GB. Verifying took about two hours, with one large check at a time, and takes less where several fit side by side. With 4 cores, allow four and a half hours for it. With one check at a time, `steady.py` took about an hour and `finished.py` about 20 minutes.
+Setup downloads Rattle's repository and compiles its proof checker, inside this folder, apart from what the Rust tools keep for themselves. That needs about 8 GB of memory and 2 GB of disk. Verifying takes up to 12 GB for one of the largest checks, or 8 GB where there is less, and runs more of them side by side if there is room. Setup took 3 minutes here on 16 cores with 48 GB. Verifying took about three hours, with one large check at a time, and takes less where several fit side by side. With 4 cores, allow six hours for it. With one check at a time, `steady.py` took about an hour and a quarter and `finished.py` about 20 minutes.
 
 ```sh
 scripts/setup.sh     # fetches Rattle at a fixed commit and builds its proof checker
@@ -190,6 +191,24 @@ ok              MlKemKeys8: with no axioms, no gaps and nothing assumed
 ok              MlKemKeys24: with no axioms, no gaps and nothing assumed
 ok              MlKemKeys40: with no axioms, no gaps and nothing assumed
 ok              MlKemKeys56: with no axioms, no gaps and nothing assumed
+ok      proved: the sender's whole ML-KEM-1024 operation is constant-time, for each way that the stack can lie
+ok              MlKem1024SendExample: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Send8: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Send24: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Send40: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Send56: with no axioms, no gaps and nothing assumed
+ok      proved: the receiver's whole ML-KEM-1024 operation is constant-time up to one branch, for each way that the stack can lie
+ok              MlKem1024ReceiveExample: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Receive8: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Receive24: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Receive40: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Receive56: with no axioms, no gaps and nothing assumed
+ok      proved: nothing shows of the secret that an ML-KEM-1024 key pair is made from, but for the public seed
+ok              MlKem1024KeysExample: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Keys8: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Keys24: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Keys40: with no axioms, no gaps and nothing assumed
+ok              MlKem1024Keys56: with no axioms, no gaps and nothing assumed
 ok      proved: the server's half of X25519MLKEM768 is constant-time up to one branch, for each way that the stack can lie
 ok              ServerExample: with no axioms, no gaps and nothing assumed
 ok              Server8: with no axioms, no gaps and nothing assumed
@@ -295,6 +314,23 @@ ok      ML-KEM key pair: refused if it writes 2,399 bytes of private key, not 2,
 ok      ML-KEM key pair: refused if it writes 1,183 bytes of public key, not 1,184
 ok      ML-KEM key pair: refused if `andps`, `andnps` and `orps` don't count as steady
 ok      ML-KEM key pair: refused if the random bytes' address may differ too
+ok      ML-KEM-1024, the sender: a copy of the certificate is accepted
+ok      ML-KEM-1024, the sender: refused if the code has another first byte
+ok      ML-KEM-1024, the sender: refused if the last byte of the key that was sent may be secret
+ok      ML-KEM-1024, the sender: refused if it writes 1,567 bytes of ciphertext, not 1,568
+ok      ML-KEM-1024, the sender: refused if there is room for 1,569 bytes of ciphertext
+ok      ML-KEM-1024, the receiver: a copy of the certificate is accepted
+ok      ML-KEM-1024, the receiver: refused if the code has another first byte
+ok      ML-KEM-1024, the receiver: refused if two calls look the same though a number in one key is too large
+ok      ML-KEM-1024, the receiver: refused if nothing marks the branch where two calls may part
+ok      ML-KEM-1024, the receiver: refused if the last byte of the public key's hash may be secret
+ok      ML-KEM-1024, the receiver: refused if it writes 31 bytes of shared secret, not 32
+ok      ML-KEM-1024 key pair: a copy of the certificate is accepted
+ok      ML-KEM-1024 key pair: refused if the code has another first byte
+ok      ML-KEM-1024 key pair: refused if two calls look the same whatever the public seed is
+ok      ML-KEM-1024 key pair: refused if nothing marks the load where two calls may part
+ok      ML-KEM-1024 key pair: refused if it writes 3,167 bytes of private key, not 3,168
+ok      ML-KEM-1024 key pair: refused if it writes 1,567 bytes of public key, not 1,568
 ok      X25519MLKEM768, the server: a copy of the certificate is accepted
 ok      X25519MLKEM768, the server: refused if the code has another first byte
 ok      X25519MLKEM768, the server: refused if two calls look the same whatever X25519 gives
@@ -347,10 +383,10 @@ It doesn't know which values are secret. It works out which parameters have to b
 
 ## What it doesn't say
 
-- **The proof isn't about time.** It is about what the observer above can see. I timed two of the functions as well, as [a test](#a-test-with-a-clock), and on one processor model the time of ML-KEM depended slightly on its input. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
+- **The proof isn't about time.** It is about what the observer above can see. I timed two of the functions as well, as [a test](#a-test-with-a-clock), and on one processor model the time of ML-KEM-768 depended slightly on its input. That is the usual model for constant-time code. It leaves out speculative execution (as in Spectre), power use, and anything else that the model doesn't have.
 - **Some instructions are taken to be steady.** Multiplications are among them. The rest are on [Intel's list](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/resources/data-operand-independent-timing-instructions.html) of instructions whose time doesn't depend on their data, or close to ones that are, but for `andps` and `orps` as said above. Intel promises that only while a processor setting (DOITM) is on, and the proof doesn't cover the setting. [More on this](docs/RESULTS.md#which-instructions-are-taken-to-be-steady).
 - **It isn't proved that a call finishes without a fault.** What is proved is that if one call hits a fault (for X25519MLKEM768, before the two part), or a step whose result Rattle's description of the processor doesn't define, so does the other, at the same step. The claim ends there.
-- **Only these eighteen functions are covered.** Not covered are, among others, checking an Ed448 signature, the other sizes of ML-KEM, and reading the result out of SHA-3 when a message went in by pieces. [The full list](docs/RESULTS.md#which-functions-are-covered).
+- **Only these eighteen functions are covered.** Not covered are, among others, checking an Ed448 signature, ML-KEM-512, and reading the result out of SHA-3 when a message went in by pieces. [The full list](docs/RESULTS.md#which-functions-are-covered).
 - **It stops where the function returns**, or where Rattle's own check finds that the stack is used up. `ecdh` also says whether the result is all zeros. What a caller does with that isn't covered.
 - **It is about these bytes.** They come from my own builds of the libraries, with the proofs of their correctness switched off, and with small extra functions added so that the compiler doesn't drop any as unused. Another build, or the same code inlined into a bigger program, needs its own certificate. I did that for [one finished program](docs/RESULTS.md#x25519mlkem768-inside-a-finished-program), and only for X25519MLKEM768.
 - **Nobody has audited this**, and Rattle itself is an unaudited research preview. Don't rely on it to protect anything.
@@ -392,6 +428,7 @@ A **certificate** lists, for every instruction, what two calls with different se
 | `MlKemSend8`, `24`, `40`, `56`, and [`MlKemSendExample.antt`](proof/src/MlKemSendExample.antt) | the same for the sender's whole operation |
 | `MlKemReceive8`, `24`, `40`, `56`, and [`MlKemReceiveExample.antt`](proof/src/MlKemReceiveExample.antt) | the same for the receiver's whole operation, up to one check, and calls that part there |
 | `MlKemKeys8`, `24`, `40`, `56`, and [`MlKemKeysExample.antt`](proof/src/MlKemKeysExample.antt) | the same for making a key pair, that nothing but the public seed shows, and a call that is followed to its end |
+| `MlKem1024Send8`, `MlKem1024Receive8`, `MlKem1024Keys8` and so on, and `MlKem1024SendExample`, `MlKem1024ReceiveExample`, `MlKem1024KeysExample` | the same three for ML-KEM-1024, but no key pair is followed to its end |
 | `Server8`, `24`, `40`, `56`, and [`ServerExample.antt`](proof/src/ServerExample.antt) | the same for the server's half of X25519MLKEM768, up to one check |
 | `Client8`, `24`, `40`, `56`, and [`ClientExample.antt`](proof/src/ClientExample.antt) | the same for the client's last step, up to two checks, and calls that part at each |
 | `ClientKeys8`, `24`, `40`, `56`, and [`ClientKeysExample.antt`](proof/src/ClientKeysExample.antt) | the same for the client's key pair, that nothing but the public seed shows, and a call that is followed to its end |
