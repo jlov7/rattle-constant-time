@@ -105,6 +105,9 @@ KEM_DEPTHS = {8: 20552, 24: 20504, 40: 20520, 56: 20536}
 ENCAPS_DEPTHS = {8: 14216, 24: 14232, 40: 14248, 56: 14264}
 RECEIVE_DEPTHS = {8: 48520, 24: 48536, 40: 48488, 56: 48504}
 MAKE_DEPTHS = {8: 42312, 24: 42328, 40: 42344, 56: 42360}
+# The two sizes of ML-KEM, which take the same room on the stack: for each the number that the library has for it, where the public part of
+# the private key begins, and the lengths of the public key, of the private key and of the ciphertext.
+SIZES = {"MlKem": (0, 1152, 1184, 2400, 1088), "MlKem1024": (1, 1536, 1568, 3168, 1568)}
 CLAIMS = {
     "X25519": Claim("x25519::curve25519_51::ecdh", ("rdx", "rsi", "rdi", "r14", "r15"), 1464, 8, RESULT, ("_overflow",)),
     "PublicKey": Claim("x25519::curve25519_51::secret_to_public", ("rsi", "rdi", "r14", "r15"), 1432, 8, RESULT, ("_overflow",)),
@@ -235,30 +238,31 @@ CLAIMS = {
         for tilt, depth in ENCAPS_DEPTHS.items()
     },
     **{
-        f"MlKemSend{tilt}": Claim(
+        f"{kem}Send{tilt}": Claim(
             "mlkem::workflow::bob_encapsulate",
             ("rcx", "rsi", "r8", "r9", "r14", "r15"),
             depth,
             16,
-            (Range("r8", 0, 32), Range("r9", 0, 1088)),
+            (Range("r8", 0, 32), Range("r9", 0, sent)),
             ("_overflow",),
             arguments=(0,),
             tilt=tilt,
-            told=(Range("rsi", 0, 1184),),
-            apart=(Range("r8", 0, 32), Range("r9", 0, 1088)),
+            told=(Range("rsi", 0, public),),
+            apart=(Range("r8", 0, 32), Range("r9", 0, sent)),
             read_only=False,
             # The size of ML-KEM, by its number in the library, and the length of the key.
-            numbers=(("rdx", 1184), ("rdi", 0)),
+            numbers=(("rdx", public), ("rdi", size)),
             bitwise=True,
             # Keccak's round constants.
             table=(8448, 192),
-            # How much room there is for the ciphertext: 1088, in eight bytes.
-            begins=tuple((8 + place, value) for place, value in enumerate((1088).to_bytes(8, "little"))),
+            # How much room there is for the ciphertext, in eight bytes.
+            begins=tuple((8 + place, value) for place, value in enumerate(sent.to_bytes(8, "little"))),
         )
+        for kem, (size, _, public, _, sent) in SIZES.items()
         for tilt, depth in SEND_DEPTHS.items()
     },
     **{
-        f"MlKemReceive{tilt}": Claim(
+        f"{kem}Receive{tilt}": Claim(
             "mlkem::workflow::alice_decapsulate",
             ("rcx", "rsi", "r9", "r14", "r15"),
             depth,
@@ -267,38 +271,40 @@ CLAIMS = {
             ("_overflow",),
             tilt=tilt,
             # The public key that is in the private one, and its hash.
-            told=(Range("rsi", 1152, 2368),),
+            told=(Range("rsi", start, start + public + 32),),
             apart=(Range("r9", 0, 32),),
             read_only=False,
             # The size of ML-KEM, by its number in the library, and the lengths of the key and of the ciphertext.
-            numbers=(("rdx", 2400), ("rdi", 0), ("r8", 1088)),
+            numbers=(("rdx", private), ("rdi", size), ("r8", sent)),
             bitwise=True,
             table=(8448, 192),
             # Whether a number in the key is too large.
             partings=(43308,),
         )
+        for kem, (size, start, public, private, sent) in SIZES.items()
         for tilt, depth in RECEIVE_DEPTHS.items()
     },
     **{
-        f"MlKemKeys{tilt}": Claim(
+        f"{kem}Keys{tilt}": Claim(
             "mlkem::workflow::alice_setup",
             ("rdx", "rsi", "r8", "r14", "r15"),
             depth,
             8,
-            (Range("rdx", 0, 1184), Range("r8", 0, 2400)),
+            (Range("rdx", 0, public), Range("r8", 0, private)),
             ("_overflow",),
             tilt=tilt,
             told=(),
-            apart=(Range("rdx", 0, 1184), Range("r8", 0, 2400)),
+            apart=(Range("rdx", 0, public), Range("r8", 0, private)),
             read_only=False,
             # The size of ML-KEM, by its number in the library, and the lengths of the two keys.
-            numbers=(("rcx", 1184), ("rdi", 0), ("r9", 2400)),
+            numbers=(("rcx", public), ("rdi", size), ("r9", private)),
             bitwise=True,
             table=(8448, 192),
             # Where the public seed is first read, which is a part of the public key.
             partings=(26489,),
             reads=(13200, 32),
         )
+        for kem, (size, _, public, private, _) in SIZES.items()
         for tilt, depth in MAKE_DEPTHS.items()
     },
     **{
@@ -372,7 +378,7 @@ PROGRAMS = {
     "Append": "sha3/library.elf",
     "Hash": "sha3/library.elf",
     **{f"Ed448{what}{tilt}": "ed448/library.elf" for what in ("Key", "Sign") for tilt in KEY_DEPTHS},
-    **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps", "Send", "Receive", "Keys") for tilt in KEM_DEPTHS},
+    **{f"MlKem{what}{tilt}": "mlkem/library.elf" for what in ("", "Encaps", "Send", "Receive", "Keys", "1024Send", "1024Receive", "1024Keys") for tilt in KEM_DEPTHS},
     **{f"{who}{tilt}": "mlkem/library.elf" for who in ("Server", "Client", "ClientKeys") for tilt in SERVER_DEPTHS},
 }
 # The part that the theorem is about, in full.

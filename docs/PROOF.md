@@ -4,7 +4,7 @@ For readers who know some formal verification. The [README](../README.md) has th
 
 ## The theorem
 
-There are 48 certificates, for eighteen functions: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, four each for Ed448's `public_key` and `sign` and for ML-KEM's `decapsulate`, `alice_decapsulate`, `alice_setup`, `bob_encapsulate` and `encapsulate_ex`, four each for `server_respond`, `client_finish` and `client_share` of X25519MLKEM768, [`Hash.antt`](../proof/src/Hash.antt) for `sha3_256`, [`Append.antt`](../proof/src/Append.antt) for how SHA-3 takes in a message, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt), [`AppendBytes.antt`](../proof/src/AppendBytes.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two and for `public_key`. Those for the steps of SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3), and so have [the whole hash](#a-whole-hash), [Ed448's `sign`](#ed448) and ML-KEM ([decapsulation](#ml-kem-768-decapsulation), [the sender's whole operation](#ml-kem-768-the-senders-whole-operation), [encapsulation](#ml-kem-768-encapsulation)). For [X25519MLKEM768](#x25519mlkem768-where-two-calls-may-part) they say something else, as two calls may part at a few named places. So do those for [the receiver's two operations](#ml-kem-768-the-receivers-two-operations) of ML-KEM. For `client_share` and `alice_setup` there is a third theorem. The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
+There are 60 certificates, for eighteen functions: [`X25519.antt`](../proof/src/X25519.antt) for `ecdh`, [`PublicKey.antt`](../proof/src/PublicKey.antt) for `secret_to_public`, four each for Ed448's `public_key` and `sign` and for ML-KEM's `decapsulate`, `alice_decapsulate`, `alice_setup`, `bob_encapsulate` and `encapsulate_ex`, four more each for three of these with the sizes of [ML-KEM-1024](#ml-kem-1024), four each for `server_respond`, `client_finish` and `client_share` of X25519MLKEM768, [`Hash.antt`](../proof/src/Hash.antt) for `sha3_256`, [`Append.antt`](../proof/src/Append.antt) for how SHA-3 takes in a message, and [`AppendLanes.antt`](../proof/src/AppendLanes.antt), [`AppendByte.antt`](../proof/src/AppendByte.antt), [`AppendBytes.antt`](../proof/src/AppendBytes.antt) and [`ExtractLanes.antt`](../proof/src/ExtractLanes.antt) for steps of SHA-3. Each file ends with two theorems about its own certificate. They are the same in the first two and for `public_key`. Those for the steps of SHA-3 have more premises, and [their own section](#ranges-the-steps-of-sha-3), and so have [the whole hash](#a-whole-hash), [Ed448's `sign`](#ed448) and ML-KEM ([decapsulation](#ml-kem-768-decapsulation), [the sender's whole operation](#ml-kem-768-the-senders-whole-operation), [encapsulation](#ml-kem-768-encapsulation)). For [X25519MLKEM768](#x25519mlkem768-where-two-calls-may-part) they say something else, as two calls may part at a few named places. So do those for [the receiver's two operations](#ml-kem-768-the-receivers-two-operations) of ML-KEM. For `client_share` and `alice_setup` there is a third theorem. The last, `on_the_processor`, is about Rattle's detailed model of an x86-64 processor. The one before it, `same_for_all`, is about `exec`, a simpler function by which Rattle's compiler proof describes one instruction.
 
 **`same_for_all`.** Take two states at the start of `ecdh`. In both, these are the same: `rdi`, `rsi`, `rdx` (the three pointers), `r14`, `r15` (which Rattle's runtime uses), the stack pointer, the return address and the permissions of memory. All else may differ, so the secret key and the other side's public key may. For `secret_to_public` there are two pointers, `rdi` and `rsi`, and `rdx` may differ. Then for any number of steps, a watcher sees the same of both runs, and they end in the same way: still going, returned, or at a fault.
 
@@ -657,6 +657,23 @@ The nodes are 197,620 for each of the four certificates, worked out from 2,157 p
 
 This one needs a rule that the others don't. The function copies the public vector in a loop that starts where the caller's pointer is aligned, and the end of the loop is in a register. Where a range asks for a register to be a certain number, it may now also come from what is known at that place (`noted` in [`Carried.antt`](../proof/src/Carried.antt)).
 
+### ML-KEM-1024
+
+These are the certificates `MlKem1024Send`, `MlKem1024Receive` and `MlKem1024Keys`, for the same functions in the same file as `MlKemSend`, `MlKemReceive` and `MlKemKeys`. The statements, the policy, the named branch and the named load are the same, and so is how far down they go on the stack. In all of them `rdi` has to be 1, which stands for ML-KEM-1024 in the library. The rest are lengths:
+
+| | ML-KEM-768 | ML-KEM-1024 |
+| --- | --- | --- |
+| `rdi` | 0 | 1 |
+| the public key | 1,184 bytes | 1,568 |
+| the private key | 2,400 | 3,168 |
+| what is public in the private key (`told`) | 1,152 to 2,367 | 1,536 to 3,135 |
+| the ciphertext | 1,088 | 1,568 |
+| nodes for the sender | 249,875 | 349,243, from 3,507 places |
+| nodes for the receiver | 380,810 or 380,831 | 516,576 or 516,604, from 4,657 |
+| nodes for a key pair | 197,620 | 293,674, from 3,598 |
+
+The three examples have what those for ML-KEM-768 have. The sender's call with a key whose numbers are all too large returns after 3,844 instructions. The receiver's two calls are at the branch after 3,617 and part there. They return after 548,207 and 3,656. The two that make a key pair are at the load after 10,452, and are at different instructions after 34,815. I followed the first of them to its return only outside the proof, where I counted 703,165. AnTT's check of a statement about it ran past its limit of 8 GB, so there is no `zeros_return` here. For ML-KEM-768 that is what shows that the seed read at the load ends up in the public key. For ML-KEM-1024 it is my reading of the same code.
+
 ### ML-KEM-768 encapsulation
 
 This is the step inside that makes the ciphertext, `encapsulate_ex`, for a key that has been read in already. It gets the key in `rdi`, the 32 random bytes in `rsi`, where the shared secret goes in `rdx` with its length in `rcx`, and where the ciphertext goes in `r8` with its length in `r9`. The four pointers are the same in the two calls, and the lengths are 32 and 1,088. The random bytes may differ, and so may the key in all but bytes 1 to 5, which are `given` and `told` as for decapsulation, except where they overlap something public or the return address. Nothing is said of byte 13,959, as this step has no use for the private part.
@@ -676,7 +693,7 @@ In [`MlKemEncapsExample.antt`](../proof/src/MlKemEncapsExample.antt), `every_sid
 - **What each claims** is what the one for the library claims, but for these places and depths. The script compares them.
 - **What isn't shown.** That the program's own calls meet the conditions, such as that the buffers don't overlap. Nor that the conditions can be met here: [the examples](#x25519mlkem768-where-two-calls-may-part) show that for the library's code only. Nothing is said of the rest of the program.
 
-With a program and a folder, the script moves what it can of the 32 certificates for ML-KEM and X25519MLKEM768 to another program, and says why where it can't. `scripts/verify.py` then checks them.
+With a program and a folder, the script moves what it can of the 44 certificates for ML-KEM and X25519MLKEM768 to another program, and says why where it can't. `scripts/verify.py` then checks them.
 
 ### Without `andps`, `andnps` and `orps`
 

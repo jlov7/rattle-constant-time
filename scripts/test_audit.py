@@ -304,7 +304,7 @@ LAST = r"(\nbegins = \[ .*byte )(\d+) 0 \]"
 COPIES_REFUSED = [
     *(change for change in NUMBERS_REFUSED if change[0] not in COPIES_NOT_THERE),
     ("ask that the same bytes are public and not", r"(\napart = \(fork 0 \[ )", r"\1record { register = 6; from = 5; to = 6 }, "),
-    ("ask for a number that no register holds", r"(parameters = .*?number )1184", rf"\g<1>{2**64}"),
+    ("ask for a number that no register holds", r"(parameters = .*?number )(?:1184|1568)\b", rf"\g<1>{2**64}"),
     ("ask that the key's address is a number", r"(parameters = \[ (?:\w+(?: \d+)?, ){6})public", r"\1number 5"),
     ("work out the nodes in another way", r"grown = carried_on bitwise lines", r"grown = carried_on (λ _. true) lines"),
     ("use other copies", r"grown\.copies no_copy table", r"leaf no_copy table"),
@@ -324,7 +324,7 @@ COPIES_REFUSED = [
     ("give a table of nothing", r"(\ntable = .*?length = )192", r"\g<1>0"),
     (
         "leave no room for the table",
-        r"(?s)\ntold = .*?\n\n(.*?\napart = .*?register = 9; from = 0; to = )1088",
+        r"(?s)\ntold = .*?\n\n(.*?\napart = .*?register = 9; from = 0; to = )(?:1088|1568)\b",
         rf"\ntold = leaf\n\n\g<1>{2**47 - 42264 - 32}",
     ),
     ("put the table outside the program", r"(\ntable = record \{ place = )", r"\g<1>99"),
@@ -335,11 +335,11 @@ COPIES_REFUSED = [
 ]
 COPIES_OTHER = [
     *(change for change in NUMBERS_OTHER if change[0] not in COPIES_NO_OTHER),
-    ("less has to be public", r"(\ntold = .*?to = )1184", r"\g<1>1183"),
-    ("a key of another length", r"(parameters = .*?number )1184", r"\g<1>1568"),
+    ("less has to be public", r"(\ntold = .*?to = )(1184|1568)\b", lambda m: f"{m[1]}{int(m[2]) - 1}"),
+    ("a key of another length", r"(parameters = .*?number )(1184|1568)\b", lambda m: f"{m[1]}{1184 + 1568 - int(m[2])}"),
     ("a number where the random bytes' address is", r"(parameters = \[ \w+, )public", r"\1number 5"),
     ("another table", r"(\ntable = .*?length = )192", r"\g<1>184"),
-    ("room for another length", r"(\nbegins = \[ byte \d+ )64", r"\g<1>32"),
+    ("room for another length", r"(\nbegins = \[ byte \d+ )(?:64|32)\b", r"\g<1>65"),
     ("nothing about the room", r"\nbegins = .*\n", r"\nbegins = []\n"),
     ("the parameter on the stack may differ", r"arguments = \[ true \]", r"arguments = [ false ]"),
 ]
@@ -377,8 +377,8 @@ PARTING_REFUSED = [
     *(change for change in COPIES_REFUSED if change[0] not in PARTING_NOT_THERE),
     (
         "ask that the same bytes are public and not",
-        r"(?s)(\ntold = .*?register = (\d+);.*?\napart = \(fork 0 \[ )",
-        r"\1record { register = \2; from = 1200; to = 1201 }, ",
+        r"(?s)(\ntold = .*?register = (\d+); from = (\d+);.*?\napart = \(fork 0 \[ )",
+        lambda m: f"{m[1]}record {{ register = {m[2]}; from = {m[3]}; to = {int(m[3]) + 1} }}, ",
     ),
     ("ask for a number that no register holds", r"parameters = \[ secret", rf"parameters = [ number {2**64}"),
     ("ask that the address of what is public is a number", *number_for("told")),
@@ -464,6 +464,8 @@ ONCE_OTHER = [change for change in PARTING_OTHER if change[0] not in ONCE_NO_OTH
 ASKED_OTHER = {
     "AppendLanes": [("room for as many as the length says", RULE + r"asked = )none", r"\g<1>some 1")],
     "AppendBytes": [("nothing about room", RULE + r"asked = )some 2", r"\g<1>none")],
+    "MlKemSend8": [("another size of ML-KEM", r"(parameters = .*?number )0,", r"\g<1>1,")],
+    "MlKem1024Send8": [("another size of ML-KEM", r"(parameters = .*?number )1,", r"\g<1>0,")],
     "MlKemReceive8": [
         ("another length of the ciphertext", r"(parameters = .*?number )1088", r"\g<1>1568"),
         ("any length of the key", r"(parameters = .*?)number 2400", r"\1public"),
@@ -473,6 +475,16 @@ ASKED_OTHER = {
         ("another length of the public key", r"(parameters = .*?number )1184", r"\g<1>1568"),
         ("any length of the private key", r"(parameters = .*?)number 2400", r"\1public"),
         ("another size of ML-KEM", r"(parameters = .*?number )0,", r"\g<1>1,"),
+    ],
+    "MlKem1024Receive8": [
+        ("another length of the ciphertext", r"(parameters = .*?number )1568", r"\g<1>1088"),
+        ("any length of the key", r"(parameters = .*?)number 3168", r"\1public"),
+        ("another size of ML-KEM", r"(parameters = .*?number 3168, .*?number )1,", r"\g<1>0,"),
+    ],
+    "MlKem1024Keys8": [
+        ("another length of the public key", r"(parameters = .*?number )1568", r"\g<1>1184"),
+        ("any length of the private key", r"(parameters = .*?)number 3168", r"\1public"),
+        ("another size of ML-KEM", r"(parameters = .*?number )1,", r"\g<1>0,"),
     ],
     "MlKem8": [("nothing about the private part", r", record \{ through = 7; place = 13959; is = 1 \}", r"")],
 }
@@ -519,7 +531,7 @@ def main() -> None:
             everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], NUMBERS_REFUSED, NUMBERS_OTHER + ASKED_OTHER.get(name, [])
         others = OTHER_CLAIMS
         if expected.begins:
-            everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], COPIES_REFUSED, COPIES_OTHER
+            everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], COPIES_REFUSED, COPIES_OTHER + ASKED_OTHER.get(name, [])
             others = [change for change in OTHER_CLAIMS if change[0] not in COPIES_NO_OTHER]
         if expected.partings:
             everywhere, refused, other = [change for change in REFUSED if change[0] not in NOT_THERE], PARTING_REFUSED, PARTING_OTHER
