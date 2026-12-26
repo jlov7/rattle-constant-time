@@ -148,10 +148,11 @@ function whole(functions, entry, { tilt, until, small = 0, apart = true }) {
       use(contract);
       return { parts: [contract, ...parts.filter(p => p !== contract && used.has(p))] };
     }
+    // Two calls to one function may ask for the same result, so all are looked up before any is added.
+    const again = ask.find(([at, place]) => wanted.get(at)?.has(place));
+    if (again) return { error: 'its timing depends on what a call returns', fn: functions.find(f => f.address === again[0]).name };
     for (const [at, place] of ask) {
       if (!wanted.has(at)) wanted.set(at, new Set());
-      if (wanted.get(at).has(place))
-        return { error: 'its timing depends on what a call returns', fn: functions.find(f => f.address === at).name };
       wanted.get(at).add(place);
     }
   }
